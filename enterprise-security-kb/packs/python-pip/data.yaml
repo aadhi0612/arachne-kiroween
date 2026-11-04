@@ -1,0 +1,9 @@
+test_command: "python -m pytest -q"
+override_mechanics: "append `<pkg>==<ver>` to requirements.txt for transitive packages"
+breaking_changes:
+  acme-yamlish:
+    "2.0.0":
+      note: "load() was renamed to parse(); dump() unchanged."
+      rewrites:
+        - {pattern: 'yamlish\.load\(', replacement: 'yamlish.parse('}
+approved_versions: {}

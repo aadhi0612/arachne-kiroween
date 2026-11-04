@@ -1,0 +1,2 @@
+# Organisation-approved overrides. Empty by default; the resolver consults the vuln DB, not this file, in Phase 1.
+approved: {}
