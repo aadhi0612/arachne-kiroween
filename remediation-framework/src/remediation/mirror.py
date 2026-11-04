@@ -87,7 +87,7 @@ class Mirror:
                         tb = _tgz(name, v, outer._pk_dir / "npm" / name / v)
                         out["versions"][v] = {"name": name, "version": v, "dist": {
                             "tarball": f"http://{host}/tarballs/{name}/{name}-{v}.tgz",
-                            "shasum": hashlib.sha1(tb).hexdigest(),
+                            "shasum": hashlib.sha1(tb, usedforsecurity=False).hexdigest(),  # npm "shasum" is SHA-1 by protocol
                             "integrity": "sha512-" + base64.b64encode(hashlib.sha512(tb).digest()).decode()}}
                         out["time"][v] = t + "T00:00:00.000Z"
                     return self._send(200, json.dumps(out).encode())
@@ -106,6 +106,6 @@ class Mirror:
 
 if __name__ == "__main__":   # python -m remediation.mirror <packages_dir> <port>
     import sys, time
-    m = Mirror(Path(sys.argv[1]), int(sys.argv[2]) if len(sys.argv) > 2 else 4873, host="0.0.0.0").start()
+    m = Mirror(Path(sys.argv[1]), int(sys.argv[2]) if len(sys.argv) > 2 else 4873, host="0.0.0.0").start()  # nosec B104: container-internal mirror, reachable only on the sandbox network
     print("mirror on", m.url, flush=True)
     while True: time.sleep(3600)

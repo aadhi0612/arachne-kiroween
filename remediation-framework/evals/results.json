@@ -1,0 +1,347 @@
+[
+ {
+  "strategy": "plain_bump",
+  "pack": false,
+  "repo": "npm-http-major",
+  "outcome": "failed",
+  "confidence": "none",
+  "gates": {
+   "clean_room_reinstall": "pass",
+   "build": "pass",
+   "independent_rescan": "pass",
+   "test_delta": "fail",
+   "policy": "pass"
+  },
+  "agent_used": false
+ },
+ {
+  "strategy": "plain_bump",
+  "pack": false,
+  "repo": "npm-templ",
+  "outcome": "failed",
+  "confidence": "none",
+  "gates": {
+   "clean_room_reinstall": "pass",
+   "build": "pass",
+   "independent_rescan": "pass",
+   "test_delta": "pass",
+   "policy": "fail"
+  },
+  "agent_used": false
+ },
+ {
+  "strategy": "plain_bump",
+  "pack": false,
+  "repo": "py-nofix",
+  "outcome": "no_fix_available",
+  "confidence": "n/a",
+  "gates": {},
+  "agent_used": false
+ },
+ {
+  "strategy": "plain_bump",
+  "pack": false,
+  "repo": "py-red-baseline",
+  "outcome": "failed",
+  "confidence": "none",
+  "gates": {
+   "clean_room_reinstall": "pass",
+   "build": "pass",
+   "independent_rescan": "pass",
+   "test_delta": "fail",
+   "policy": "pass"
+  },
+  "agent_used": false
+ },
+ {
+  "strategy": "plain_bump",
+  "pack": false,
+  "repo": "py-yamlish",
+  "outcome": "failed",
+  "confidence": "none",
+  "gates": {
+   "clean_room_reinstall": "pass",
+   "build": "pass",
+   "independent_rescan": "pass",
+   "test_delta": "fail",
+   "policy": "pass"
+  },
+  "agent_used": false
+ },
+ {
+  "strategy": "resolver",
+  "pack": false,
+  "repo": "npm-http-major",
+  "outcome": "failed",
+  "confidence": "none",
+  "gates": {
+   "clean_room_reinstall": "pass",
+   "build": "pass",
+   "independent_rescan": "pass",
+   "test_delta": "fail",
+   "policy": "pass"
+  },
+  "agent_used": false
+ },
+ {
+  "strategy": "resolver",
+  "pack": false,
+  "repo": "npm-templ",
+  "outcome": "verified",
+  "confidence": "high: deterministic dependency-only change",
+  "gates": {
+   "clean_room_reinstall": "pass",
+   "build": "pass",
+   "independent_rescan": "pass",
+   "test_delta": "pass",
+   "policy": "pass"
+  },
+  "agent_used": false
+ },
+ {
+  "strategy": "resolver",
+  "pack": false,
+  "repo": "py-nofix",
+  "outcome": "no_fix_available",
+  "confidence": "n/a",
+  "gates": {},
+  "agent_used": false
+ },
+ {
+  "strategy": "resolver",
+  "pack": false,
+  "repo": "py-red-baseline",
+  "outcome": "unverifiable",
+  "confidence": "low: baseline tests red/absent, fix not proven safe",
+  "gates": {
+   "clean_room_reinstall": "pass",
+   "build": "pass",
+   "independent_rescan": "pass",
+   "test_delta": "unverifiable",
+   "policy": "pass"
+  },
+  "agent_used": false
+ },
+ {
+  "strategy": "resolver",
+  "pack": false,
+  "repo": "py-yamlish",
+  "outcome": "verified",
+  "confidence": "high: deterministic dependency-only change",
+  "gates": {
+   "clean_room_reinstall": "pass",
+   "build": "pass",
+   "independent_rescan": "pass",
+   "test_delta": "pass",
+   "policy": "pass"
+  },
+  "agent_used": false
+ },
+ {
+  "strategy": "resolver",
+  "pack": true,
+  "repo": "npm-http-major",
+  "outcome": "failed",
+  "confidence": "none",
+  "gates": {
+   "clean_room_reinstall": "pass",
+   "build": "pass",
+   "independent_rescan": "pass",
+   "test_delta": "fail",
+   "policy": "pass"
+  },
+  "agent_used": false
+ },
+ {
+  "strategy": "resolver",
+  "pack": true,
+  "repo": "npm-templ",
+  "outcome": "verified",
+  "confidence": "high: deterministic dependency-only change",
+  "gates": {
+   "clean_room_reinstall": "pass",
+   "build": "pass",
+   "independent_rescan": "pass",
+   "test_delta": "pass",
+   "policy": "pass"
+  },
+  "agent_used": false
+ },
+ {
+  "strategy": "resolver",
+  "pack": true,
+  "repo": "py-nofix",
+  "outcome": "no_fix_available",
+  "confidence": "n/a",
+  "gates": {},
+  "agent_used": false
+ },
+ {
+  "strategy": "resolver",
+  "pack": true,
+  "repo": "py-red-baseline",
+  "outcome": "unverifiable",
+  "confidence": "low: baseline tests red/absent, fix not proven safe",
+  "gates": {
+   "clean_room_reinstall": "pass",
+   "build": "pass",
+   "independent_rescan": "pass",
+   "test_delta": "unverifiable",
+   "policy": "pass"
+  },
+  "agent_used": false
+ },
+ {
+  "strategy": "resolver",
+  "pack": true,
+  "repo": "py-yamlish",
+  "outcome": "verified",
+  "confidence": "high: deterministic dependency-only change",
+  "gates": {
+   "clean_room_reinstall": "pass",
+   "build": "pass",
+   "independent_rescan": "pass",
+   "test_delta": "pass",
+   "policy": "pass"
+  },
+  "agent_used": false
+ },
+ {
+  "strategy": "resolver_agent",
+  "pack": false,
+  "repo": "npm-http-major",
+  "outcome": "failed",
+  "confidence": "none",
+  "gates": {
+   "clean_room_reinstall": "pass",
+   "build": "pass",
+   "independent_rescan": "pass",
+   "test_delta": "fail",
+   "policy": "pass"
+  },
+  "agent_used": true
+ },
+ {
+  "strategy": "resolver_agent",
+  "pack": false,
+  "repo": "npm-templ",
+  "outcome": "verified",
+  "confidence": "high: deterministic dependency-only change",
+  "gates": {
+   "clean_room_reinstall": "pass",
+   "build": "pass",
+   "independent_rescan": "pass",
+   "test_delta": "pass",
+   "policy": "pass"
+  },
+  "agent_used": false
+ },
+ {
+  "strategy": "resolver_agent",
+  "pack": false,
+  "repo": "py-nofix",
+  "outcome": "no_fix_available",
+  "confidence": "n/a",
+  "gates": {},
+  "agent_used": false
+ },
+ {
+  "strategy": "resolver_agent",
+  "pack": false,
+  "repo": "py-red-baseline",
+  "outcome": "unverifiable",
+  "confidence": "low: baseline tests red/absent, fix not proven safe",
+  "gates": {
+   "clean_room_reinstall": "pass",
+   "build": "pass",
+   "independent_rescan": "pass",
+   "test_delta": "unverifiable",
+   "policy": "pass"
+  },
+  "agent_used": true
+ },
+ {
+  "strategy": "resolver_agent",
+  "pack": false,
+  "repo": "py-yamlish",
+  "outcome": "verified",
+  "confidence": "high: deterministic dependency-only change",
+  "gates": {
+   "clean_room_reinstall": "pass",
+   "build": "pass",
+   "independent_rescan": "pass",
+   "test_delta": "pass",
+   "policy": "pass"
+  },
+  "agent_used": false
+ },
+ {
+  "strategy": "resolver_agent",
+  "pack": true,
+  "repo": "npm-http-major",
+  "outcome": "verified",
+  "confidence": "low: LLM edited first-party code, human review required",
+  "gates": {
+   "clean_room_reinstall": "pass",
+   "build": "pass",
+   "independent_rescan": "pass",
+   "test_delta": "pass",
+   "policy": "pass"
+  },
+  "agent_used": true
+ },
+ {
+  "strategy": "resolver_agent",
+  "pack": true,
+  "repo": "npm-templ",
+  "outcome": "verified",
+  "confidence": "high: deterministic dependency-only change",
+  "gates": {
+   "clean_room_reinstall": "pass",
+   "build": "pass",
+   "independent_rescan": "pass",
+   "test_delta": "pass",
+   "policy": "pass"
+  },
+  "agent_used": false
+ },
+ {
+  "strategy": "resolver_agent",
+  "pack": true,
+  "repo": "py-nofix",
+  "outcome": "no_fix_available",
+  "confidence": "n/a",
+  "gates": {},
+  "agent_used": false
+ },
+ {
+  "strategy": "resolver_agent",
+  "pack": true,
+  "repo": "py-red-baseline",
+  "outcome": "unverifiable",
+  "confidence": "low: baseline tests red/absent, fix not proven safe",
+  "gates": {
+   "clean_room_reinstall": "pass",
+   "build": "pass",
+   "independent_rescan": "pass",
+   "test_delta": "unverifiable",
+   "policy": "pass"
+  },
+  "agent_used": true
+ },
+ {
+  "strategy": "resolver_agent",
+  "pack": true,
+  "repo": "py-yamlish",
+  "outcome": "verified",
+  "confidence": "high: deterministic dependency-only change",
+  "gates": {
+   "clean_room_reinstall": "pass",
+   "build": "pass",
+   "independent_rescan": "pass",
+   "test_delta": "pass",
+   "policy": "pass"
+  },
+  "agent_used": false
+ }
+]

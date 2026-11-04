@@ -73,7 +73,7 @@ def create_app(svc: Service, validator: TokenValidator, resource: str) -> FastAP
             try: out = _dispatch(svc, p, name, args)
             except NotApproved as e: obs.MCP_CALLS.labels(name, "not_approved").inc(); return JSONResponse({"jsonrpc": "2.0", "id": mid, "result": {"isError": True, "content": [{"type": "text", "text": f"not approved: {e}"}]}})
             except (NotFound, KeyError) as e: return JSONResponse({"jsonrpc": "2.0", "id": mid, "result": {"isError": True, "content": [{"type": "text", "text": f"not found: {e}"}]}})
-            except Exception as e:
+            except Exception:
                 log.exception("tool failed"); obs.MCP_CALLS.labels(name, "error").inc()
                 return JSONResponse({"jsonrpc": "2.0", "id": mid, "result": {"isError": True, "content": [{"type": "text", "text": "tool failed"}]}})
             obs.MCP_CALLS.labels(name, "ok").inc()

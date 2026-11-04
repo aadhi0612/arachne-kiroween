@@ -88,3 +88,10 @@ def test_audit_append_only_and_hash_chain(db, tenants):
 
 def test_backoff_monotonic():
     assert [backoff(i) for i in (1, 2, 3)] == [5, 10, 20] and backoff(50) == 600
+
+
+def test_cross_tenant_foreign_key_is_rejected(db, tenants):
+    """Regression: plain FKs bypass RLS, so tenant B could attach a job to tenant A's project. Composite FKs forbid it."""
+    a, b, pa, pb = tenants
+    with pytest.raises(DBAPIError):
+        Queue(db).enqueue(b, pa, "steal")

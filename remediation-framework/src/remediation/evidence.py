@@ -1,6 +1,5 @@
 """PR-writer agent (deterministic template) + evidence bundle rendering."""
 from __future__ import annotations
-import json
 
 ICON = {"pass": "PASS", "fail": "FAIL", "unverifiable": "UNVERIFIABLE", "needs_approval": "NEEDS APPROVAL", "error": "ERROR", "skipped": "SKIPPED"}
 

@@ -1,0 +1,55 @@
+name: ci
+on: [push, pull_request]
+permissions: { contents: read }
+jobs:
+  test:
+    runs-on: ubuntu-24.04
+    services:
+      postgres:
+        image: postgres:17
+        env: { POSTGRES_PASSWORD: ci }
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U postgres" --health-interval 5s --health-timeout 5s --health-retries 10
+    env:
+      TEST_DATABASE_URL_OWNER: postgresql+psycopg://rem_owner:ci@localhost:5432/postgres
+      TEST_DATABASE_URL_APP: postgresql+psycopg://rem_app:ci@localhost:5432/postgres
+      PYTHONPATH: remediation-framework/src
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: { python-version: "3.13" }
+      - uses: actions/setup-node@v4
+        with: { node-version: "22" }
+      - run: python -m venv .venv && .venv/bin/pip install -r requirements.lock
+      - name: create DB roles
+        run: |
+          PGPASSWORD=ci psql -h localhost -U postgres -c "CREATE ROLE rem_owner LOGIN BYPASSRLS PASSWORD 'ci'" \
+            -c "CREATE ROLE rem_app LOGIN NOBYPASSRLS NOSUPERUSER PASSWORD 'ci'" \
+            -c "GRANT ALL ON SCHEMA public TO rem_owner" -c "ALTER DATABASE postgres OWNER TO rem_owner"
+      - run: .venv/bin/ruff check remediation-framework/src
+      - run: .venv/bin/python -m pytest remediation-framework/tests -q --cov=remediation --cov-report=term
+      - name: eval report
+        run: .venv/bin/python -m remediation.evalharness > /dev/null && cat remediation-framework/evals/report.md >> "$GITHUB_STEP_SUMMARY"
+  security:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: { python-version: "3.13" }
+      - run: python -m venv .venv && .venv/bin/pip install -r requirements.lock
+      - name: SAST (bandit, medium+ severity fails the build)
+        run: .venv/bin/bandit -q -r remediation-framework/src -ll
+      - name: Dependency scan (pip-audit against PyPI advisory data)
+        run: .venv/bin/pip-audit -r requirements.lock --strict
+      - name: SBOM (CycloneDX)
+        run: .venv/bin/cyclonedx-py requirements requirements.lock --of JSON -o sbom.cdx.json
+      - uses: actions/upload-artifact@v4
+        with: { name: sbom, path: sbom.cdx.json }
+  iac:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: hashicorp/setup-terraform@v3
+      - run: cd infra/terraform && terraform init -backend=false && terraform validate
+      - run: pip install cfn-lint==1.* && true

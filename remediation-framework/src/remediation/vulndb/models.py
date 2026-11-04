@@ -68,7 +68,6 @@ def affected_ranges(af: Affected, version: str) -> Optional[dict]:
         return None
     for r in af.ranges:
         intro, fixed, last = None, None, None
-        hit = False
         for ev in r["events"]:
             if "introduced" in ev:
                 intro = ev["introduced"]

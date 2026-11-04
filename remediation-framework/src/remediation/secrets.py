@@ -22,8 +22,8 @@ class FileSecretProvider:
         self.root = Path(root)
 
     def get(self, name: str) -> str:
-        if "/" in name or name.startswith("."): raise SecretNotFound(name)
-        p = self.root / name
+        if ".." in name or name.startswith("."): raise SecretNotFound(name)
+        p = self.root / name.replace("/", "__")       # flat file names; '/' in logical names is mapped, never a path
         if not p.is_file(): raise SecretNotFound(name)
         return p.read_text().strip()
 
