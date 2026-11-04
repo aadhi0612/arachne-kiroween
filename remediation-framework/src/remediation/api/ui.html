@@ -1,0 +1,65 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>FDE Workbench</title>
+<style>
+:root{--bg:#0f1115;--fg:#e6e8ee;--mut:#8a91a3;--card:#181b22;--line:#2a2f3a;--acc:#6ea8fe;--ok:#4cc38a;--bad:#ef6a6a;--warn:#e5b94e}
+@media (prefers-color-scheme:light){:root{--bg:#f6f7f9;--fg:#15171c;--mut:#5a6275;--card:#fff;--line:#dde1e8;--acc:#1f5fd1;--ok:#14804a;--bad:#c23333;--warn:#9a6b00}}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--fg);font:14px/1.45 system-ui,sans-serif}
+header{display:flex;gap:16px;align-items:center;padding:12px 20px;border-bottom:1px solid var(--line)}
+header b{font-size:15px}nav button{background:none;border:0;color:var(--mut);padding:6px 10px;cursor:pointer;font:inherit}
+nav button.on{color:var(--fg);border-bottom:2px solid var(--acc)}main{padding:20px;max-width:1100px;margin:auto}
+table{width:100%;border-collapse:collapse;background:var(--card);border:1px solid var(--line)}
+th,td{padding:8px 10px;border-bottom:1px solid var(--line);text-align:left;vertical-align:top}th{color:var(--mut);font-weight:500}
+tr.click{cursor:pointer}tr.click:hover{background:rgba(110,168,254,.08)}
+.pill{padding:1px 8px;border-radius:10px;border:1px solid var(--line);font-size:12px}
+.verified,.pass,.approved{color:var(--ok)}.failed,.fail,.error,.rejected,.dead{color:var(--bad)}.unverifiable,.needs_approval,.pending,.skipped{color:var(--warn)}
+pre{background:var(--card);border:1px solid var(--line);padding:10px;overflow:auto;max-height:340px}
+button.a{background:var(--acc);color:#fff;border:0;border-radius:4px;padding:6px 12px;cursor:pointer;font:inherit}button.b{background:none;border:1px solid var(--line);color:var(--fg);border-radius:4px;padding:6px 12px;cursor:pointer;font:inherit}
+input,select,textarea{background:var(--card);color:var(--fg);border:1px solid var(--line);padding:6px;border-radius:4px;font:inherit}
+.row{display:flex;gap:8px;flex-wrap:wrap;margin:12px 0;align-items:center}h3{margin:20px 0 8px}.mut{color:var(--mut)}
+</style></head><body>
+<header><b>FDE Workbench</b><nav id="nav"></nav><span style="flex:1"></span><span id="who" class="mut"></span>
+<input id="tok" type="password" placeholder="paste access token" size="22"><button class="b" id="save">Use token</button></header>
+<main id="main"></main>
+<script>
+// All dynamic content goes through textContent (repo/advisory text is untrusted).
+const $=s=>document.querySelector(s);
+function h(tag,attrs={},...kids){const e=document.createElement(tag);for(const[k,v]of Object.entries(attrs)){if(k==='class')e.className=v;else if(k.startsWith('on'))e.addEventListener(k.slice(2),v);else e.setAttribute(k,v)}
+ for(const c of kids.flat())e.append(c instanceof Node?c:document.createTextNode(c??''));return e}
+const pill=t=>h('span',{class:'pill '+t},t);
+let token=sessionStorage.getItem('tok')||'';$('#tok').value=token?'********':'';
+$('#save').onclick=()=>{const v=$('#tok').value;if(v&&v!=='********'){token=v;sessionStorage.setItem('tok',v)}go(tab)};
+async function api(path,opt={}){const r=await fetch(path,{...opt,headers:{'Authorization':'Bearer '+token,'Content-Type':'application/json'}});
+ if(!r.ok){let m=await r.text();throw new Error(r.status+' '+m.slice(0,200))}return r.json()}
+const tabs={projects,findings,jobs,approvals};let tab='projects';
+$('#nav').append(...Object.keys(tabs).map(k=>h('button',{id:'t-'+k,onclick:()=>go(k)},k)));
+function go(k){tab=k;document.querySelectorAll('nav button').forEach(b=>b.classList.toggle('on',b.id==='t-'+k));
+ $('#main').replaceChildren(h('p',{class:'mut'},'Loading...'));tabs[k]().catch(e=>$('#main').replaceChildren(h('p',{class:'fail'},String(e))))}
+async function projects(){const ps=await api('/api/projects');
+ const f={name:h('input',{placeholder:'name'}),repo:h('input',{placeholder:'org/repo'}),cd:h('input',{placeholder:'cooldown days',type:'number',value:7,style:'width:110px'})};
+ $('#main').replaceChildren(h('h3',{},'Projects'),
+ h('table',{},h('tr',{},['Name','Repo','Policy params',''].map(x=>h('th',{},x))),ps.map(p=>h('tr',{},h('td',{},p.name),h('td',{},p.repo),h('td',{},JSON.stringify(p.params)),
+  h('td',{},h('button',{class:'b',onclick:async()=>{await api('/api/projects/'+p.id+'/scan',{method:'POST'});go('findings')}},'Scan'),' ',
+  h('button',{class:'a',onclick:async()=>{await api('/api/jobs',{method:'POST',body:JSON.stringify({project_id:p.id,idempotency_key:p.id+':'+Date.now()})});go('jobs')}},'Fix'))))) ),
+ h('h3',{},'Add / configure project'),h('div',{class:'row'},f.name,f.repo,f.cd,h('button',{class:'a',onclick:async()=>{
+  await api('/api/projects',{method:'POST',body:JSON.stringify({name:f.name.value,repo:f.repo.value,params:{policy:{cooldown_days:+f.cd.value}}})});go('projects')}},'Save')))}
+async function findings(){const fs=await api('/api/findings');
+ $('#main').replaceChildren(h('h3',{},'Findings queue (KEV first, then EPSS)'),h('table',{},h('tr',{},['Project','Package','Version','Advisory','Fix','KEV','EPSS'].map(x=>h('th',{},x))),
+ fs.map(f=>h('tr',{},h('td',{},f.project_name),h('td',{},f.package),h('td',{},f.version),h('td',{},f.advisory),h('td',{},f.fix_state==='fixed'?f.fixed_versions.join(', '):pill('no_fix_known')),h('td',{},f.kev?'yes':''),h('td',{},String(f.epss))))))}
+async function jobs(){const js=await api('/api/jobs');
+ $('#main').replaceChildren(h('h3',{},'Jobs'),h('table',{},h('tr',{},['Job','Project','Status','Outcome','Versions','Created'].map(x=>h('th',{},x))),
+ js.map(j=>h('tr',{class:'click',onclick:()=>detail(j.id)},h('td',{},j.id.slice(0,8)),h('td',{},j.project_name),h('td',{},pill(j.status)),h('td',{},j.outcome?pill(j.outcome):''),h('td',{},JSON.stringify(j.versions||{})),h('td',{},j.created_at)))))}
+async function detail(id){const j=await api('/api/jobs/'+id);const r=j.result||{};const m=$('#main');
+ m.replaceChildren(h('button',{class:'b',onclick:()=>go('jobs')},'< back'),h('h3',{},'Job '+id.slice(0,8)+' '),pill(j.outcome||j.status),h('p',{class:'mut'},'Confidence: '+(r.confidence||'-')),
+ h('h3',{},'Plan'),h('table',{},(r.plan||[]).map(p=>h('tr',{},h('td',{},p.package),h('td',{},p.current+' -> '+(p.chosen||'-')),h('td',{},pill(p.status)),h('td',{},(p.rejected||[]).map(x=>x.version+': '+x.why).join('; '))))),
+ h('h3',{},'Gates'),h('table',{},(r.gates||[]).map(g=>h('tr',{},h('td',{},g.name),h('td',{},pill(g.status)),h('td',{},g.summary)))),
+ h('h3',{},'Diff'),h('pre',{},r.diff||'(none)'),h('h3',{},'Events'),h('pre',{},(j.events||[]).map(e=>e.stage+': '+e.message).join('\n')),
+ h('div',{class:'row'},
+  ...(r.outcome==='needs_approval'?[h('button',{class:'a',onclick:()=>decide(id,'major_bump',true)},'Approve major bump'),h('button',{class:'b',onclick:()=>decide(id,'major_bump',false)},'Reject')]:[]),
+  ...(r.outcome==='verified'?[h('button',{class:'a',onclick:()=>decide(id,'open_pr',true)},'Approve PR'),h('button',{class:'b',onclick:()=>decide(id,'open_pr',false)},'Reject'),
+   h('button',{class:'b',onclick:async()=>{try{const p=await api('/api/jobs/'+id+'/open-pr',{method:'POST'});alert('PR: '+p.url)}catch(e){alert(e.message)}}},'Open PR')]:[])))}
+async function decide(id,kind,approve){await api('/api/approvals/'+id+'/'+kind,{method:'POST',body:JSON.stringify({approve})});detail(id)}
+async function approvals(){const as=await api('/api/approvals');
+ $('#main').replaceChildren(h('h3',{},'Pending approvals'),h('table',{},h('tr',{},['Job','Kind','Status'].map(x=>h('th',{},x))),as.map(a=>h('tr',{class:'click',onclick:()=>detail(a.job_id)},h('td',{},a.job_id.slice(0,8)),h('td',{},a.kind),h('td',{},pill(a.status))))))}
+go('projects');
+</script></body></html>

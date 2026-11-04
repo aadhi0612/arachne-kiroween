@@ -182,6 +182,7 @@ def _run(repo_src, ctx, strategy, ev, stage):
     elif ev["outcome"] == "unverifiable": ev["confidence"] = "low: baseline tests red/absent, fix not proven safe"
     else: ev["confidence"] = "none"
     ev["diff"] = _diff(orig, work); ev["first_party_files_changed"] = first_party
+    ev["changed_files"] = {f: (work / f).read_text() for f in _changed_files(orig, work) if (work / f).is_file()}
     stage("validator", f"outcome={ev['outcome']}")
     shutil.rmtree(base, ignore_errors=True)
     return ev

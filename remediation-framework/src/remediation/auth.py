@@ -1,0 +1,70 @@
+"""OAuth 2.1 resource-server token validation (RFC 9068-style JWT access tokens, RFC 9728 metadata).
+
+- Signature via issuer JWKS (cached); alg allowlist (no 'none', no HS*).
+- `aud` MUST contain this resource's identifier => tokens minted for other services are rejected,
+  and we NEVER forward an inbound token anywhere (no token passthrough): downstream calls use our own credentials.
+- Scopes come from `scope`; tenant from a configurable claim. Both are required.
+"""
+from __future__ import annotations
+import time
+from dataclasses import dataclass
+from typing import Callable
+import jwt
+from jwt import PyJWKClient, PyJWKSet
+
+ALGS = ["RS256", "RS384", "RS512", "ES256", "ES384", "PS256"]
+
+
+class AuthError(Exception):
+    def __init__(self, msg, status=401, error="invalid_token"): super().__init__(msg); self.status, self.error = status, error
+
+
+@dataclass
+class Principal:
+    sub: str
+    tenant: str
+    scopes: frozenset
+    raw_claims: dict
+
+    def require(self, *scopes):
+        missing = [s for s in scopes if s not in self.scopes]
+        if missing: raise AuthError(f"missing scope: {' '.join(missing)}", 403, "insufficient_scope")
+
+
+class TokenValidator:
+    def __init__(self, issuer: str, audience: str, jwks_uri: str | None = None, jwks: dict | None = None,
+                 tenant_claim="tenant_id", leeway=10, jwks_ttl=300):
+        self.issuer, self.audience, self.tenant_claim, self.leeway = issuer, audience, tenant_claim, leeway
+        self._static = PyJWKSet.from_dict(jwks) if jwks else None
+        self._client = PyJWKClient(jwks_uri, cache_keys=True, lifespan=jwks_ttl) if jwks_uri and not jwks else None
+
+    def _key(self, token):
+        if self._static:
+            kid = jwt.get_unverified_header(token).get("kid")
+            for k in self._static.keys:
+                if k.key_id == kid: return k.key
+            raise AuthError("unknown signing key")
+        if self._client: return self._client.get_signing_key_from_jwt(token).key
+        raise AuthError("no key source configured", 500, "server_error")
+
+    def validate(self, token: str) -> Principal:
+        try:
+            claims = jwt.decode(token, self._key(token), algorithms=ALGS, audience=self.audience, issuer=self.issuer,
+                                leeway=self.leeway, options={"require": ["exp", "iss", "aud", "sub"]})
+        except AuthError: raise
+        except jwt.InvalidAudienceError: raise AuthError("token audience does not match this resource")
+        except jwt.PyJWTError as e: raise AuthError(f"invalid token: {type(e).__name__}")
+        tenant = claims.get(self.tenant_claim)
+        if not tenant: raise AuthError("token has no tenant claim", 403, "insufficient_scope")
+        scopes = frozenset((claims.get("scope") or "").split())
+        return Principal(claims["sub"], str(tenant), scopes, claims)
+
+
+def bearer_from_header(h: str | None) -> str:
+    if not h or not h.lower().startswith("bearer "): raise AuthError("missing bearer token")
+    return h[7:].strip()
+
+
+def protected_resource_metadata(resource: str, issuer: str, scopes: list[str]) -> dict:
+    return {"resource": resource, "authorization_servers": [issuer], "scopes_supported": scopes,
+            "bearer_methods_supported": ["header"]}
