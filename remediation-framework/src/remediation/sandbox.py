@@ -5,7 +5,7 @@ DockerSandbox: builds a `docker run` argv (no creds, read-only root, dropped cap
 mirror network). Its argv is unit-tested; its end-to-end run is NOT tested in this repo (see README).
 """
 from __future__ import annotations
-import os, subprocess, shutil
+import os, subprocess
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -55,7 +55,7 @@ class DockerSandbox:
         self.image, self.network, self.mirror_env = image, network, mirror_env or {}
 
     def argv(self, argv: list[str], cwd: Path) -> list[str]:
-        a = ["docker", "run", "--rm", "--network", self.network, "--read-only", "--tmpfs", "/tmp",
+        a = ["docker", "run", "--rm", "--network", self.network, "--read-only", "--tmpfs", "/tmp",  # nosec B108
              "--cap-drop", "ALL", "--security-opt", "no-new-privileges", "--pids-limit", "512",
              "--memory", "2g", "--user", "10001:10001", "-v", f"{cwd}:/work", "-w", "/work"]
         for k, v in self.mirror_env.items():

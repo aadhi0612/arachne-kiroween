@@ -1,0 +1,14 @@
+[project]
+name = "remediation-platform"
+version = "1.0.0"
+requires-python = ">=3.12"
+
+[tool.ruff]
+line-length = 200
+[tool.ruff.lint]
+select = ["E9", "F"]       # syntax errors + pyflakes (unused imports/names, undefined names)
+
+[tool.pytest.ini_options]
+testpaths = ["remediation-framework/tests"]
+pythonpath = ["remediation-framework/src"]
+filterwarnings = ["ignore::DeprecationWarning"]

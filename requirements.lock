@@ -6,6 +6,8 @@ arrow==1.4.0
 attrs==26.1.0
 bandit==1.9.4
 boolean.py==5.0
+boto3==1.43.123
+botocore==1.43.123
 CacheControl==0.14.4
 certifi==2026.10.23
 cffi==2.1.1
@@ -27,6 +29,7 @@ idna==3.20
 iniconfig==2.3.1
 isoduration==20.11.0
 Jinja2==3.1.6
+jmespath==1.1.0
 jsonpointer==3.8
 jsonschema==4.26.0
 jsonschema-specifications==2025.9.1
@@ -58,7 +61,7 @@ PyJWT==2.15.1
 pyparsing==3.3.3
 pytest==9.2.0
 pytest-cov==7.1.0
-python-dateutil==4.0.0
+python-dateutil==2.9.0.post0
 PyYAML==6.0.3
 referencing==0.37.0
 requests==2.34.2
@@ -68,6 +71,7 @@ rfc3987-syntax==1.1.0
 rich==15.0.0
 rpds-py==2026.9.1
 ruff==0.17.3
+s3transfer==0.19.3
 six==1.17.0
 sortedcontainers==2.4.0
 SQLAlchemy==2.1.8

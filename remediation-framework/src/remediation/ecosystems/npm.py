@@ -1,7 +1,6 @@
 from __future__ import annotations
 import json, shutil
-from pathlib import Path
-from .base import Ecosystem, Dep, TestReport, parse_tap
+from .base import Ecosystem, Dep, parse_tap
 
 NPM_FLAGS = ["--no-audit", "--no-fund", "--ignore-scripts", "--replace-registry-host=always"]
 

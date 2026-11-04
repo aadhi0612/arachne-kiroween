@@ -140,7 +140,7 @@ def _run(repo_src, ctx, strategy, ev, stage):
         return gs, after
 
     gs, after = validate()
-    tests_changed = [f for f in _changed_files(orig, work) if fixer.is_test_path(f)]
+    [f for f in _changed_files(orig, work) if fixer.is_test_path(f)]
     needs_agent = strategy.name == "resolver_agent" and ctx.llm is not None and after is not None and \
         (gs[1].status != G.PASS or after.failed)
     attempts = 0

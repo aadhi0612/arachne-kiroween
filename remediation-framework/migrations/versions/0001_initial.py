@@ -14,29 +14,29 @@ CREATE TABLE tenants (
 CREATE TABLE projects (
   id uuid PRIMARY KEY DEFAULT gen_random_uuid(), tenant_id uuid NOT NULL REFERENCES tenants(id),
   name text NOT NULL, scm_provider text NOT NULL DEFAULT 'github', repo text NOT NULL, local_path text,
-  params jsonb NOT NULL DEFAULT '{}', created_at timestamptz NOT NULL DEFAULT now(), UNIQUE (tenant_id, repo));
+  params jsonb NOT NULL DEFAULT '{}', created_at timestamptz NOT NULL DEFAULT now(), UNIQUE (tenant_id, repo), UNIQUE (tenant_id, id));
 CREATE TABLE findings (
   id uuid PRIMARY KEY DEFAULT gen_random_uuid(), tenant_id uuid NOT NULL REFERENCES tenants(id),
-  project_id uuid NOT NULL REFERENCES projects(id), package text NOT NULL, version text NOT NULL, advisory text NOT NULL,
+  project_id uuid NOT NULL, FOREIGN KEY (tenant_id, project_id) REFERENCES projects(tenant_id, id), package text NOT NULL, version text NOT NULL, advisory text NOT NULL,
   fix_state text NOT NULL, fixed_versions jsonb NOT NULL DEFAULT '[]', kev boolean NOT NULL DEFAULT false,
   epss double precision NOT NULL DEFAULT 0, summary text, status text NOT NULL DEFAULT 'open',
   created_at timestamptz NOT NULL DEFAULT now(), UNIQUE (project_id, package, version, advisory));
 CREATE TABLE jobs (
   id uuid PRIMARY KEY DEFAULT gen_random_uuid(), tenant_id uuid NOT NULL REFERENCES tenants(id),
-  project_id uuid NOT NULL REFERENCES projects(id), idempotency_key text NOT NULL,
+  project_id uuid NOT NULL, FOREIGN KEY (tenant_id, project_id) REFERENCES projects(tenant_id, id), idempotency_key text NOT NULL,
   status text NOT NULL DEFAULT 'queued' CHECK (status IN ('queued','running','done','dead')),
   outcome text, attempts int NOT NULL DEFAULT 0, max_attempts int NOT NULL DEFAULT 3,
   run_after timestamptz NOT NULL DEFAULT now(), locked_by text, locked_until timestamptz,
   params jsonb NOT NULL DEFAULT '{}', result jsonb, error text,
   created_at timestamptz NOT NULL DEFAULT now(), updated_at timestamptz NOT NULL DEFAULT now(),
-  UNIQUE (tenant_id, idempotency_key));
+  UNIQUE (tenant_id, idempotency_key), UNIQUE (tenant_id, id));
 CREATE INDEX jobs_claim_idx ON jobs (status, run_after);
 CREATE TABLE job_events (
-  id bigserial PRIMARY KEY, tenant_id uuid NOT NULL REFERENCES tenants(id), job_id uuid NOT NULL REFERENCES jobs(id),
+  id bigserial PRIMARY KEY, tenant_id uuid NOT NULL REFERENCES tenants(id), job_id uuid NOT NULL, FOREIGN KEY (tenant_id, job_id) REFERENCES jobs(tenant_id, id),
   stage text NOT NULL, message text NOT NULL, ts timestamptz NOT NULL DEFAULT now());
 CREATE TABLE approvals (
   id uuid PRIMARY KEY DEFAULT gen_random_uuid(), tenant_id uuid NOT NULL REFERENCES tenants(id),
-  job_id uuid NOT NULL REFERENCES jobs(id), kind text NOT NULL CHECK (kind IN ('major_bump','open_pr')),
+  job_id uuid NOT NULL, FOREIGN KEY (tenant_id, job_id) REFERENCES jobs(tenant_id, id), kind text NOT NULL CHECK (kind IN ('major_bump','open_pr')),
   status text NOT NULL DEFAULT 'pending' CHECK (status IN ('pending','approved','rejected')),
   requested_by text, decided_by text, decided_at timestamptz, note text, created_at timestamptz NOT NULL DEFAULT now(),
   UNIQUE (job_id, kind));

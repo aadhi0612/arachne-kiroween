@@ -1,8 +1,8 @@
 from __future__ import annotations
-import re, xml.etree.ElementTree as ET
+import re
+from defusedxml import ElementTree as ET   # junit output is produced inside the sandbox: untrusted
 from dataclasses import dataclass, field, asdict
 from pathlib import Path
-from typing import Optional
 
 
 @dataclass
@@ -16,6 +16,7 @@ class Dep:
 
 @dataclass
 class TestReport:
+    __test__ = False
     ran: bool
     passed: list[str] = field(default_factory=list)
     failed: list[str] = field(default_factory=list)

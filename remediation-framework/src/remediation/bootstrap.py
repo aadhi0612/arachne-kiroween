@@ -1,13 +1,14 @@
 """Composition root: build the service from settings. Secrets are fetched from the secret store by NAME."""
 from __future__ import annotations
 import os
+import tempfile
 from pathlib import Path
 from .db import Database
 from .queue import Queue
 from .service import Service
 from .secrets import provider_from_env
 from .vulndb.store import VulnStore
-from .registry import MirrorMetaClient, PyPIJsonClient, NpmRegistryClient
+from .registry import MirrorMetaClient
 from .agents.llm import MockLLM, AnthropicLLM, BedrockLLM
 from .scm.github import GitHubAdapter
 from .scm.local import LocalSCM
@@ -33,7 +34,7 @@ def build_service(env=os.environ):
     if env.get("SCM", "local") == "github":
         scm = GitHubAdapter(lambda: secrets.get("github_token"))
     else:
-        scm = LocalSCM(Path(env.get("LOCAL_SCM_DIR", "/tmp/local-scm")))
+        scm = LocalSCM(Path(env.get("LOCAL_SCM_DIR") or (Path(tempfile.gettempdir()) / "local-scm")))
     svc = Service(db, Queue(db), store, MirrorMetaClient(reg_url), reg_url, kb / "packs", llm, scm,
                   workspace_root=env.get("WORKSPACE_ROOT"))
     return svc, secrets

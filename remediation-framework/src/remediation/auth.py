@@ -6,9 +6,7 @@
 - Scopes come from `scope`; tenant from a configurable claim. Both are required.
 """
 from __future__ import annotations
-import time
 from dataclasses import dataclass
-from typing import Callable
 import jwt
 from jwt import PyJWKClient, PyJWKSet
 

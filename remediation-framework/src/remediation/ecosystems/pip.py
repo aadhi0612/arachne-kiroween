@@ -1,6 +1,5 @@
 from __future__ import annotations
-import json, re, shutil, sys, tempfile
-from pathlib import Path
+import json, re, shutil, sys
 from .base import Ecosystem, Dep, TestReport, parse_junit
 from ..vulndb.models import norm_name
 

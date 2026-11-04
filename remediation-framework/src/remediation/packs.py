@@ -1,7 +1,7 @@
 """Knowledge packs: Agent-Skills-style folders (SKILL.md + data.yaml). Loaded read-only, trusted content."""
 from __future__ import annotations
-import re, yaml
-from dataclasses import dataclass, field
+import yaml
+from dataclasses import dataclass
 from pathlib import Path
 
 

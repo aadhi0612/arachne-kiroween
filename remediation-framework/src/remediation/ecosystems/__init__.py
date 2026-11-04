@@ -12,3 +12,5 @@ def detect(repo: Path) -> Ecosystem | None:
         if e.maturity == "stable" and e.detect(Path(repo)):
             return e
     return None
+
+__all__ = ["Ecosystem", "Dep", "TestReport", "PipEcosystem", "NpmEcosystem", "REGISTRY", "detect"]
