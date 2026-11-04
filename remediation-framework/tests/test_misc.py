@@ -64,3 +64,9 @@ def test_evidence_markdown_contains_required_sections():
           "gates": [{"name": "test_delta", "status": "pass", "summary": "s", "detail": {"baseline": {"passed": 3}, "after": {"passed": 3}, "lost": []}}], "diff": "--- a\n+++ b"}
     md = evidence.render_markdown(ev, "J")
     for n in ("Plan", "Gate results", "Test delta", "Diff", "rejected `1.5`"): assert n in md
+
+
+def test_evidence_markdown_for_unverifiable_gate_does_not_crash():
+    ev = {"outcome": "unverifiable", "confidence": "low", "plan": [], "diff": "",
+          "gates": [{"name": "test_delta", "status": "unverifiable", "summary": "red", "detail": {"reason": "baseline red: 1 failing"}}]}
+    assert "baseline red" in evidence.render_markdown(ev, "J")

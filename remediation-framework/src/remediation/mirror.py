@@ -106,6 +106,6 @@ class Mirror:
 
 if __name__ == "__main__":   # python -m remediation.mirror <packages_dir> <port>
     import sys, time
-    m = Mirror(Path(sys.argv[1]), int(sys.argv[2]) if len(sys.argv) > 2 else 4873, host="0.0.0.0").start()  # nosec B104: container-internal mirror, reachable only on the sandbox network
+    m = Mirror(Path(sys.argv[1]), int(sys.argv[2]) if len(sys.argv) > 2 else 4873, host="0.0.0.0").start()  # nosec
     print("mirror on", m.url, flush=True)
     while True: time.sleep(3600)

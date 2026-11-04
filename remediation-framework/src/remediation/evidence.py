@@ -15,8 +15,10 @@ def render_markdown(ev: dict, job_id: str = "") -> str:
     L += ["", "### Gate results", "", "| Gate | Result | Note |", "|---|---|---|"]
     for g in ev.get("gates", []): L.append(f"| {g['name']} | {ICON.get(g['status'], g['status'])} | {g.get('summary', '')} |")
     td = next((g for g in ev.get("gates", []) if g["name"] == "test_delta"), None)
-    if td and "baseline" in td["detail"] and "passed" in td["detail"]["baseline"]:
-        d = td["detail"]; L += ["", "### Test delta", "", f"- baseline: {d['baseline']}", f"- after: {d['after']}", f"- lost: {d['lost']}"]
+    if td:
+        d = td["detail"]; L += ["", "### Test delta", ""]
+        if "lost" in d: L += [f"- baseline: {d['baseline']}", f"- after: {d['after']}", f"- lost: {d['lost']}"]
+        else: L += [f"- {td['status']}: {d.get('reason', td.get('summary', ''))}"]
     rs = next((g for g in ev.get("gates", []) if g["name"] == "independent_rescan"), None)
     if rs and rs["status"] != "skipped":
         L += ["", "### Independent rescan", "", f"- inventory source: {rs['detail'].get('path')}",
