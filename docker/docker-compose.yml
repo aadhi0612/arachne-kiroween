@@ -1,0 +1,67 @@
+# Local stack: postgres, hermetic registry mirror, dev IdP (DEV ONLY), migrate, api, mcp, worker.
+# First run:  sh scripts/gen_dev_secrets.sh && docker compose -f docker/docker-compose.yml up --build
+x-app: &app
+  build: { context: .., dockerfile: docker/Dockerfile }
+  image: remediation-app:local
+  environment: &env
+    SECRET_PROVIDER: file
+    SECRETS_DIR: /run/secrets
+    REGISTRY_URL: http://mirror:4873
+    OIDC_ISSUER: http://devidp:9000
+    OIDC_JWKS_URI: http://devidp:9000/.well-known/jwks.json
+    OAUTH_AUDIENCE: http://localhost:8000
+    PUBLIC_URL: http://localhost:8000
+    MCP_AUDIENCE: http://localhost:8001
+    MCP_PUBLIC_URL: http://localhost:8001
+    LLM_PROVIDER: mock
+    SCM: local
+    LOCAL_SCM_DIR: /work/scm
+  secrets: [database_url, database_owner_url]
+  depends_on: { migrate: { condition: service_completed_successfully } }
+  networks: [internal]
+services:
+  postgres:
+    image: postgres:17
+    environment: { POSTGRES_HOST_AUTH_METHOD: scram-sha-256, POSTGRES_INITDB_ARGS: "--auth-host=scram-sha-256", POSTGRES_PASSWORD_FILE: /run/secrets/pg_owner_password }
+    secrets: [pg_owner_password, pg_app_password]
+    volumes: ["pgdata:/var/lib/postgresql/data", "./pg-init.sh:/docker-entrypoint-initdb.d/10-roles.sh:ro"]
+    healthcheck: { test: ["CMD-SHELL", "pg_isready -U postgres"], interval: 3s, retries: 20 }
+    networks: [internal]
+  mirror:
+    <<: *app
+    depends_on: {}
+    secrets: []
+    command: ["python", "-m", "remediation.mirror", "/app/remediation-framework/fixtures/packages", "4873"]
+    healthcheck: { test: ["CMD", "python", "-c", "import urllib.request;urllib.request.urlopen('http://127.0.0.1:4873/meta/pypi/acme-yamlish')"], interval: 5s }
+  devidp:
+    <<: *app
+    depends_on: {}
+    secrets: [dev_idp_client_secret]
+    environment: { DEV_IDP: "1", DEV_IDP_ISSUER: "http://devidp:9000", DEV_IDP_CLIENT_SECRET_FILE: /run/secrets/dev_idp_client_secret }
+    command: ["uvicorn", "remediation.devidp:create_app", "--factory", "--host", "0.0.0.0", "--port", "9000"]
+    networks: [internal]
+    ports: ["127.0.0.1:9000:9000"]
+  migrate:
+    <<: *app
+    depends_on: { postgres: { condition: service_healthy } }
+    command: ["python", "-m", "remediation.migrate_cli"]
+  api:
+    <<: *app
+    ports: ["127.0.0.1:8000:8000"]
+  mcp:
+    <<: *app
+    command: ["uvicorn", "remediation.bootstrap:mcp_app", "--factory", "--host", "0.0.0.0", "--port", "8000"]
+    ports: ["127.0.0.1:8001:8000"]
+  worker:
+    <<: *app
+    command: ["python", "-m", "remediation.bootstrap"]
+    healthcheck: { disable: true }
+    volumes: ["work:/work"]
+networks: { internal: {} }   # add `internal: true` + an allowlisting proxy to restrict egress; see DEPLOY.md
+volumes: { pgdata: {}, work: {} }
+secrets:
+  pg_owner_password: { file: ../.secrets/pg_owner_password }
+  pg_app_password: { file: ../.secrets/pg_app_password }
+  database_url: { file: ../.secrets/database_url }
+  database_owner_url: { file: ../.secrets/database_owner_url }
+  dev_idp_client_secret: { file: ../.secrets/dev_idp_client_secret }

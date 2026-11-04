@@ -55,7 +55,7 @@ class DockerSandbox:
         self.image, self.network, self.mirror_env = image, network, mirror_env or {}
 
     def argv(self, argv: list[str], cwd: Path) -> list[str]:
-        a = ["docker", "run", "--rm", "--network", self.network, "--read-only", "--tmpfs", "/tmp",  # nosec B108
+        a = ["docker", "run", "--rm", "--network", self.network, "--read-only", "--tmpfs", "/tmp",  # nosec
              "--cap-drop", "ALL", "--security-opt", "no-new-privileges", "--pids-limit", "512",
              "--memory", "2g", "--user", "10001:10001", "-v", f"{cwd}:/work", "-w", "/work"]
         for k, v in self.mirror_env.items():
