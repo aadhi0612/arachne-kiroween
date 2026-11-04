@@ -1,0 +1,9 @@
+test_command: "npm test"
+override_mechanics: "add {\"overrides\": {\"<pkg>\": \"<ver>\"}} to package.json for transitive packages"
+breaking_changes:
+  acme-http:
+    "2.0.0":
+      note: "get(url) was removed; use request('GET', url)."
+      rewrites:
+        - {pattern: '\.get\(', replacement: ".request('GET', "}
+approved_versions: {}
