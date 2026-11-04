@@ -1,0 +1,3 @@
+cve,epss,percentile,model_date
+CVE-2021-44228,0.97,0.999,sample
+CVE-2023-32681,0.00,0.20,sample

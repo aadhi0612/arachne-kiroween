@@ -1,0 +1,2 @@
+cveID,vendorProject,product,dateAdded,note
+CVE-2021-44228,Apache,Log4j2,2021-12-10,"Sample join-table row; refresh from CISA KEV catalog (US-gov public domain) before real use"

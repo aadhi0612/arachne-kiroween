@@ -1,0 +1,152 @@
+{
+ "_meta": {
+  "source": "fixture",
+  "license": "fixture",
+  "attribution": "project-owned fictional advisories",
+  "verification": "fixture"
+ },
+ "records": [
+  {
+   "id": "FIX-2023-0001",
+   "aliases": [],
+   "summary": "Unsafe load in acme-yamlish < 1.0.1",
+   "database_specific": {
+    "severity": "HIGH"
+   },
+   "affected": [
+    {
+     "package": {
+      "ecosystem": "PyPI",
+      "name": "acme-yamlish"
+     },
+     "ranges": [
+      {
+       "type": "ECOSYSTEM",
+       "events": [
+        {
+         "introduced": "0"
+        },
+        {
+         "fixed": "1.0.1"
+        }
+       ]
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "id": "FIX-2023-0002",
+   "aliases": [],
+   "summary": "Vuln in acme-nofix with no fix known",
+   "database_specific": {
+    "severity": "HIGH"
+   },
+   "affected": [
+    {
+     "package": {
+      "ecosystem": "PyPI",
+      "name": "acme-nofix"
+     },
+     "ranges": [
+      {
+       "type": "ECOSYSTEM",
+       "events": [
+        {
+         "introduced": "0"
+        }
+       ]
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "id": "FIX-2023-0003",
+   "aliases": [],
+   "summary": "Template injection in acme-templ < 2.3.1",
+   "database_specific": {
+    "severity": "HIGH"
+   },
+   "affected": [
+    {
+     "package": {
+      "ecosystem": "npm",
+      "name": "acme-templ"
+     },
+     "ranges": [
+      {
+       "type": "SEMVER",
+       "events": [
+        {
+         "introduced": "0"
+        },
+        {
+         "fixed": "2.3.1"
+        }
+       ]
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "id": "FIX-2024-0004",
+   "aliases": [],
+   "summary": "Regression vuln only in acme-templ 2.4.0",
+   "database_specific": {
+    "severity": "HIGH"
+   },
+   "affected": [
+    {
+     "package": {
+      "ecosystem": "npm",
+      "name": "acme-templ"
+     },
+     "ranges": [
+      {
+       "type": "SEMVER",
+       "events": [
+        {
+         "introduced": "2.4.0"
+        },
+        {
+         "fixed": "2.4.1"
+        }
+       ]
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "id": "FIX-2023-0005",
+   "aliases": [],
+   "summary": "SSRF in acme-http < 2.0.0 (fixed only in a new major)",
+   "database_specific": {
+    "severity": "HIGH"
+   },
+   "affected": [
+    {
+     "package": {
+      "ecosystem": "npm",
+      "name": "acme-http"
+     },
+     "ranges": [
+      {
+       "type": "SEMVER",
+       "events": [
+        {
+         "introduced": "0"
+        },
+        {
+         "fixed": "2.0.0"
+        }
+       ]
+      }
+     ]
+    }
+   ]
+  }
+ ]
+}

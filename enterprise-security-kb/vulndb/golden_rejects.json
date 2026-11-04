@@ -1,0 +1,52 @@
+[
+ {
+  "row": [
+   "PyPI",
+   "fastapi",
+   "0.100.0",
+   "CVE-2024-24762",
+   "0.109.1"
+  ],
+  "why": "no GHSA record with that CVE alias for that version"
+ },
+ {
+  "row": [
+   "npm",
+   "express",
+   "4.17.1",
+   "CVE-2022-24999",
+   "4.17.3"
+  ],
+  "why": "no GHSA record with that CVE alias for that version"
+ },
+ {
+  "row": [
+   "npm",
+   "jsonwebtoken",
+   "8.5.1",
+   "CVE-2022-23529",
+   "9.0.0"
+  ],
+  "why": "no GHSA record with that CVE alias for that version"
+ },
+ {
+  "row": [
+   "npm",
+   "path-to-regexp",
+   "0.1.7",
+   "CVE-2024-45296",
+   "0.1.10"
+  ],
+  "why": "matcher says {'fixed': '0.1.13'}"
+ },
+ {
+  "row": [
+   "npm",
+   "yargs-parser",
+   "18.1.1",
+   "CVE-2020-7608",
+   "18.1.2"
+  ],
+  "why": "no GHSA record with that CVE alias for that version"
+ }
+]
