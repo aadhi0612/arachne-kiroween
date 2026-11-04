@@ -11,4 +11,4 @@ sast: ; .venv/bin/bandit -q -r remediation-framework/src -ll
 audit: ; .venv/bin/pip-audit -r requirements.lock
 sbom: ; .venv/bin/cyclonedx-py requirements requirements.lock --of JSON -o sbom.cdx.json
 golden: ; $(PY) scripts/build_golden.py
-up: ; docker compose -f docker/docker-compose.yml up --build
+up: ; docker-compose -f docker/docker-compose.yml up --build
