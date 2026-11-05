@@ -6,13 +6,17 @@ runs OUR matcher on it and keeps the row only if the matcher agrees with the ass
 written to golden_rejects.json and reported, never silently kept.
 Needs network (api.osv.dev). Output: enterprise-security-kb/vulndb/golden/golden.json
 """
-import json, sys, datetime, pathlib
+import json, sys, datetime, pathlib, argparse
 import httpx
 sys.path.insert(0, "remediation-framework/src")
 from remediation import versions as V
 from remediation.kbpaths import LANG_OF_OSV
 from remediation.vulndb.models import Advisory, affected_ranges, norm_name
 
+ap = argparse.ArgumentParser()
+ap.add_argument("--check", action="store_true", help="verify only; write nothing")
+ap.add_argument("--max-rejects", type=int, default=None, help="fail (exit 1, write nothing) if more rows are rejected than this; default = currently committed reject count")
+args = ap.parse_args()
 M = [
 ("PyPI","requests","2.30.0","CVE-2023-32681","2.31.0"),("PyPI","requests","2.19.1","CVE-2018-18074","2.20.0"),
 ("PyPI","pyyaml","5.3.1","CVE-2020-14343","5.4"),("PyPI","jinja2","3.1.2","CVE-2024-22195","3.1.3"),
@@ -61,12 +65,24 @@ for eco, pkg, ver, cve, exp in M:
     full["_golden"] = {"from_version": ver, "expected_fixed": exp, "cve": cve}
     out.append(full)
 kb = pathlib.Path("enterprise-security-kb")
+prev_rejects = json.loads((kb/"vulndb"/"golden_rejects.json").read_text()) if (kb/"vulndb"/"golden_rejects.json").exists() else []
+limit = args.max_rejects if args.max_rejects is not None else len(prev_rejects)
 meta = {"source":"ghsa","license":"CC-BY-4.0","attribution":"GitHub Advisory Database (https://github.com/advisories), CC-BY-4.0, retrieved via OSV","verification":"see per-record _verification"}
 by = {}
 for r in out: by.setdefault(LANG_OF_OSV[r["affected"][0]["package"]["ecosystem"]], []).append(r)
+print(f"kept={len(out)} rejected={len(rejects)} (allowed {limit})")
+for r in rejects: print(" REJECT", r["row"][1], r["why"])
+if len(rejects) > limit:
+    print("CROSS-CHECK FAILED: more golden rows disagree with upstream than allowed; nothing written", file=sys.stderr); sys.exit(1)
+if args.check: sys.exit(0)
+changed = False
 for lang, recs in by.items():
-    d = kb/"languages"/lang/"golden"; d.mkdir(parents=True, exist_ok=True)
-    (d/"golden.json").write_text(json.dumps({"_meta": meta, "records": recs}, indent=1))
+    f = kb/"languages"/lang/"golden"/"golden.json"; f.parent.mkdir(parents=True, exist_ok=True)
+    old = {r["id"]: r for r in json.loads(f.read_text())["records"]} if f.exists() else {}
+    for r in recs:      # keep the old verification stamp when nothing but the date would change (no daily diff noise)
+        o = old.get(r["id"])
+        if o and {k: v for k, v in o.items() if k != "_verification"} == {k: v for k, v in r.items() if k != "_verification"}: r["_verification"] = o["_verification"]
+    new = json.dumps({"_meta": meta, "records": recs}, indent=1)
+    if not f.exists() or f.read_text() != new: f.write_text(new); changed = True
 (kb/"vulndb"/"golden_rejects.json").write_text(json.dumps(rejects, indent=1))
-print(f"kept={len(out)} rejected={len(rejects)}")
-for r in rejects: print(" REJECT", r)
+print("golden changed" if changed else "golden unchanged")

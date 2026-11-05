@@ -1,0 +1,24 @@
+name: osv-api-drift
+on:
+  schedule: [{ cron: "41 5 * * 1" }]
+  workflow_dispatch: {}
+  pull_request: { paths: ["remediation-framework/src/remediation/sync/osv_client.py", "enterprise-security-kb/vulndb/osv_swagger.snapshot.json"] }
+permissions: { contents: read, issues: write }
+jobs:
+  drift:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: { python-version: "3.13" }
+      - run: python -m venv .venv && .venv/bin/pip install -r requirements.lock
+      - id: check
+        run: .venv/bin/python scripts/check_osv_swagger.py
+        continue-on-error: true
+        env: { PYTHONPATH: remediation-framework/src }
+      - name: open an issue on drift (and fail the run loudly)
+        if: steps.check.outcome == 'failure'
+        env: { GH_TOKEN: "${{ github.token }}" }
+        run: |
+          gh issue create --title "OSV API changed (swagger drift)" --body "The live https://osv.dev/docs/osv_service_v1.swagger.json no longer matches the committed snapshot. Review the change, update remediation/sync/osv_client.py, then run: python scripts/check_osv_swagger.py --update. Run: $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
+          exit 1

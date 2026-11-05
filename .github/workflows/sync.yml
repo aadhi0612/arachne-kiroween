@@ -1,0 +1,40 @@
+name: sync-vulnerability-data
+on:
+  schedule: [{ cron: "17 */6 * * *" }]
+  workflow_dispatch: {}
+permissions: { contents: write, pull-requests: write }
+concurrency: sync
+jobs:
+  sync:
+    runs-on: ubuntu-24.04
+    env:
+      PYTHONPATH: remediation-framework/src
+      SECRET_PROVIDER: file
+      SECRETS_DIR: ${{ runner.temp }}/secrets
+      SYNC_DATA_DIR: ${{ runner.temp }}/syncdata
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: { python-version: "3.13" }
+      - run: python -m venv .venv && .venv/bin/pip install -r requirements.lock
+      - uses: actions/cache@v4            # keeps high-water marks + shards between runs => incremental
+        with: { path: "${{ runner.temp }}/syncdata", key: sync-${{ github.run_id }}, restore-keys: sync- }
+      - name: put the Actions-provided token into the FILE secret store (never exposed as an env var to our code)
+        env: { TOK: "${{ secrets.GITHUB_TOKEN }}" }
+        run: mkdir -p "$SECRETS_DIR" && umask 077 && printf '%s' "$TOK" > "$SECRETS_DIR/github_token"
+      - name: sync (osv bulk, ghsa graphql, kev, epss)
+        run: .venv/bin/python -m remediation sync --source all --report sync-report.json
+      - name: cross-check golden set against upstream (fails the job, writes nothing, on regression)
+        run: .venv/bin/python scripts/build_golden.py
+      - name: open PR with refreshed snapshot only if the above passed
+        env: { GH_TOKEN: "${{ secrets.GITHUB_TOKEN }}" }
+        run: |
+          git diff --quiet && echo "no data changes" && exit 0
+          b="data/sync-$(date -u +%Y%m%d%H%M)"
+          git config user.name "sync-bot"; git config user.email "sync-bot@users.noreply.github.com"
+          git checkout -b "$b"; git add enterprise-security-kb; git commit -m "chore(data): refresh KEV/EPSS/golden from upstream"
+          git push origin "$b"
+          gh pr create --title "Refresh vulnerability data" --body "Automated sync. Cross-check (scripts/build_golden.py) passed. See sync-report.json in the run." --base main --head "$b"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: { name: sync-report, path: sync-report.json }
