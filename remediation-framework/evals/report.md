@@ -24,6 +24,16 @@ LLM: **MockLLM** (applies only REWRITE facts present in its prompt). The agent/p
 | resolver_agent | no | 4/0/0/0/1 | 4/0/0/0/1 | 4/0/0/0/1 | 2/1/1/0/1 | 4/0/0/0/1 |
 | resolver_agent | yes | 4/0/0/0/1 | 4/0/0/0/1 | 4/0/0/0/1 | 3/0/1/0/1 | 4/0/0/0/1 |
 
+## Not evaluated
+
+- `bundler-app`: bundler: experimental
+- `cargo-app`: cargo: experimental
+- `composer-app`: composer: experimental
+- `go-mod`: go: experimental
+- `java-maven`: maven: experimental
+- `meteor-app`: meteor: meteor binary not installed in the sandbox image; cannot reinstall or test
+- `nuget-app`: nuget: experimental
+
 Reading guide: in this seeded set `build` is trivial (compile/no-op) so it never separates strategies. Here the discriminating gates are `test_delta` and `policy`; `independent_rescan` also passes for plain bump because the newest version happens to be fix-free for the target advisory.
 
 ## Per-repo detail

@@ -1,0 +1,9 @@
+{
+    "packages": [
+        {
+            "name": "acme/lib",
+            "version": "v1.0.0"
+        }
+    ],
+    "packages-dev": []
+}

@@ -21,4 +21,4 @@
 - Migrations: `python -m remediation.migrate_cli` (owner role). Roles: `scripts/bootstrap_roles.sql`. The app role must stay NOBYPASSRLS/NOSUPERUSER; `test_app_role_is_not_privileged` guards it.
 - Rotate a tenant secret: put a new value in Secrets Manager; the adapter reads the secret on every call (no process cache).
 - Onboard a tenant: `Database.create_tenant`, add KMS key + secrets in `var.tenants`, create projects through the API.
-- Data refresh: `make golden` (needs network) rebuilds the golden set; commit the diff and review `golden_rejects.json`. KEV/EPSS CSVs are samples and must be refreshed from the upstream feeds by a scheduled job (not built).
+- Data refresh: `make golden` (needs network) rebuilds the golden set; commit the diff and review `golden_rejects.json`. KEV/EPSS and live advisories refresh via `make sync` / the sync workflow / `SYNC_INTERVAL_HOURS` on workers (see [sync](sync.md)). `/readyz` reports `data.stale`; failed syncs keep last-good data (`select * from sync_runs order by id desc limit 20`).

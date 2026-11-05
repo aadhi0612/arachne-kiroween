@@ -48,7 +48,7 @@ def add_project(env, tenant, repo="py-yamlish"):
 # ---------------- authn / authz
 def test_health_ready_metrics_are_public_and_data_routes_are_not(env):
     c = env["api"]
-    assert c.get("/healthz").json() == {"status": "ok"} and c.get("/readyz").json() == {"status": "ready"}
+    assert c.get("/healthz").json() == {"status": "ok"} and c.get("/readyz").json()["status"] == "ready"
     assert b"http_requests_total" in c.get("/metrics").content
     r = c.get("/api/projects"); assert r.status_code == 401 and "resource_metadata" in r.headers["www-authenticate"]
     assert c.get("/.well-known/oauth-protected-resource").json()["resource"] == API

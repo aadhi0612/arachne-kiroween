@@ -1,0 +1,10 @@
+GEM
+  remote: https://rubygems.org/
+  specs:
+    acme-lib (1.0.0)
+
+PLATFORMS
+  ruby
+
+DEPENDENCIES
+  acme-lib (~> 1.0)

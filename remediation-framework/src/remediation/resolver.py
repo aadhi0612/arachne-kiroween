@@ -26,6 +26,7 @@ class Resolution:
     advisories: list[str] = field(default_factory=list)
     rejected: list[dict] = field(default_factory=list)
     reason: str = ""
+    notes: list = field(default_factory=list)
 
     def to_dict(self): return self.__dict__.copy()
 
@@ -61,6 +62,7 @@ def resolve(store: VulnStore, ecosystem: str, name: str, current: str, infos: li
             res.rejected.append({"version": c.version, "why": f"cooldown: published {(now - c.published_at).days}d ago < {policy.cooldown_days}d"}); continue
         if policy.require_provenance and not c.provenance:
             res.rejected.append({"version": c.version, "why": "no provenance attestation"}); continue
+        if c.published_at is None: res.notes.append("cooldown not enforced: registry exposes no publish time for this version")
         res.status, res.chosen = "fix_found", c.version
         res.major_bump = V.major_of(ecosystem, c.version) != cur_major
         return res

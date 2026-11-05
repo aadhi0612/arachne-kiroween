@@ -3,15 +3,26 @@ from .base import Ecosystem, Dep, TestReport
 from .pip import PipEcosystem
 from .npm import NpmEcosystem
 from .meteor import MeteorEcosystem
-from .stubs import MavenEcosystem, RustEcosystem, PhpEcosystem
+from .others import MavenEcosystem, GoEcosystem, CargoEcosystem, ComposerEcosystem, BundlerEcosystem, NuGetEcosystem
 
-REGISTRY = {e.name: e for e in (PipEcosystem(), MeteorEcosystem(), NpmEcosystem(), MavenEcosystem(), RustEcosystem(), PhpEcosystem())}
+REGISTRY = {e.name: e for e in (PipEcosystem(), MeteorEcosystem(), NpmEcosystem(), MavenEcosystem(), GoEcosystem(), CargoEcosystem(), ComposerEcosystem(), BundlerEcosystem(), NuGetEcosystem())}
 
 
 def detect(repo: Path) -> Ecosystem | None:
+    """First matching adapter. Non-stable adapters are returned too: their gates report UNVERIFIABLE when the toolchain is absent."""
     for e in REGISTRY.values():
-        if e.maturity.startswith("stable") and e.detect(Path(repo)):
+        if e.detect(Path(repo)):
             return e
     return None
+
+TIER3 = {"Pub": ("pubspec.yaml",), "SwiftURL": ("Package.swift",), "Hex": ("mix.exs", "rebar.config"), "GitHub Actions": (".github/workflows",)}
+
+
+def detect_only(repo: Path) -> list[dict]:
+    """Tier 3: ecosystems OSV/GHSA cover but for which we only DETECT. No resolver, patcher or gates."""
+    repo = Path(repo)
+    return [{"ecosystem": eco, "manifest": m, "tier": 3, "note": "detected only; no remediation support"}
+            for eco, ms in TIER3.items() for m in ms if (repo / m).exists()]
+
 
 __all__ = ["Ecosystem", "Dep", "TestReport", "PipEcosystem", "NpmEcosystem", "MeteorEcosystem", "REGISTRY", "detect"]

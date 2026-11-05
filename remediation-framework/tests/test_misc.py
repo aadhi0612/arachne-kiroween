@@ -50,7 +50,7 @@ def test_packs_are_short_and_carry_facts_and_export():
 def test_ecosystem_detection_and_stub_maturity():
     assert detect(REPOS / "py-yamlish").name == "pip" and detect(REPOS / "npm-templ").name == "npm"
     assert REGISTRY["cargo"].maturity.startswith("experimental") and REGISTRY["composer"].maturity.startswith("experimental")
-    with pytest.raises(NotImplementedError): REGISTRY["cargo"].declared_deps(None)
+    assert REGISTRY["cargo"].tool == "cargo"
 
 
 def test_devidp_refuses_without_flag(monkeypatch):

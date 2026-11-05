@@ -1,0 +1,11 @@
+# Documentation index
+- [architecture](architecture.md) - components, pipeline, gates, repository layout
+- [security](security.md) - authN/Z, tenant isolation, sandbox, prompt-injection controls
+- [data](data.md) - vulnerability data model and licences
+- [sync](sync.md) - live OSV / GHSA / KEV / EPSS sync, scheduling, drift watch
+- [languages](languages.md) - per-language tiers and what is verified
+- [evals](evals.md) - evaluation harness and how to read it
+- [deploy](deploy.md) - AWS deployment review procedure (nothing applied)
+- [runbook](runbook.md) - operations
+- [limitations](limitations.md) - honest list of unverified assumptions
+- [roadmap](roadmap.md) - what is not built
