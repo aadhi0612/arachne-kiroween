@@ -127,11 +127,22 @@ class GoEcosystem(ToolEcosystem):
         new = re.sub(rf"({re.escape(dep.name)}\s+)v[\w.\-+]+", rf"\g<1>{new_version}", text)
         if new == text: raise ValueError(f"{dep.name} not in go.mod")
         p.write_text(new)
-        if shutil.which("go"): sb.run(["go", "mod", "tidy"], repo, env={"GOPROXY": registry_env.get("REGISTRY_URL", "") + "/goproxy", "GOFLAGS": "-mod=mod", "GONOSUMDB": "*", "GONOSUMCHECK": "1"})
+        if shutil.which("go"):
+            r = sb.run(["go", "mod", "tidy"], repo, env=self._go_env(repo, registry_env))
+            if not r.ok: raise RuntimeError("go mod tidy failed: " + (r.err or r.out)[-300:])
         return ["go.mod", "go.sum"] if (Path(repo) / "go.sum").exists() else ["go.mod"]
 
+    @staticmethod
+    def _go_env(repo, reg_env):
+        url = reg_env.get("REGISTRY_URL", "").rstrip("/")
+        real = "proxy.golang.org" in url
+        env = {"GOPROXY": url if (real or "goproxy" in url) else url + "/goproxy", "GOFLAGS": "-mod=mod", "GOTOOLCHAIN": "local",
+               "GOMODCACHE": str(Path(repo) / ".gomodcache")}
+        if not real: env["GONOSUMDB"] = "*"            # hermetic mirror has no checksum database; the real proxy path keeps sum.golang.org verification
+        return env
+
     def clean_install(self, repo, sb, reg_env):
-        self._env = {"GOPROXY": reg_env["REGISTRY_URL"] + "/goproxy", "GOFLAGS": "-mod=mod", "GONOSUMDB": "*", "GOMODCACHE": str(Path(repo) / ".gomodcache")}
+        self._env = self._go_env(repo, reg_env)
         shutil.rmtree(Path(repo) / ".gomodcache", ignore_errors=True)
         return sb.run(["go", "mod", "download"], repo, env=self._env)
 
