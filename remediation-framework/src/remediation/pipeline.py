@@ -145,9 +145,18 @@ def _run(repo_src, ctx, strategy, ev, stage):
             ev["reason"] = "; ".join(f"{p['package']}: {p['status']}" for p in ev["plan"]); return True
         majors = [p["package"] for p in ev["plan"] if p["status"] == "fix_found" and p["major_bump"] and p["package"] not in ctx.approved_majors and "*" not in ctx.approved_majors]
         if majors:
-            ev["outcome"] = "needs_approval"; ev["confidence"] = "pending"; ev["needs_approval_for"] = majors
-            ev["gates"].append(G.GateResult("major_bump_approval", G.NEEDS_APPROVAL, {"packages": majors}, "major-version bump needs a human").to_dict())
-            stage("resolver", f"major bump requires approval: {majors}"); return True
+            rest = [n for n in chosen if n not in majors]
+            if not rest:
+                ev["outcome"] = "needs_approval"; ev["confidence"] = "pending"; ev["needs_approval_for"] = majors
+                ev["gates"].append(G.GateResult("major_bump_approval", G.NEEDS_APPROVAL, {"packages": majors}, "major-version bump needs a human").to_dict())
+                stage("resolver", f"major bump requires approval: {majors}"); return True
+            # partial remediation: do not block safe fixes on an unrelated major; defer the majors and say so everywhere
+            for n in majors: chosen.pop(n, None)
+            for pl in ev["plan"]:
+                if pl["package"] in majors: pl["deferred"] = True
+            ev["deferred_majors"] = majors
+            ev["versions"] = {n: {"from": deps[n].version, "to": v} for n, v in chosen.items()}
+            stage("resolver", f"partial: deferring major bumps that need approval: {majors}")
         return False
 
     resolve_names({f["package"] for f in findings})
@@ -230,6 +239,8 @@ def _run(repo_src, ctx, strategy, ev, stage):
             ("medium: major bump approved by a human" if any(p["major_bump"] for p in ev["plan"]) else "high: deterministic dependency-only change")
     elif ev["outcome"] == "unverifiable": ev["confidence"] = "low: baseline tests red/absent, fix not proven safe"
     else: ev["confidence"] = "none"
+    if ev.get("deferred_majors") and ev["outcome"] == "verified":
+        ev["confidence"] = (ev["confidence"] or "") + f" | PARTIAL: major bumps for {ev['deferred_majors']} deferred, need human approval"
     if ev.get("caveats") and ev["outcome"] == "verified": ev["confidence"] = "low: " + "; ".join(ev["caveats"])
     ev["diff"] = _diff(orig, work); ev["first_party_files_changed"] = first_party
     ev["changed_files"] = {f: (work / f).read_text() for f in _changed_files(orig, work) if (work / f).is_file()}

@@ -46,7 +46,7 @@ def run_cases(testbed: Path, expected: Path, kb: Path, *, only: str | None = Non
                         "bundler": "https://rubygems.org", "nuget": "https://api.nuget.org"}
     out = []
     for c in cases:
-        if only and only not in c["path"]: continue
+        if only and not any(x in c["path"] for x in only.split(",")): continue
         t0 = time.time(); src = Path(testbed) / c["path"]
         try:
             ev = run(src, ctx, Strategy("resolver_agent", True))
