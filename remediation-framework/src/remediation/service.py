@@ -144,7 +144,9 @@ class Service:
         if st != "approved": raise NotApproved("open_pr requires an approved human decision")
         proj = self._project(tenant, str(job["project_id"]))
         base, sha = self.scm.default_branch_sha(proj["repo"])
-        branch = f"remediation/{job_id[:8]}"
+        import re as _re
+        slug = _re.sub(r"[^a-z0-9._-]+", "-", proj["name"].lower()).strip("-.")[:50] or "fix"
+        branch = f"remediation/{job_id[:8]}-{slug}"
         self.scm.push_branch(proj["repo"], branch, ev["changed_files"], sha, f"Remediate vulnerable dependencies (job {job_id[:8]})")
         bundle = evidence.bundle(ev, job_id)
         pr = self.scm.open_pull_request(proj["repo"], branch, base, f"[remediation] fix {', '.join(ev['versions'])}", bundle["markdown"])
