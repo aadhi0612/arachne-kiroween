@@ -28,7 +28,7 @@ class MeteorEcosystem(NpmEcosystem):
     def detect(self, repo: Path) -> bool:
         return (Path(repo) / ".meteor").is_dir() and (Path(repo) / "package.json").exists()
 
-    def missing_tool(self):
+    def missing_tool(self, sb=None):
         if self.node_fallback: return None if shutil.which("npm") else "npm not installed"
         return None if shutil.which("meteor") else "meteor binary not installed in the sandbox image; cannot reinstall or test"
 

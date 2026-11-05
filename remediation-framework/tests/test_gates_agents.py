@@ -125,10 +125,20 @@ def test_sandbox_env_has_no_cloud_or_git_credentials(monkeypatch, tmp_path):
 
 
 def test_docker_sandbox_argv_is_locked_down(tmp_path):
-    a = DockerSandbox("img:1", "mirror-only", {"REGISTRY_URL": "http://mirror:4873"}).argv(["npm", "ci"], tmp_path)
+    a = DockerSandbox("img:1", "mirror-only", proxy_url="http://egress-proxy:3128", uid=10001, mirror_env={"REGISTRY_URL": "http://mirror:4873"}).argv(["npm", "ci"], tmp_path, {"X": "1"})
     s = " ".join(a)
-    for want in ("--network mirror-only", "--read-only", "--cap-drop ALL", "no-new-privileges", "--user 10001:10001"): assert want in s
+    for want in ("--network mirror-only", "--read-only", "--cap-drop ALL", "no-new-privileges", "--user 10001:10001", f"-v {tmp_path.resolve()}:{tmp_path.resolve()}",
+                 "HTTPS_PROXY=http://egress-proxy:3128", "-Dhttps.proxyHost=egress-proxy", "X=1"): assert want in s
+    assert "AWS" not in s and "GITHUB" not in s
     with pytest.raises(ValueError): DockerSandbox("i", mirror_env={"GITHUB_TOKEN": "x"}).argv(["x"], tmp_path)
+    with pytest.raises(ValueError): DockerSandbox("i").argv(["x"], tmp_path, {"AWS_SECRET_ACCESS_KEY": "x"})
+
+
+def test_egress_proxy_allowlist_logic():
+    from remediation.egress_proxy import host_allowed
+    allow = ["repo1.maven.org", "crates.io"]
+    assert host_allowed("repo1.maven.org", allow) and host_allowed("static.crates.io", allow) and host_allowed("REPO1.MAVEN.ORG.", allow)
+    for bad in ("evil.com", "repo1.maven.org.evil.com", "notcrates.io", "169.254.169.254", "localhost"): assert not host_allowed(bad, allow)
 
 
 def test_sandbox_timeout(tmp_path):

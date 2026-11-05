@@ -36,7 +36,7 @@ class Ecosystem:
     manifest_files: tuple[str, ...] = ()
     lock_note = ""
     pack_name = ""
-    def missing_tool(self) -> str | None:
+    def missing_tool(self, sb=None) -> str | None:
         """Return a reason if a required binary is absent (gates then report UNVERIFIABLE)."""
         return None
 

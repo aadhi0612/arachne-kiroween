@@ -18,7 +18,7 @@ class YarnEcosystem(NpmEcosystem):
     def detect(self, repo):
         return (Path(repo) / "yarn.lock").exists() and (Path(repo) / "package.json").exists()
 
-    def missing_tool(self):
+    def missing_tool(self, sb=None):
         exe = shutil.which(self.bin)
         if not exe: return "yarn not installed"
         try:
