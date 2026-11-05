@@ -236,7 +236,7 @@ def _run(repo_src, ctx, strategy, ev, stage):
     agent_edits = bool(ev["agent"] and any(a["accepted"] for a in ev["agent"]["attempts"]))
     if ev["outcome"] == "verified":
         ev["confidence"] = "low: LLM edited first-party code, human review required" if agent_edits else \
-            ("medium: major bump approved by a human" if any(p["major_bump"] for p in ev["plan"]) else "high: deterministic dependency-only change")
+            ("medium: major bump approved by a human" if any(p["major_bump"] and not p.get("deferred") for p in ev["plan"]) else "high: deterministic dependency-only change")
     elif ev["outcome"] == "unverifiable": ev["confidence"] = "low: baseline tests red/absent, fix not proven safe"
     else: ev["confidence"] = "none"
     if ev.get("deferred_majors") and ev["outcome"] == "verified":
