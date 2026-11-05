@@ -2,20 +2,24 @@
 
 Each tier statement below is limited to what the tests in this repo actually exercised. Per-language detail: `enterprise-security-kb/languages/<lang>/STATUS.md`.
 
-| Language / stack | Tier | What is verified | What is NOT verified |
-|---|---|---|---|
-| Python (pip) | **1** | End to end against a hermetic mirror with real pip: clean-room venv, pytest delta, installed-tree rescan, policy, approval gate | Poetry, uv, hash pinning; real PyPI |
-| JavaScript (npm) | **1** | End to end with real npm: `npm ci`, lockfile update, `node --test`, `npm ls` rescan | yarn, pnpm; real npm registry |
-| Meteor | 2 (experimental) | Detection, `meteor npm ...` command flow via a **shim**, Atmosphere packages reported as not covered, missing binary => unverifiable, `meteor run` never invoked | The real `meteor` binary has never been run |
-| Java (Maven) | 2 (experimental) | pom parsing/patching, Maven metadata client, dependency:list and surefire parsers, 1 golden advisory | **No `mvn` command has ever run** (not installed; the download was blocked in this session). Tier 1 is therefore NOT claimed |
-| Go | 2 (experimental) | go.mod parse/patch, proxy client, `go test -json` parser | No `go` command run by tests (binary exists locally, no hermetic proxy wired) |
-| Rust (Cargo) | 2 (experimental) | Cargo.toml/lock parse/patch, crates.io client | cargo never run |
-| PHP (Composer) | 2 (experimental) | composer.json/lock parse/patch, Packagist client | composer never run |
-| Ruby (Bundler) | 2 (experimental) | Gemfile/lock parse/patch, RubyGems client | bundler never run |
-| .NET (NuGet) | 2 (experimental) | csproj parse/patch, NuGet client, TRX parser | dotnet never run |
-| Dart/Pub, Swift, Erlang/Elixir (Hex), GitHub Actions | 3 | Detection only | Everything else |
+| Language / stack | Tier | Evidence (external testbed run, 2026-11-05; see [testbed](testbed.md)) |
+|---|---|---|
+| Python (pip) | **1** | 9 cases, real PyPI; verified / needs_approval / no-fix / trap caught; PR #1 |
+| Poetry | 2 (experimental) | static planning only; `poetry install` blocked by the fixture's Python <3.13 constraint |
+| JavaScript (npm, yarn classic) | **1** | 11 npm + 2 yarn cases, real npm registry; PRs #2-#5 |
+| Meteor | 2 (experimental) | plain-npm helper run verified (PR #6, low confidence); real Meteor image runs but case is unverifiable (METEOR@2.13.3 npm vs lockfile v3). Assumption flagged below |
+| Go | **1** | 5 cases, real go + proxy.golang.org; PR #7 |
+| Java (Maven) | **1** | 5 cases with real mvn in Docker; PR #8. **Gradle: unsupported** |
+| Rust (Cargo) | **1** | 5 cases with real cargo in Docker; PR #9 |
+| Ruby (Bundler) | **1** | 2 of 3 verified with real bundler in Docker (third: baseline red on Ruby 3.3); PR #10 |
+| .NET (NuGet) | **1 (with approved major)** | both cases pass all gates only when Newtonsoft 12->13 is approved; default stops at needs_approval |
+| PHP (Composer) | 2 (experimental) | no end-to-end pass: testbed composer.lock is hand-assembled and not installable |
+| Dart/Pub, Swift, Erlang/Elixir (Hex), GitHub Actions | 3 | detection only |
 
-For every tier-2 stack, a missing toolchain makes the clean-room gate return `unverifiable` with the reason; it never reports a pass.
+Tier 1 here means: at least one real fix passed all five gates with the real toolchain against the real registry, and the non-fix outcomes were classified correctly.
+It does NOT mean the agent (LLM) path was exercised: every run used the deterministic resolver and the mock LLM.
+
+For every stack, a missing toolchain makes the clean-room gate return `unverifiable` with the reason; it never reports a pass.
 The eval harness skips non-stable or toolchain-less repos and lists them under "Not evaluated".
 
 ## Meteor: assumption flagged

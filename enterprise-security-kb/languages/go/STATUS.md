@@ -1,7 +1,7 @@
-# go: Tier 2 (experimental)
+# go: Tier 1
 
-**Verification:** unit-level only
+**Verified:** Real go 1.21 against proxy.golang.org with sum.golang.org verification: direct-simple/multi/transitive verified (PR #7), no-fix and red-baseline classified correctly.
 
-**What exists:** go.mod parse (block/inline, indirect), patching, Go proxy client (module-path escaping), `go test -json` parser. The `go` binary exists locally but no hermetic Go proxy is wired, so no `go` command was run by tests.
+**Not verified / not done:** Only module-mode projects; vendor/ and replace directives untested.
 
-**Not verified / not done:** No end-to-end run; go.sum handling relies on `go mod tidy` which never ran.
+See [docs/testbed.md](../../../docs/testbed.md) for the run, the table and the PR links.

@@ -1,7 +1,7 @@
-# java: Tier 2 (experimental) - NOT tier 1
+# java: Tier 1 (Maven); Gradle unsupported
 
-**Verification:** unit-level only
+**Verified:** Real `mvn` 3.9.9 / JDK 17 in the Docker toolchain image behind the egress allowlist: multi-advisory and dev-only verified (PR #8), major + transitive correctly needs_approval (transitive found via late discovery from `dependency:list`), no-fix reported.
 
-**What exists:** Maven: `pom.xml` parse (properties, direct deps), property/direct/dependencyManagement patching, `maven-metadata.xml` registry client, dependency:list and surefire parsers, 1 golden record (log4j-core). Missing `mvn` => gates UNVERIFIABLE.
+**Not verified / not done:** Gradle has no adapter (gradle-direct-simple fails). Maven Central exposes no publish time so cooldown is not enforced.
 
-**Not verified / not done:** `mvn` is not installed here and downloading it was blocked in this session, so NO Maven command has ever run; the end-to-end claim for tier 1 is therefore not made. Maven versions use an approximate comparator. Maven Central has no publish times (cooldown not enforceable).
+See [docs/testbed.md](../../../docs/testbed.md) for the run, the table and the PR links.

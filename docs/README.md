@@ -4,6 +4,8 @@
 - [data](data.md) - vulnerability data model and licences
 - [sync](sync.md) - live OSV / GHSA / KEV / EPSS sync, scheduling, drift watch
 - [languages](languages.md) - per-language tiers and what is verified
+- [testbed](testbed.md) - the 46-case external test-target run, outcomes vs EXPECTED.json, PRs
+- [toolchains](toolchains.md) - per-ecosystem Docker images, egress-limited sandbox
 - [evals](evals.md) - evaluation harness and how to read it
 - [deploy](deploy.md) - AWS deployment review procedure (nothing applied)
 - [runbook](runbook.md) - operations
