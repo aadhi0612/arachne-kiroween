@@ -79,6 +79,8 @@ def _run(repo_src, ctx, strategy, ev, stage):
         ev["outcome"] = "failed"; ev["error"] = "no supported ecosystem detected (Rust/PHP/Maven are stubs)"
         stage("planner", ev["error"]); return ev
     stage("planner", f"ecosystem={eco.name}")
+    if hasattr(eco, "uncovered"):
+        ev["not_covered"] = eco.uncovered(work)
     pack = load_pack(ctx.kb_root, eco.pack_name) if strategy.use_pack else None
 
     # ---- baseline (driver scan = declared deps; baseline tests; baseline installed inventory)

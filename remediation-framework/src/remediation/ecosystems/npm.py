@@ -9,6 +9,7 @@ class NpmEcosystem(Ecosystem):
     name = "npm"
     osv_name = "npm"
     pack_name = "npm"
+    cmd = ["npm"]
     manifest_files = ("package.json",)
 
     def _lock(self, repo): return json.loads((repo / "package-lock.json").read_text())
@@ -36,17 +37,17 @@ class NpmEcosystem(Ecosystem):
             pj.setdefault("overrides", {})[dep.name] = new_version
         p.write_text(json.dumps(pj, indent=2) + "\n")
         reg = registry_env["REGISTRY_URL"]
-        r = sb.run(["npm", "install", "--package-lock-only", "--registry", reg, *NPM_FLAGS], repo)
+        r = sb.run([*self.cmd, "install", "--package-lock-only", "--registry", reg, *NPM_FLAGS], repo)
         if not r.ok: raise RuntimeError("lockfile update failed: " + r.err[-300:])
         return ["package.json", "package-lock.json"]
 
     def clean_install(self, repo, sb, registry_env):
         nm = repo / "node_modules"
         if nm.exists(): shutil.rmtree(nm)
-        return sb.run(["npm", "ci", "--registry", registry_env["REGISTRY_URL"], *NPM_FLAGS], repo)
+        return sb.run([*self.cmd, "ci", "--registry", registry_env["REGISTRY_URL"], *NPM_FLAGS], repo)
 
     def installed_deps(self, repo, sb):
-        r = sb.run(["npm", "ls", "--all", "--json", "--long=false"], repo)
+        r = sb.run([*self.cmd, "ls", "--all", "--json", "--long=false"], repo)
         try: tree = json.loads(r.out)
         except Exception: raise RuntimeError("npm ls output unparsable: " + r.err[-200:])
         out = {}
@@ -58,7 +59,7 @@ class NpmEcosystem(Ecosystem):
         return list(out.values())
 
     def build(self, repo, sb):
-        return sb.run(["npm", "run", "build", "--if-present"], repo)
+        return sb.run([*self.cmd, "run", "build", "--if-present"], repo)
 
     def test_files(self, repo):
         return sorted(str(p.relative_to(repo)) for p in repo.rglob("*.test.js") if "node_modules" not in p.parts)

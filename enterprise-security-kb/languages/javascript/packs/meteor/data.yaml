@@ -1,0 +1,4 @@
+test_command: "meteor npm test"
+override_mechanics: "add {\"overrides\": {\"<pkg>\": \"<ver>\"}} to package.json, then `meteor npm install`"
+atmosphere_coverage: "none (not in OSV/GHSA)"
+breaking_changes: {}

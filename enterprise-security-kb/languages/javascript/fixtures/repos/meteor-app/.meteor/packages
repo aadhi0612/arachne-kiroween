@@ -1,0 +1,4 @@
+# Meteor packages used by this app
+meteor-base@1.5.2
+mongo@2.0.3
+accounts-password@3.0.2

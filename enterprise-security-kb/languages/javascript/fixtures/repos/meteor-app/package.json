@@ -1,0 +1,11 @@
+{
+  "name": "meteor-demo",
+  "version": "1.0.0",
+  "private": true,
+  "scripts": {
+    "test": "node --test --test-reporter=tap"
+  },
+  "dependencies": {
+    "acme-templ": "2.3.0"
+  }
+}
