@@ -8,6 +8,7 @@ import base64, logging, random, time
 from typing import Callable
 import httpx
 from .base import PullRequest
+from .guard import GitHubGuard, GuardViolation
 from .. import obs
 
 log = logging.getLogger("remediation.github")
@@ -20,8 +21,10 @@ class GitHubError(RuntimeError):
 class GitHubAdapter:
     name = "github"
 
-    def __init__(self, token_provider: Callable[[], str], base_url="https://api.github.com", client: httpx.Client | None = None,
+    def __init__(self, token_provider: Callable[[], str], guard: GitHubGuard, base_url="https://api.github.com", client: httpx.Client | None = None,
                  max_retries=4, sleep=time.sleep, max_wait=120.0):
+        if not isinstance(guard, GitHubGuard): raise TypeError("a GitHubGuard (repo allowlist, write budget) is mandatory")
+        self.guard = guard
         self.tp, self.base = token_provider, base_url.rstrip("/")
         self.c = client or httpx.Client(timeout=30)
         self.max_retries, self.sleep, self.max_wait = max_retries, sleep, max_wait
@@ -44,7 +47,22 @@ class GitHubAdapter:
         if r.status_code >= 500: return min(2 ** attempt, 30) + random.random()
         return None
 
+    def _simulate(self, method, path, json):
+        """Dry-run: nothing is sent and the token is never fetched."""
+        rest = path.split("?")[0]
+        self.guard.planned.append({"method": method, "path": path, "body": {k: (v if k != "content" else f"<{len(v)} b64 chars>") for k, v in (json or {}).items()}})
+        if method == "GET":
+            if rest.endswith("/pulls"): return []
+            if "/git/ref/" in rest: return {"object": {"sha": "0" * 40}}
+            if "/contents/" in rest: raise GitHubError(404, "dry-run: not found")
+            return {"default_branch": self.guard.base_branch}
+        if rest.endswith("/pulls"): return {"number": 0, "html_url": "dry-run://pull-request-not-created"}
+        return {}
+
     def request(self, method, path, *, json=None, cache=False) -> dict | list | None:
+        kind = self.guard.authorize(method, path, json)          # raises GuardViolation BEFORE any I/O
+        if kind == "write": self.guard.spend_write()
+        if self.guard.dry_run: return self._simulate(method, path, json)
         url = f"{self.base}{path}"
         for attempt in range(self.max_retries + 1):
             h = self._headers()
@@ -65,9 +83,12 @@ class GitHubAdapter:
         raise GitHubError(0, "unreachable")
 
     # ---- SCMAdapter
-    def get_repo(self, full_name): return self.request("GET", f"/repos/{full_name}", cache=True)
+    def get_repo(self, full_name):
+        self.guard.check_repo(full_name)
+        return self.request("GET", f"/repos/{full_name}", cache=True)
 
     def default_branch_sha(self, full_name):
+        self.guard.check_repo(full_name)
         repo = self.get_repo(full_name); b = repo["default_branch"]
         ref = self.request("GET", f"/repos/{full_name}/git/ref/heads/{b}")
         return b, ref["object"]["sha"]
@@ -76,6 +97,8 @@ class GitHubAdapter:
 
     def push_branch(self, full_name, branch, files, base_sha, message):
         """Create branch (idempotent) and commit exactly `files` (path -> new content, None = delete)."""
+        self.guard.check_repo(full_name)
+        if any(c is None for c in files.values()): raise GuardViolation("file deletion is not supported")
         try:
             self.request("POST", f"/repos/{full_name}/git/refs", json={"ref": f"refs/heads/{branch}", "sha": base_sha})
         except GitHubError as e:
@@ -85,18 +108,19 @@ class GitHubAdapter:
             try: existing = self.request("GET", f"/repos/{full_name}/contents/{path}?ref={branch}")
             except GitHubError as e:
                 if e.status != 404: raise
-            if content is None:
-                if existing: self.request("DELETE", f"/repos/{full_name}/contents/{path}", json={"message": message, "sha": existing["sha"], "branch": branch})
-                continue
             body = {"message": message, "content": base64.b64encode(content.encode()).decode(), "branch": branch}
             if existing: body["sha"] = existing["sha"]
             self.request("PUT", f"/repos/{full_name}/contents/{path}", json=body)
         return branch
 
     def open_pull_request(self, full_name, branch, base, title, body):
+        self.guard.check_repo(full_name)
         owner = full_name.split("/")[0]
         existing = self.request("GET", f"/repos/{full_name}/pulls?head={owner}:{branch}&state=open")
         if existing:
             return PullRequest(existing[0]["number"], existing[0]["html_url"], branch, created=False)
+        open_prs = self.request("GET", f"/repos/{full_name}/pulls?state=open&per_page=100")
+        if len(open_prs or []) >= self.guard.max_open_prs: raise GuardViolation(f"open PR cap reached ({self.guard.max_open_prs})")
         pr = self.request("POST", f"/repos/{full_name}/pulls", json={"title": title, "head": branch, "base": base, "body": body})
+        self.guard.created_prs.add(pr["number"])
         return PullRequest(pr["number"], pr["html_url"], branch, created=True)

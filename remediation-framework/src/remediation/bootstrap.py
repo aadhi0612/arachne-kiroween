@@ -32,7 +32,9 @@ def build_service(env=os.environ):
            "anthropic": lambda: AnthropicLLM(secrets.get("anthropic_api_key"), env["ANTHROPIC_MODEL"]),
            "bedrock": lambda: BedrockLLM(env["BEDROCK_MODEL_ID"], env.get("AWS_REGION", "us-east-1"))}[llm_kind]()
     if env.get("SCM", "local") == "github":
-        scm = GitHubAdapter(lambda: secrets.get("github_token"))
+        from .scm.guard import GitHubGuard
+        guard = GitHubGuard(env.get("GITHUB_ALLOWED_REPO", "aadhi0612/vulnerabilities"), dry_run=env.get("GITHUB_LIVE_WRITES") != "1")
+        scm = GitHubAdapter(lambda: secrets.get("github_token"), guard)
     else:
         scm = LocalSCM(Path(env.get("LOCAL_SCM_DIR") or (Path(tempfile.gettempdir()) / "local-scm")))
     svc = Service(db, Queue(db), store, MirrorMetaClient(reg_url), reg_url, kb, llm, scm,
