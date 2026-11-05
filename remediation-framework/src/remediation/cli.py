@@ -68,5 +68,8 @@ def _docker_factory():
     from .sandbox import DockerSandbox, LocalProcessSandbox
     def f(home, eco):
         img = DOCKER_IMAGES.get(eco)
+        if img == "meteor":     # Meteor's warehouse (sqlite metadata) must be writable: a named volume seeded from the image (scripts/meteor_volume.sh)
+            return DockerSandbox("remediation-toolchain-meteor:local", proxy_url="http://egress-proxy:3128", mirror_env={"METEOR_WAREHOUSE_DIR": "/opt/meteor"},
+                                 volumes=["remediation-meteor-warehouse:/opt/meteor"])
         return DockerSandbox(f"remediation-toolchain-{img}:local", proxy_url="http://egress-proxy:3128") if img else LocalProcessSandbox(home)
     return f

@@ -3,7 +3,8 @@
 # Meteor is installed via its official npm installer (no curl|sh).
 FROM node:22-bookworm-slim
 RUN apt-get update && apt-get install -y --no-install-recommends git python3 build-essential ca-certificates && rm -rf /var/lib/apt/lists/*
-RUN npm install -g meteor@3.0.4 --unsafe-perm
+RUN npm install -g meteor@3.0.4 --foreground-script && cp -a /root/.meteor /opt/meteor && chmod -R a+rX /opt/meteor
+ENV PATH=/opt/meteor:$PATH METEOR_WAREHOUSE_DIR=/opt/meteor
 RUN useradd -u 10001 -m runner && mkdir -p /work && chown runner /work
 USER 10001
 WORKDIR /work

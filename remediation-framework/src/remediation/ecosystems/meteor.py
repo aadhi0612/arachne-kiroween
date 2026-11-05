@@ -30,6 +30,7 @@ class MeteorEcosystem(NpmEcosystem):
 
     def missing_tool(self, sb=None):
         if self.node_fallback: return None if shutil.which("npm") else "npm not installed"
+        if sb is not None and hasattr(sb, "image"): return None if sb.image_exists() else f"toolchain image {sb.image} is not built"
         return None if shutil.which("meteor") else "meteor binary not installed in the sandbox image; cannot reinstall or test"
 
     def uncovered(self, repo: Path) -> list[dict]:
