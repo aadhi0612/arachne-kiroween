@@ -13,6 +13,7 @@ class Policy:
     require_provenance: bool = False
     allow_major_without_approval: bool = False
     max_versions_considered: int = 200
+    partial_on_major: bool = False      # opt-in: fix what needs no approval, defer majors (outcome stays "verified" but is labelled PARTIAL)
 
 
 @dataclass

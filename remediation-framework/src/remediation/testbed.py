@@ -37,11 +37,11 @@ def judge(case: dict, ev: dict) -> dict:
             "chosen": chosen.get(case["package"].lower())}
 
 
-def run_cases(testbed: Path, expected: Path, kb: Path, *, only: str | None = None, approve_majors: bool = False, osv_live: bool = True,
+def run_cases(testbed: Path, expected: Path, kb: Path, *, only: str | None = None, approve_majors: bool = False, partial: bool = False, osv_live: bool = True,
               work_root: Path | None = None, sandbox_factory=None, on_case=lambda *a: None) -> list[dict]:
     cases = json.loads(Path(expected).read_text())["cases"]
     store = VulnStore.load(kb, providers=[OSVLiveProvider()] if osv_live else [])
-    ctx = Ctx(store, MultiRegistry(), REAL_REGISTRIES, kb, MockLLM(), Policy(), work_root, {"*"} if approve_majors else set(), meteor_node_fallback=True, sandbox_factory=sandbox_factory)
+    ctx = Ctx(store, MultiRegistry(), REAL_REGISTRIES, kb, MockLLM(), Policy(partial_on_major=partial), work_root, {"*"} if approve_majors else set(), meteor_node_fallback=True, sandbox_factory=sandbox_factory)
     ctx.registry_url = {**REAL_REGISTRIES, "maven": "https://repo1.maven.org/maven2", "cargo": "https://crates.io", "composer": "https://repo.packagist.org",
                         "bundler": "https://rubygems.org", "nuget": "https://api.nuget.org"}
     out = []

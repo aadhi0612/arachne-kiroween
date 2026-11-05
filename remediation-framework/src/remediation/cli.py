@@ -18,7 +18,7 @@ def main(argv=None) -> int:
     s.add_argument("--report", help="write JSON report here")
     t = sub.add_parser("testbed", help="run against the external test-target repo and compare with EXPECTED.json")
     t.add_argument("--repo", required=True, help="local clone of aadhi0612/vulnerabilities")
-    t.add_argument("--expected"); t.add_argument("--only"); t.add_argument("--approve-majors", action="store_true")
+    t.add_argument("--expected"); t.add_argument("--only"); t.add_argument("--approve-majors", action="store_true"); t.add_argument("--partial", action="store_true", help="fix what needs no approval and defer majors (labelled PARTIAL)")
     t.add_argument("--live", action="store_true", help="REQUIRED for any GitHub write; default is dry-run (nothing is sent, token never read)")
     t.add_argument("--max-prs", type=int, default=10); t.add_argument("--pr-cases", help="comma separated substrings: only these verified cases get PRs")
     t.add_argument("--sandbox", choices=["local", "docker"], default="local", help="docker = per-ecosystem toolchain image on the egress-limited network (scripts/sandbox_net.sh up)")
@@ -49,7 +49,7 @@ def _testbed(a) -> int:
     from .scm.github import GitHubAdapter
     from .scm.guard import GitHubGuard
     repo = Path(a.repo); exp = Path(a.expected or repo / "fixtures/EXPECTED.json"); out = Path(a.report_dir); out.mkdir(parents=True, exist_ok=True)
-    rows = T.run_cases(repo, exp, Path(a.kb), only=a.only, approve_majors=a.approve_majors, sandbox_factory=_docker_factory() if a.sandbox == 'docker' else None, on_case=lambda r: print(f"{r['case']:38} expected={r['expected']:17} got={r['got']:17} {'OK' if r['outcome_match'] else 'MISMATCH'}", flush=True))
+    rows = T.run_cases(repo, exp, Path(a.kb), only=a.only, approve_majors=a.approve_majors, partial=a.partial, sandbox_factory=_docker_factory() if a.sandbox == 'docker' else None, on_case=lambda r: print(f"{r['case']:38} expected={r['expected']:17} got={r['got']:17} {'OK' if r['outcome_match'] else 'MISMATCH'}", flush=True))
     (out / "results.json").write_text(json.dumps(rows, indent=1, default=str)); (out / "table.md").write_text(T.markdown_table(rows))
     secrets = provider_from_env() if a.live else None
     guard = GitHubGuard(T.ALLOWED_REPO, dry_run=not a.live)
