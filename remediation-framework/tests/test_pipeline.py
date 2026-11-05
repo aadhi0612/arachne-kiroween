@@ -89,3 +89,26 @@ def test_clean_room_failure_is_a_labelled_gate_failure(ctx, tmp_path):
     ctx.registry_url = "http://127.0.0.1:1"        # nothing listens: baseline install cannot happen
     ev = run(tmp_path / "r", ctx, Strategy())
     assert ev["outcome"] == "unverifiable" and ev["reason"] == "baseline install failed"
+
+
+def test_partial_remediation_defers_majors_but_fixes_the_rest(ctx, mirror, tmp_path):
+    import json, subprocess, os, shutil
+    r = tmp_path / "r"; r.mkdir()
+    (r / "package.json").write_text(json.dumps({"name": "mix", "version": "1.0.0", "private": True, "scripts": {"test": "node --test"},
+                                                 "dependencies": {"acme-templ": "2.3.0", "acme-http": "1.5.0"}}))
+    (r / "index.test.js").write_text("const t=require('node:test');t('ok',()=>{});\n")
+    e = {"PATH": os.environ["PATH"], "HOME": str(tmp_path)}
+    subprocess.run(["npm", "install", "--package-lock-only", "--registry", mirror.url, "--no-audit", "--no-fund"], cwd=r, env=e, check=True, capture_output=True)
+    (r / "package-lock.json").write_text((r / "package-lock.json").read_text().replace(mirror.url, "http://registry.mirror.local"))
+    ctx.approved_majors = set()
+    ev = run(r, ctx, Strategy("resolver", False))
+    assert ev["outcome"] == "verified" and set(ev["versions"]) == {"acme-templ"} and ev["deferred_majors"] == ["acme-http"]
+    assert "PARTIAL" in ev["confidence"] and "acme-http" in json.loads(ev["changed_files"]["package.json"])["dependencies"] and json.loads(ev["changed_files"]["package.json"])["dependencies"]["acme-http"] == "1.5.0"
+    assert next(p for p in ev["plan"] if p["package"] == "acme-http")["deferred"] is True
+    from remediation.evidence import render_markdown
+    assert "PARTIAL fix" in render_markdown(ev, "j")
+
+
+def test_calver_year_change_is_not_a_major_bump():
+    from remediation import versions as V
+    assert V.major_of("PyPI", "2024.8.30") == V.major_of("PyPI", "2026.10.18") and V.major_of("PyPI", "1.7.1") != V.major_of("PyPI", "2.15.0")

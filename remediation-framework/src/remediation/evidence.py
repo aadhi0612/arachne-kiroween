@@ -12,6 +12,7 @@ def render_markdown(ev: dict, job_id: str = "") -> str:
         L.append(f"- `{p['package']}` {p['current']} -> `{p.get('chosen')}` ({p['status']}{', MAJOR bump' if p.get('major_bump') else ''}); "
                  f"advisories: {', '.join(p.get('advisories', []))}")
         for r in p.get("rejected", []): L.append(f"  - rejected `{r['version']}`: {r['why']}")
+    if ev.get("deferred_majors"): L += ["", f"**PARTIAL fix.** Deferred (major bump, needs human approval): {', '.join(ev['deferred_majors'])}"]
     L += ["", "### Gate results", "", "| Gate | Result | Note |", "|---|---|---|"]
     for g in ev.get("gates", []): L.append(f"| {g['name']} | {ICON.get(g['status'], g['status'])} | {g.get('summary', '')} |")
     td = next((g for g in ev.get("gates", []) if g["name"] == "test_delta"), None)
