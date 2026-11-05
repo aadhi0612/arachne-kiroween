@@ -50,10 +50,10 @@ def resolve(store: VulnStore, ecosystem: str, name: str, current: str, infos: li
         except ValueError:
             continue
     cands.sort(key=lambda i: V.parse(ecosystem, i.version))
-    cur_major = V.major_of(ecosystem, current)
+    cur_major = V.breaking_key(ecosystem, current)
     # same-major candidates first (ascending), then higher majors (need approval)
-    ordered = [c for c in cands if V.major_of(ecosystem, c.version) == cur_major] + \
-              [c for c in cands if V.major_of(ecosystem, c.version) != cur_major]
+    ordered = [c for c in cands if V.breaking_key(ecosystem, c.version) == cur_major] + \
+              [c for c in cands if V.breaking_key(ecosystem, c.version) != cur_major]
     for c in ordered[: policy.max_versions_considered]:
         left = store.lookup(ecosystem, name, c.version)
         if left:
@@ -64,7 +64,7 @@ def resolve(store: VulnStore, ecosystem: str, name: str, current: str, infos: li
             res.rejected.append({"version": c.version, "why": "no provenance attestation"}); continue
         if c.published_at is None: res.notes.append("cooldown not enforced: registry exposes no publish time for this version")
         res.status, res.chosen = "fix_found", c.version
-        res.major_bump = V.major_of(ecosystem, c.version) != cur_major
+        res.major_bump = V.breaking_key(ecosystem, c.version) != cur_major
         return res
     res.status, res.reason = "no_safe_candidate", "advisories have fixes but no registry version passed policy"
     return res
