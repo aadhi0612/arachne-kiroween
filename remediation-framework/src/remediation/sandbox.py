@@ -55,7 +55,8 @@ class DockerSandbox:
     NO route out. The only way out is the allowlisting proxy (proxy_url), which permits just the registry hosts the ecosystem needs.
     The repo directory is mounted at the SAME absolute path so host-computed paths in tool arguments stay valid."""
     def __init__(self, image: str, network: str = "remediation-sandbox", proxy_url: str | None = None, uid: int | None = None, mirror_env: dict | None = None,
-                 tmp_size: str = "3g"):
+                 tmp_size: str = "3g", volumes: list[str] | None = None):
+        self.volumes = volumes or []
         self.image, self.network, self.proxy_url, self.mirror_env, self.tmp_size = image, network, proxy_url, mirror_env or {}, tmp_size
         self.uid = os.getuid() if uid is None else uid
 
@@ -89,6 +90,7 @@ class DockerSandbox:
         for k, v in envs.items():
             if any(k.startswith(p) for p in FORBIDDEN_PREFIXES): raise ValueError(f"refusing to pass {k} into sandbox")
             a += ["-e", f"{k}={v}"]
+        for vol in self.volumes: a += ["-v", vol]
         return a + [self.image, *argv]
 
     def run(self, argv, cwd, env=None, timeout=None) -> Result:
