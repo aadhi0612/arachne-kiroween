@@ -16,7 +16,9 @@ class ToolEcosystem(Ecosystem):
     pack_name = ""
     maturity = "experimental (tier 2: parser/patcher/resolver unit-tested; toolchain steps never executed here)"
 
-    def missing_tool(self):
+    def missing_tool(self, sb=None):
+        if sb is not None and hasattr(sb, "image"):      # docker sandbox: the toolchain lives in the image, not on the host
+            return None if sb.image_exists() else f"toolchain image {sb.image} is not built"
         return None if shutil.which(self.tool) else f"`{self.tool}` is not installed in the sandbox image; install/build/test cannot run"
 
     def _run(self, sb, repo, argv, **kw): return sb.run(argv, repo, **kw)
@@ -25,7 +27,8 @@ class ToolEcosystem(Ecosystem):
 # ---------------------------------------------------------------- Maven
 class MavenEcosystem(ToolEcosystem):
     name, osv_name, pack_name, tool, manifest_files = "maven", "Maven", "maven", "mvn", ("pom.xml",)
-    maturity = "experimental (adapter + resolver unit-tested; mvn never executed here, so NOT tier 1)"
+    late_discovery = True
+    maturity = "experimental (see STATUS: promoted only on a real end-to-end pass)"
     _DEP = re.compile(r"<dependency>(.*?)</dependency>", re.S)
 
     @staticmethod
@@ -69,8 +72,17 @@ class MavenEcosystem(ToolEcosystem):
 
     def _mvn(self, repo, reg_env, goals):
         s = Path(repo) / ".mvn-settings.xml"
-        base = (reg_env or {}).get("REGISTRY_URL", "").rstrip("/") + "/maven"
-        s.write_text(f'<settings><profiles><profile><id>m</id><repositories><repository><id>mirror</id><url>{base}</url></repository></repositories></profile></profiles><activeProfiles><activeProfile>m</activeProfile></activeProfiles></settings>')
+        url = (reg_env or {}).get("REGISTRY_URL", "").rstrip("/")
+        px = (reg_env or {}).get("PROXY_URL")
+        proxies = ""
+        if px:       # maven-resolver's HTTP transport ignores JVM proxy properties: the proxy must be in settings.xml
+            h, pt = px.split("//")[1].rsplit(":", 1)
+            proxies = "<proxies>" + "".join(f"<proxy><id>p-{pr}</id><active>true</active><protocol>{pr}</protocol><host>{h}</host><port>{pt}</port></proxy>" for pr in ("http", "https")) + "</proxies>"
+        if url.endswith("/maven2") or not url:            # real Maven Central is the default repository: no extra repository entry
+            s.write_text(f"<settings>{proxies}</settings>")
+            return ["mvn", "-B", "-q", "-s", str(s), f"-Dmaven.repo.local={Path(repo) / '.m2-clean'}", *goals]
+        base = url + "/maven"
+        s.write_text(f'<settings>{proxies}<profiles><profile><id>m</id><repositories><repository><id>mirror</id><url>{base}</url></repository></repositories></profile></profiles><activeProfiles><activeProfile>m</activeProfile></activeProfiles></settings>')
         return ["mvn", "-B", "-q", "-s", str(s), f"-Dmaven.repo.local={Path(repo) / '.m2-clean'}", *goals]
 
     def clean_install(self, repo, sb, reg_env):
@@ -182,9 +194,15 @@ class CargoEcosystem(ToolEcosystem):
 
     def declared_deps(self, repo):
         lock = Path(repo) / "Cargo.lock"; direct = self._direct(repo)
-        if not lock.exists(): return []
+        if not lock.exists():       # manifest-only repo: take the declared (usually exact, `=x.y.z`) versions; transitive ones are discovered after `cargo generate-lockfile`
+            text = (Path(repo) / "Cargo.toml").read_text(); out = []
+            for sec in re.findall(r"^\[(?:dev-|build-)?dependencies\]\n(.*?)(?=^\[|\Z)", text, re.S | re.M):
+                for n, v in re.findall(r'^([\w\-]+)\s*=\s*"[\^~=]?([\d][^"]*)"', sec, re.M) + re.findall(r'^([\w\-]+)\s*=\s*\{[^}]*version\s*=\s*"[\^~=]?([\d][^"]*)"', sec, re.M):
+                    out.append(Dep(n, v, "crates.io", True, "Cargo.toml"))
+            return out
+        me = re.search(r'^\[package\]\n(?:.*\n)*?name\s*=\s*"([^"]+)"', (Path(repo) / "Cargo.toml").read_text(), re.M)
         return [Dep(n, v, "crates.io", n in direct, "Cargo.lock")
-                for n, v in re.findall(r'\[\[package\]\]\nname = "([^"]+)"\nversion = "([^"]+)"', lock.read_text())]
+                for n, v in re.findall(r'\[\[package\]\]\nname = "([^"]+)"\nversion = "([^"]+)"', lock.read_text()) if not (me and n == me.group(1))]
 
     def apply_version(self, repo, dep, new_version, sb, registry_env):
         p = Path(repo) / "Cargo.toml"; t = p.read_text()
@@ -195,7 +213,13 @@ class CargoEcosystem(ToolEcosystem):
         if shutil.which("cargo"): sb.run(["cargo", "update", "-p", dep.name, "--precise", new_version], repo)
         return ["Cargo.toml", "Cargo.lock"]
 
-    def clean_install(self, repo, sb, reg_env): return sb.run(["cargo", "fetch", "--locked"], repo)
+    late_discovery = True
+
+    def clean_install(self, repo, sb, reg_env):
+        if not (Path(repo) / "Cargo.lock").exists():     # no lockfile in the repo: resolve once (recorded in the evidence summary as unlocked)
+            r = sb.run(["cargo", "generate-lockfile"], repo)
+            if not r.ok: return r
+        return sb.run(["cargo", "fetch", "--locked"], repo)
     def installed_deps(self, repo, sb): return self.declared_deps(repo)       # lock is the resolved truth; honest limitation
     def build(self, repo, sb): return sb.run(["cargo", "build", "--locked"], repo)
     def test_files(self, repo): return sorted(str(p.relative_to(repo)) for p in Path(repo).rglob("*.rs") if "test" in p.name)
@@ -276,6 +300,7 @@ class BundlerEcosystem(ToolEcosystem):
 # ---------------------------------------------------------------- NuGet
 class NuGetEcosystem(ToolEcosystem):
     name, osv_name, pack_name, tool, manifest_files = "nuget", "NuGet", "nuget", "dotnet", ("global.json",)
+    late_discovery = True
     maturity = "experimental (parser/patcher unit-tested; dotnet never executed here)"
     _REF = re.compile(r'<PackageReference\s+Include="([^"]+)"\s+Version="([^"]+)"')
 

@@ -51,22 +51,41 @@ class LocalProcessSandbox:
 
 
 class DockerSandbox:
-    def __init__(self, image: str, network: str = "mirror-only", mirror_env: dict | None = None):
-        self.image, self.network, self.mirror_env = image, network, mirror_env or {}
+    """Runs each command in a fresh container: no cloud/git credentials, read-only root, caps dropped, unprivileged user, and a network that has
+    NO route out. The only way out is the allowlisting proxy (proxy_url), which permits just the registry hosts the ecosystem needs.
+    The repo directory is mounted at the SAME absolute path so host-computed paths in tool arguments stay valid."""
+    def __init__(self, image: str, network: str = "remediation-sandbox", proxy_url: str | None = None, uid: int | None = None, mirror_env: dict | None = None,
+                 tmp_size: str = "3g"):
+        self.image, self.network, self.proxy_url, self.mirror_env, self.tmp_size = image, network, proxy_url, mirror_env or {}, tmp_size
+        self.uid = os.getuid() if uid is None else uid
 
-    def argv(self, argv: list[str], cwd: Path) -> list[str]:
-        a = ["docker", "run", "--rm", "--network", self.network, "--read-only", "--tmpfs", "/tmp",  # nosec
-             "--cap-drop", "ALL", "--security-opt", "no-new-privileges", "--pids-limit", "512",
-             "--memory", "2g", "--user", "10001:10001", "-v", f"{cwd}:/work", "-w", "/work"]
-        for k, v in self.mirror_env.items():
-            if any(k.startswith(p) for p in FORBIDDEN_PREFIXES):
-                raise ValueError(k)
+    def image_exists(self) -> bool:
+        return subprocess.run(["docker", "image", "inspect", self.image], capture_output=True).returncode == 0
+
+    def argv(self, argv: list[str], cwd: Path, env: dict | None = None) -> list[str]:
+        cwd = Path(cwd).resolve()
+        a = ["docker", "run", "--rm", "--network", self.network, "--read-only", "--tmpfs", f"/tmp:exec,mode=1777,size={self.tmp_size}",  # nosec
+             "--cap-drop", "ALL", "--security-opt", "no-new-privileges", "--pids-limit", "1024", "--memory", "4g",
+             "--user", f"{self.uid}:{self.uid}", "-v", f"{cwd}:{cwd}", "-w", str(cwd), "-e", "HOME=/tmp"]
+        envs = {"MAVEN_CONFIG": "/tmp/.m2", "CARGO_HOME": "/tmp/cargo", "COMPOSER_HOME": "/tmp/composer", "GEM_HOME": "/tmp/gems", "DOTNET_CLI_HOME": "/tmp/dotnet", "XDG_CACHE_HOME": "/tmp/cache",
+                "GOCACHE": "/tmp/gocache", **self.mirror_env, **(env or {})}
+        if self.proxy_url:
+            host = self.proxy_url.split("//")[1].split(":")[0]; port = self.proxy_url.rsplit(":", 1)[1]
+            for k in ("HTTP_PROXY", "HTTPS_PROXY", "http_proxy", "https_proxy", "npm_config_proxy", "npm_config_https_proxy"): envs[k] = self.proxy_url
+            envs["NO_PROXY"] = envs["no_proxy"] = "localhost,127.0.0.1"
+            envs["MAVEN_OPTS"] = (f"-Dhttp.proxyHost={host} -Dhttp.proxyPort={port} -Dhttps.proxyHost={host} -Dhttps.proxyPort={port} "
+                                  "-Dmaven.repo.local.recordReverseTree=false")
+            envs["JAVA_TOOL_OPTIONS"] = f"-Dhttp.proxyHost={host} -Dhttp.proxyPort={port} -Dhttps.proxyHost={host} -Dhttps.proxyPort={port}"
+        for k, v in envs.items():
+            if any(k.startswith(p) for p in FORBIDDEN_PREFIXES): raise ValueError(f"refusing to pass {k} into sandbox")
             a += ["-e", f"{k}={v}"]
         return a + [self.image, *argv]
 
     def run(self, argv, cwd, env=None, timeout=None) -> Result:
         try:
-            p = subprocess.run(self.argv(argv, cwd), capture_output=True, text=True, timeout=timeout or 600)
+            p = subprocess.run(self.argv(argv, cwd, env), capture_output=True, text=True, timeout=timeout or 1200)
             return Result(p.returncode, p.stdout, p.stderr)
+        except subprocess.TimeoutExpired as ex:
+            return Result(124, ex.stdout or "", f"timeout after {timeout or 1200}s", True)
         except Exception as ex:
             return Result(125, "", str(ex))

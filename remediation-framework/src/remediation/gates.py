@@ -28,7 +28,7 @@ def graceful(name):
 
 @graceful("clean_room_reinstall")
 def gate_clean_room(eco, repo, sb, reg_env):
-    missing = eco.missing_tool()
+    missing = eco.missing_tool(sb)
     if missing:
         return GateResult("clean_room_reinstall", UNVERIFIABLE, {"reason": missing}, f"cannot verify: {missing}")
     r = eco.clean_install(repo, sb, reg_env)

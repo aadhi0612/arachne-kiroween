@@ -16,7 +16,16 @@ def main(argv=None) -> int:
     s.add_argument("--data-dir", default=os.environ.get("SYNC_DATA_DIR", ".work/sync"))
     s.add_argument("--kb", default=str(Path(__file__).resolve().parents[3] / "enterprise-security-kb"))
     s.add_argument("--report", help="write JSON report here")
+    t = sub.add_parser("testbed", help="run against the external test-target repo and compare with EXPECTED.json")
+    t.add_argument("--repo", required=True, help="local clone of aadhi0612/vulnerabilities")
+    t.add_argument("--expected"); t.add_argument("--only"); t.add_argument("--approve-majors", action="store_true")
+    t.add_argument("--live", action="store_true", help="REQUIRED for any GitHub write; default is dry-run (nothing is sent, token never read)")
+    t.add_argument("--max-prs", type=int, default=10); t.add_argument("--pr-cases", help="comma separated substrings: only these verified cases get PRs")
+    t.add_argument("--sandbox", choices=["local", "docker"], default="local", help="docker = per-ecosystem toolchain image on the egress-limited network (scripts/sandbox_net.sh up)")
+    t.add_argument("--report-dir", default=".work/testbed")
+    t.add_argument("--kb", default=str(Path(__file__).resolve().parents[3] / "enterprise-security-kb"))
     a = ap.parse_args(argv)
+    if a.cmd == "testbed": return _testbed(a)
     try: secrets = provider_from_env()
     except Exception: secrets = None
     record = None
@@ -33,3 +42,31 @@ def main(argv=None) -> int:
 
 if __name__ == "__main__":
     sys.exit(main())
+
+
+def _testbed(a) -> int:
+    from . import testbed as T
+    from .scm.github import GitHubAdapter
+    from .scm.guard import GitHubGuard
+    repo = Path(a.repo); exp = Path(a.expected or repo / "fixtures/EXPECTED.json"); out = Path(a.report_dir); out.mkdir(parents=True, exist_ok=True)
+    rows = T.run_cases(repo, exp, Path(a.kb), only=a.only, approve_majors=a.approve_majors, sandbox_factory=_docker_factory() if a.sandbox == 'docker' else None, on_case=lambda r: print(f"{r['case']:38} expected={r['expected']:17} got={r['got']:17} {'OK' if r['outcome_match'] else 'MISMATCH'}", flush=True))
+    (out / "results.json").write_text(json.dumps(rows, indent=1, default=str)); (out / "table.md").write_text(T.markdown_table(rows))
+    secrets = provider_from_env() if a.live else None
+    guard = GitHubGuard(T.ALLOWED_REPO, dry_run=not a.live)
+    adapter = GitHubAdapter(lambda: secrets.get("github_token"), guard)
+    sel = [r for r in rows if not a.pr_cases or any(x in r["case"] for x in a.pr_cases.split(","))]
+    prs = T.open_prs(sel, repo, adapter, max_prs=min(a.max_prs, 10))
+    (out / "prs.json").write_text(json.dumps({"live": a.live, "prs": prs, "writes_used": guard.writes, "planned": guard.planned if not a.live else []}, indent=1))
+    print(f"live={a.live} PRs={len(prs)} writes_used={guard.writes}/20")
+    return 0
+
+
+DOCKER_IMAGES = {"maven": "maven", "cargo": "rust", "composer": "php", "bundler": "ruby", "nuget": "dotnet", "meteor": "meteor"}
+
+
+def _docker_factory():
+    from .sandbox import DockerSandbox, LocalProcessSandbox
+    def f(home, eco):
+        img = DOCKER_IMAGES.get(eco)
+        return DockerSandbox(f"remediation-toolchain-{img}:local", proxy_url="http://egress-proxy:3128") if img else LocalProcessSandbox(home)
+    return f

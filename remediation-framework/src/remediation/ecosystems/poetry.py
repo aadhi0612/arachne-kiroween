@@ -14,7 +14,7 @@ class PoetryEcosystem(Ecosystem):
     def detect(self, repo):
         return (Path(repo) / "poetry.lock").exists() and (Path(repo) / "pyproject.toml").exists()
 
-    def missing_tool(self):
+    def missing_tool(self, sb=None):
         exe = shutil.which("poetry")
         if not exe: return "poetry not installed"
         try:

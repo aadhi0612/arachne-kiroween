@@ -38,14 +38,24 @@ class Ctx:
     sandbox_factory: callable = None
 
 
+SKIP_PARTS = {".rvenv", ".venv", "node_modules", "__pycache__", ".pytest_cache", ".gomodcache", ".m2-clean", ".bundle-clean", ".trx", "target", "vendor", ".cargo", "bin", "obj"}
+
+
+def _files(root: Path) -> set[str]:
+    return {str(p.relative_to(root)) for p in root.rglob("*") if p.is_file() and not (set(p.relative_to(root).parts[:-1]) & SKIP_PARTS)
+            and not p.name.startswith((".junit", ".mvn-settings", ".deps.txt"))}
+
+
 def _diff(a: Path, b: Path) -> str:
     out = []
-    names = sorted({str(p.relative_to(a)) for p in a.rglob("*") if p.is_file()} | {str(p.relative_to(b)) for p in b.rglob("*") if p.is_file()})
-    for n in names:
-        if any(x in n for x in (".rvenv", "node_modules", "__pycache__", ".junit", ".pytest_cache")): continue
+    for n in sorted(_files(a) | _files(b)):
         pa, pb = a / n, b / n
-        ta = pa.read_text().splitlines(True) if pa.exists() else []
-        tb = pb.read_text().splitlines(True) if pb.exists() else []
+        try:
+            ta = pa.read_text().splitlines(True) if pa.exists() else []
+            tb = pb.read_text().splitlines(True) if pb.exists() else []
+        except UnicodeDecodeError:
+            if (pa.read_bytes() if pa.exists() else b"") != (pb.read_bytes() if pb.exists() else b""): out.append(f"Binary files a/{n} and b/{n} differ\n")
+            continue
         if ta != tb: out += list(difflib.unified_diff(ta, tb, f"a/{n}", f"b/{n}"))
     return "".join(out)
 
@@ -69,21 +79,29 @@ def run(repo_src: Path, ctx: Ctx, strategy: Strategy) -> dict:
         ev["duration_s"] = round(time.time() - t0, 2)
 
 
+def _make_sandbox(ctx, home, eco_name):
+    f = ctx.sandbox_factory
+    if f is None: return LocalProcessSandbox(home)
+    try: return f(home, eco_name)
+    except TypeError: return f(home)
+
+
 def _run(repo_src, ctx, strategy, ev, stage):
     base = Path(tempfile.mkdtemp(prefix="rem-", dir=ctx.work_root))
     orig, work = base / "orig", base / "work"
     shutil.copytree(repo_src, orig, ignore=IGNORE); shutil.copytree(repo_src, work, ignore=IGNORE)
-    sb = (ctx.sandbox_factory or (lambda h: LocalProcessSandbox(h)))(base / "home")
     eco = ecosystems.detect(work)
     if eco is None:
         ev["outcome"] = "failed"; ev["tier3_detected"] = ecosystems.detect_only(work)
         ev["error"] = "no supported ecosystem detected" + (f" (detect-only: {[d['ecosystem'] for d in ev['tier3_detected']]})" if ev["tier3_detected"] else "")
         stage("planner", ev["error"]); return ev
-    if eco.name == "meteor" and ctx.meteor_node_fallback and eco.missing_tool():
+    if eco.name == "meteor" and ctx.meteor_node_fallback and eco.missing_tool(_make_sandbox(ctx, base / "home", eco.name)):
         from .ecosystems.meteor import MeteorEcosystem
         eco = MeteorEcosystem(node_fallback=True)
         ev.setdefault("caveats", []).append("meteor binary absent: verified via plain npm on the pure-Node helper only; Meteor itself was NOT run")
     reg_env = {"REGISTRY_URL": ctx.registry_url.get(eco.name, ctx.registry_url.get("*")) if isinstance(ctx.registry_url, dict) else ctx.registry_url}
+    sb = _make_sandbox(ctx, base / "home", eco.name)
+    if getattr(sb, "proxy_url", None): reg_env["PROXY_URL"] = sb.proxy_url
     stage("planner", f"ecosystem={eco.name}")
     if hasattr(eco, "uncovered"):
         ev["not_covered"] = eco.uncovered(work)
@@ -97,32 +115,43 @@ def _run(repo_src, ctx, strategy, ev, stage):
                              "summary": m.advisory.summary, "fix_state": m.fix_state.value, "fixed_versions": m.fixed_versions, **enr})
     ev["findings"] = findings
     stage("planner", f"{len(findings)} findings")
-    if not findings:
+    late = getattr(eco, "late_discovery", False)       # lockfile-less stacks (Maven, NuGet, ...): transitive vulnerabilities only show up after resolution
+    if not findings and not late:
         ev["outcome"] = "nothing_to_fix"; ev["confidence"] = "n/a"; return ev
 
-    # ---- plan / resolve
     chosen, deps = {}, {d.name: d for d in eco.declared_deps(work)}
-    for name in sorted({f["package"] for f in findings}):
-        d = deps[name]; infos = ctx.registry.versions(eco.osv_name, name)
-        if strategy.name == "plain_bump":
-            v = R.plain_bump(eco.osv_name, d.version, infos)
-            res = R.Resolution(name, eco.osv_name, d.version, "fix_found" if v else "no_safe_candidate", chosen=v,
-                               major_bump=bool(v) and R.V.major_of(eco.osv_name, v) != R.V.major_of(eco.osv_name, d.version),
-                               reason="plain bump: newest stable, no vulnerability or policy check")
-        else:
-            res = R.resolve(ctx.store, eco.osv_name, name, d.version, infos, ctx.policy)
-        ev["plan"].append(res.to_dict())
-        if res.status == "fix_found": chosen[name] = res.chosen
-    ev["versions"] = {n: {"from": deps[n].version, "to": v} for n, v in chosen.items()}
-    stage("resolver", f"chosen: {ev['versions']}")
-    if not chosen:
-        ev["outcome"] = "no_fix_available"; ev["confidence"] = "n/a"
-        ev["reason"] = "; ".join(f"{p['package']}: {p['status']}" for p in ev["plan"]); return ev
-    majors = [p["package"] for p in ev["plan"] if p["status"] == "fix_found" and p["major_bump"] and p["package"] not in ctx.approved_majors and "*" not in ctx.approved_majors]
-    if majors:
-        ev["outcome"] = "needs_approval"; ev["confidence"] = "pending"; ev["needs_approval_for"] = majors
-        ev["gates"].append(G.GateResult("major_bump_approval", G.NEEDS_APPROVAL, {"packages": majors}, "major-version bump needs a human").to_dict())
-        stage("resolver", f"major bump requires approval: {majors}"); return ev
+
+    def resolve_names(names):
+        for name in sorted(names):
+            d = deps[name]; infos = ctx.registry.versions(eco.osv_name, name)
+            if strategy.name == "plain_bump":
+                v = R.plain_bump(eco.osv_name, d.version, infos)
+                res = R.Resolution(name, eco.osv_name, d.version, "fix_found" if v else "no_safe_candidate", chosen=v,
+                                   major_bump=bool(v) and R.V.major_of(eco.osv_name, v) != R.V.major_of(eco.osv_name, d.version),
+                                   reason="plain bump: newest stable, no vulnerability or policy check")
+            else:
+                res = R.resolve(ctx.store, eco.osv_name, name, d.version, infos, ctx.policy)
+            ev["plan"].append(res.to_dict())
+            if res.status == "fix_found": chosen[name] = res.chosen
+        ev["versions"] = {n: {"from": deps[n].version, "to": v} for n, v in chosen.items()}
+        stage("resolver", f"chosen: {ev['versions']}")
+
+    def terminal_checks():
+        """True when the job ends here (nothing fixable, or a major bump needs a human)."""
+        if not findings:
+            ev["outcome"] = "nothing_to_fix"; ev["confidence"] = "n/a"; return True
+        if not chosen:
+            ev["outcome"] = "no_fix_available"; ev["confidence"] = "n/a"
+            ev["reason"] = "; ".join(f"{p['package']}: {p['status']}" for p in ev["plan"]); return True
+        majors = [p["package"] for p in ev["plan"] if p["status"] == "fix_found" and p["major_bump"] and p["package"] not in ctx.approved_majors and "*" not in ctx.approved_majors]
+        if majors:
+            ev["outcome"] = "needs_approval"; ev["confidence"] = "pending"; ev["needs_approval_for"] = majors
+            ev["gates"].append(G.GateResult("major_bump_approval", G.NEEDS_APPROVAL, {"packages": majors}, "major-version bump needs a human").to_dict())
+            stage("resolver", f"major bump requires approval: {majors}"); return True
+        return False
+
+    resolve_names({f["package"] for f in findings})
+    if not late and terminal_checks(): return ev
 
     # ---- baseline (driver scan = declared deps; baseline tests; baseline installed inventory)
     g = G.gate_clean_room(eco, work, sb, reg_env)
@@ -134,6 +163,18 @@ def _run(repo_src, ctx, strategy, ev, stage):
     before_ids = {m.advisory.id for d in before_inst for m in ctx.store.lookup(d.ecosystem, d.name, d.version)}
     ev["baseline_tests"] = baseline.to_dict()
     stage("validator", f"baseline tests: {len(baseline.passed)} pass / {len(baseline.failed)} fail / {len(baseline.skipped)} skip")
+    if late:
+        known = {f["package"].lower() for f in findings}
+        new = set()
+        for d in before_inst:
+            if d.name.lower() in known: continue
+            for m in ctx.store.lookup(d.ecosystem, d.name, d.version):
+                findings.append({"package": d.name, "version": d.version, "direct": False, "advisory": m.advisory.id, "summary": m.advisory.summary,
+                                 "fix_state": m.fix_state.value, "fixed_versions": m.fixed_versions, "discovered": "installed tree (transitive)", **ctx.store.enrich(m)})
+                deps.setdefault(d.name, d); new.add(d.name)
+        if new: stage("planner", f"{len(new)} transitive vulnerable packages discovered after resolution")
+        resolve_names(new)
+        if terminal_checks(): return ev
 
     # ---- patch
     for name, v in chosen.items(): eco.apply_version(work, deps[name], v, sb, reg_env)
