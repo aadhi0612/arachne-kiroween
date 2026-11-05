@@ -1,6 +1,7 @@
 from __future__ import annotations
 import json, shutil
-from .base import Ecosystem, Dep, parse_tap
+from pathlib import Path
+from .base import Ecosystem, Dep, TestReport, parse_tap
 
 NPM_FLAGS = ["--no-audit", "--no-fund", "--ignore-scripts", "--replace-registry-host=always"]
 
@@ -65,9 +66,16 @@ class NpmEcosystem(Ecosystem):
         return sorted(str(p.relative_to(repo)) for p in repo.rglob("*.test.js") if "node_modules" not in p.parts)
 
     def run_tests(self, repo, sb):
-        r = sb.run(["node", "--test", "--test-reporter=tap"], repo)
+        """Runs the project's own `npm test` script (absent script => baseline absent). TAP or spec output is parsed; otherwise exit status only."""
+        from .base import parse_spec
+        pj = json.loads((Path(repo) / "package.json").read_text())
+        if "test" not in pj.get("scripts", {}): return TestReport(False, raw_tail="package.json declares no test script")
+        r = sb.run([*self.cmd, "test"], repo)
         rep = parse_tap(r.out)
-        if not rep.passed and not rep.failed and not rep.skipped:
-            rep.ran = r.code == 0 and "no test" not in r.out.lower()
-        if not r.ok and not rep.failed and rep.total == 0: rep.ran = False
+        if rep.total == 0: rep = parse_spec(r.out + "\n" + r.err)
+        if rep.total == 0:
+            rep = TestReport(True, ["npm test (exit status only)"] if r.ok else [], [] if r.ok else ["npm test (exit status only)"], [])
+        elif not r.ok and not rep.failed:
+            rep.failed.append("npm test (non-zero exit)")
+        rep.raw_tail = (r.out + r.err)[-400:]
         return rep

@@ -9,10 +9,9 @@ interpreted as "treat Meteor as a supported stack". `meteor run` starts a dev se
 - If the `meteor` binary is missing, the clean-room gate returns UNVERIFIABLE with that reason.
 """
 from __future__ import annotations
-import json, shutil
+import shutil
 from pathlib import Path
 from .npm import NpmEcosystem
-from .base import TestReport, parse_tap
 
 
 class MeteorEcosystem(NpmEcosystem):
@@ -22,28 +21,26 @@ class MeteorEcosystem(NpmEcosystem):
     manifest_files = (".meteor",)
     maturity = "stable (flow tested with a meteor SHIM; real Meteor never run in this repo)"
 
+    def __init__(self, node_fallback: bool = False):
+        self.node_fallback = node_fallback
+        if node_fallback: self.cmd = ["npm"]          # explicit opt-in: Meteor binary absent, pure-Node helper verified with plain npm
+
     def detect(self, repo: Path) -> bool:
         return (Path(repo) / ".meteor").is_dir() and (Path(repo) / "package.json").exists()
 
     def missing_tool(self):
+        if self.node_fallback: return None if shutil.which("npm") else "npm not installed"
         return None if shutil.which("meteor") else "meteor binary not installed in the sandbox image; cannot reinstall or test"
 
     def uncovered(self, repo: Path) -> list[dict]:
-        out, vf = [], Path(repo) / ".meteor" / "versions"
-        if vf.exists():
+        out = []
+        for fn in ("versions", "packages"):
+            vf = Path(repo) / ".meteor" / fn
+            if not vf.exists(): continue
             for line in vf.read_text().splitlines():
-                if "@" in line and not line.startswith("#"):
-                    n, v = line.strip().split("@", 1)
+                line = line.split("#")[0].strip()
+                if "@" in line and not any(x["package"] == line.split("@")[0] for x in out):
+                    n, v = line.split("@", 1)
                     out.append({"package": n, "version": v, "source": "atmosphere/meteor core",
                                 "reason": "not covered by vulnerability data (OSV/GHSA do not index Atmosphere packages)"})
         return out
-
-    def run_tests(self, repo, sb):
-        pj = json.loads((Path(repo) / "package.json").read_text())
-        if "test" not in pj.get("scripts", {}): return TestReport(False, raw_tail="package.json declares no test script")
-        r = sb.run([*self.cmd, "test"], repo)
-        rep = parse_tap(r.out)
-        if rep.total == 0:
-            rep = TestReport(True, ["npm test (exit status only)"] if r.ok else [], [] if r.ok else ["npm test (exit status only)"], [])
-        rep.raw_tail = (r.out + r.err)[-400:]
-        return rep
