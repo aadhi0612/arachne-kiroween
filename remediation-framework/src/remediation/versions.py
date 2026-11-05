@@ -117,3 +117,12 @@ def major_of(ecosystem: str, raw: str) -> int:
 def cmp(ecosystem: str, a: str, b: str) -> int:
     x, y = parse(ecosystem, a), parse(ecosystem, b)
     return (x > y) - (x < y)
+
+
+def breaking_key(ecosystem: str, raw: str):
+    """What counts as a potentially breaking boundary: the major version, except semver 0.y.z where the MINOR is the boundary
+    (cargo/npm treat 0.1 -> 0.2 as breaking). CalVer years are not boundaries."""
+    v = parse(ecosystem, raw)
+    m = major_of(ecosystem, raw)
+    if m == 0 and isinstance(v, SemVer): return (0, v.minor)
+    return (m,)

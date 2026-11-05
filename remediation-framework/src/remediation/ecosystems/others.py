@@ -339,7 +339,9 @@ class NuGetEcosystem(ToolEcosystem):
         r = sb.run(["dotnet", "list", "package", "--include-transitive", "--format", "json"], repo)
         if not r.ok: raise RuntimeError(r.err[-300:])
         out = []
-        for pr in json.loads(r.out).get("projects", []):
+        try: doc = json.loads(r.out[r.out.index("{"): r.out.rindex("}") + 1])        # vulnerability warnings can precede the JSON
+        except ValueError: raise RuntimeError("dotnet list package: no JSON in output")
+        for pr in doc.get("projects", []):
             for fw in pr.get("frameworks", []):
                 for k in ("topLevelPackages", "transitivePackages"):
                     out += [Dep(p["id"], p["resolvedVersion"], "NuGet", k == "topLevelPackages", "installed") for p in fw.get(k, [])]

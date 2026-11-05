@@ -127,7 +127,7 @@ def _run(repo_src, ctx, strategy, ev, stage):
             if strategy.name == "plain_bump":
                 v = R.plain_bump(eco.osv_name, d.version, infos)
                 res = R.Resolution(name, eco.osv_name, d.version, "fix_found" if v else "no_safe_candidate", chosen=v,
-                                   major_bump=bool(v) and R.V.major_of(eco.osv_name, v) != R.V.major_of(eco.osv_name, d.version),
+                                   major_bump=bool(v) and R.V.breaking_key(eco.osv_name, v) != R.V.breaking_key(eco.osv_name, d.version),
                                    reason="plain bump: newest stable, no vulnerability or policy check")
             else:
                 res = R.resolve(ctx.store, eco.osv_name, name, d.version, infos, ctx.policy)

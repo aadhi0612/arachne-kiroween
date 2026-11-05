@@ -54,3 +54,16 @@ def test_prereleases_and_yanked_ignored():
 
 def test_plain_bump_is_naive():
     assert plain_bump("npm", "2.3.0", infos(("2.3.0", "2023-01-01"), ("2.4.0", "2024-01-01"))) == "2.4.0"      # picks the vulnerable one
+
+
+def test_zero_major_versions_treat_minor_as_the_breaking_boundary():
+    from remediation import versions as V
+    assert V.breaking_key("crates.io", "0.1.45") != V.breaking_key("crates.io", "0.2.23")        # cargo: 0.1 -> 0.2 is breaking
+    assert V.breaking_key("crates.io", "0.2.1") == V.breaking_key("crates.io", "0.2.23")
+    assert V.breaking_key("crates.io", "1.5.4") == V.breaking_key("crates.io", "1.51.6")
+    store = VulnStore.load(KB)
+    # fixture advisory covers acme-lib crates.io < 1.0.1 only; use a synthetic 0.x store
+    from remediation.vulndb.models import Advisory, Affected
+    s = VulnStore([Advisory("T-1", [], "s", [Affected("crates.io", "zed", [{"type": "SEMVER", "events": [{"introduced": "0"}, {"fixed": "0.2.0"}]}])], source="fixture", license="fixture")])
+    r = resolve(s, "crates.io", "zed", "0.1.5", [VersionInfo("0.1.5", D("2020-01-01")), VersionInfo("0.2.0", D("2020-02-01"))], Policy(), NOW)
+    assert r.chosen == "0.2.0" and r.major_bump is True
