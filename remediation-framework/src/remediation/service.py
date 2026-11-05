@@ -15,9 +15,9 @@ class NotFound(KeyError): pass
 
 
 class Service:
-    def __init__(self, db, queue, store, registry, registry_url, packs_root, llm, scm, secrets=None, workspace_root=None):
+    def __init__(self, db, queue, store, registry, registry_url, kb_root, llm, scm, secrets=None, workspace_root=None):
         self.db, self.q, self.store, self.registry = db, queue, store, registry
-        self.registry_url, self.packs_root, self.llm, self.scm = registry_url, packs_root, llm, scm
+        self.registry_url, self.kb_root, self.llm, self.scm = registry_url, kb_root, llm, scm
         self.workspace_root = workspace_root
 
     # ---- repo materialisation (orchestrator side; credentials never enter the sandbox)
@@ -81,7 +81,7 @@ class Service:
         tenant, jid = str(job["tenant_id"]), str(job["id"])
         proj = self._project(tenant, str(job["project_id"])); p = job["params"] or {}
         pol = R.Policy(**{k: v for k, v in (proj.get("params") or {}).get("policy", {}).items() if k in R.Policy.__dataclass_fields__})
-        ctx = Ctx(self.store, self.registry, self.registry_url, self.packs_root, self.llm, pol, self.workspace_root,
+        ctx = Ctx(self.store, self.registry, self.registry_url, self.kb_root, self.llm, pol, self.workspace_root,
                   set(p.get("approved_majors", [])), on_event=lambda s, m, **k: self.q.event(tenant, jid, s, m))
         with tempfile.TemporaryDirectory(dir=self.workspace_root) as t:
             repo = self.checkout(proj, Path(t) / "r")

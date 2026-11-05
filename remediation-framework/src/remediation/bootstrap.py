@@ -25,7 +25,7 @@ def build_service(env=os.environ):
     if env.get("OSV_LIVE") == "1":
         from .vulndb.providers import OSVLiveProvider
         providers.append(OSVLiveProvider())
-    store = VulnStore.load(kb / "vulndb", providers)
+    store = VulnStore.load(kb, providers, synced_dir=Path(env["SYNC_DATA_DIR"]) if env.get("SYNC_DATA_DIR") else None)
     reg_url = env.get("REGISTRY_URL", "http://mirror:4873")
     llm_kind = env.get("LLM_PROVIDER", "mock")
     llm = {"mock": lambda: MockLLM(),
@@ -35,7 +35,7 @@ def build_service(env=os.environ):
         scm = GitHubAdapter(lambda: secrets.get("github_token"))
     else:
         scm = LocalSCM(Path(env.get("LOCAL_SCM_DIR") or (Path(tempfile.gettempdir()) / "local-scm")))
-    svc = Service(db, Queue(db), store, MirrorMetaClient(reg_url), reg_url, kb / "packs", llm, scm,
+    svc = Service(db, Queue(db), store, MirrorMetaClient(reg_url), reg_url, kb, llm, scm,
                   workspace_root=env.get("WORKSPACE_ROOT"))
     return svc, secrets
 

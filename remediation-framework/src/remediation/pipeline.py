@@ -28,7 +28,7 @@ class Ctx:
     store: object
     registry: object
     registry_url: str
-    packs_root: Path
+    kb_root: Path
     llm: object = None
     policy: R.Policy = field(default_factory=R.Policy)
     work_root: Path | None = None
@@ -79,7 +79,7 @@ def _run(repo_src, ctx, strategy, ev, stage):
         ev["outcome"] = "failed"; ev["error"] = "no supported ecosystem detected (Rust/PHP/Maven are stubs)"
         stage("planner", ev["error"]); return ev
     stage("planner", f"ecosystem={eco.name}")
-    pack = load_pack(ctx.packs_root, {"pip": "python-pip", "npm": "npm"}.get(eco.name, "")) if strategy.use_pack else None
+    pack = load_pack(ctx.kb_root, eco.pack_name) if strategy.use_pack else None
 
     # ---- baseline (driver scan = declared deps; baseline tests; baseline installed inventory)
     g = G.gate_clean_room(eco, work, sb, reg_env)

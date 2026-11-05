@@ -16,7 +16,7 @@ with Object Lock (COMPLIANCE) + CloudWatch Logs. CloudWatch alarms (DLQ, queue a
 4. Create DB roles: run `scripts/bootstrap_roles.sql` as admin (passwords supplied by you via `psql -v`), then run migrations: `python -m remediation.migrate_cli` with the owner URL stored in Secrets Manager.
 5. Set secret VALUES out-of-band (`aws secretsmanager put-secret-value`) for each tenant: `github_app_private_key`, `github_webhook`, `github_token` (dev only). Terraform creates names only.
 6. Real IdP: set `oidc_issuer`, `oidc_audience`; the dev IdP (`devidp.py`) must not be deployed.
-7. Known gaps to close first (see README limitations): wire the SQS/Step Functions message to the worker/sandbox contract; semaphore reconciler; DockerSandbox/Fargate sandbox end-to-end test.
+7. Known gaps to close first (see [limitations](limitations.md)): wire the SQS/Step Functions message to the worker/sandbox contract; semaphore reconciler; DockerSandbox/Fargate sandbox end-to-end test.
 
 ## Run
 ```bash

@@ -25,9 +25,10 @@ class Pack:
         return "\n".join(parts)
 
 
-def load_pack(root: Path, name: str) -> Pack | None:
-    d = root / name
-    if not (d / "SKILL.md").exists(): return None
+def load_pack(kb: Path, name: str) -> Pack | None:
+    """kb/languages/<lang>/packs/<name>/ - looked up across languages by pack name (pip, npm, meteor, ...)."""
+    d = next((p for p in sorted(Path(kb).glob(f"languages/*/packs/{name}")) if (p / "SKILL.md").exists()), None)
+    if d is None: return None
     return Pack(name, (d / "SKILL.md").read_text(), yaml.safe_load((d / "data.yaml").read_text()))
 
 

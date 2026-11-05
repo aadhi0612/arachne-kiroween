@@ -35,6 +35,10 @@ class Ecosystem:
     maturity = "stable"            # stable | experimental | stub
     manifest_files: tuple[str, ...] = ()
     lock_note = ""
+    pack_name = ""
+    def missing_tool(self) -> str | None:
+        """Return a reason if a required binary is absent (gates then report UNVERIFIABLE)."""
+        return None
 
     def detect(self, repo: Path) -> bool:
         return any((repo / f).exists() for f in self.manifest_files)

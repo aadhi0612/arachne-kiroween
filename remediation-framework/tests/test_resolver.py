@@ -6,7 +6,7 @@ from conftest import KB
 
 NOW = dt.datetime(2026, 1, 1, tzinfo=dt.timezone.utc)
 D = lambda s: dt.datetime.fromisoformat(s + "T00:00:00+00:00")
-store = VulnStore.load(KB / "vulndb")
+store = VulnStore.load(KB)
 
 
 def infos(*pairs): return [VersionInfo(v, D(t), prov) for v, t, prov in [(p + (True,))[:3] if len(p) == 2 else p for p in pairs]]

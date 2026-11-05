@@ -1,0 +1,65 @@
+{
+ "_meta": {
+  "source": "fixture",
+  "license": "fixture",
+  "attribution": "project-owned fictional advisories",
+  "verification": "fixture"
+ },
+ "records": [
+  {
+   "id": "FIX-2023-0001",
+   "aliases": [],
+   "summary": "Unsafe load in acme-yamlish < 1.0.1",
+   "database_specific": {
+    "severity": "HIGH"
+   },
+   "affected": [
+    {
+     "package": {
+      "ecosystem": "PyPI",
+      "name": "acme-yamlish"
+     },
+     "ranges": [
+      {
+       "type": "ECOSYSTEM",
+       "events": [
+        {
+         "introduced": "0"
+        },
+        {
+         "fixed": "1.0.1"
+        }
+       ]
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "id": "FIX-2023-0002",
+   "aliases": [],
+   "summary": "Vuln in acme-nofix with no fix known",
+   "database_specific": {
+    "severity": "HIGH"
+   },
+   "affected": [
+    {
+     "package": {
+      "ecosystem": "PyPI",
+      "name": "acme-nofix"
+     },
+     "ranges": [
+      {
+       "type": "ECOSYSTEM",
+       "events": [
+        {
+         "introduced": "0"
+        }
+       ]
+      }
+     ]
+    }
+   ]
+  }
+ ]
+}

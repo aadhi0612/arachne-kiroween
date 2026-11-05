@@ -44,18 +44,25 @@ class VulnStore:
             self._idx[(_norm_eco(af.ecosystem), af.name)].append(a)
 
     @classmethod
-    def load(cls, root: Path, providers: list | None = None) -> "VulnStore":
-        advs = []
-        for p in sorted((root / "golden").glob("*.json")) + sorted((root / "fixtures").glob("*.json")):
-            doc = json.loads(p.read_text())
-            meta = doc["_meta"]
+    def load(cls, kb: Path, providers: list | None = None, synced_dir: Path | None = None) -> "VulnStore":
+        """Load golden + fixture advisories from kb/languages/*, optional synced OSV/GHSA shards, and KEV/EPSS joins from kb/vulndb."""
+        kb = Path(kb); advs = []
+        files = sorted(kb.glob("languages/*/golden/*.json")) + sorted(kb.glob("languages/*/fixtures/advisories*.json"))
+        for p in files:
+            doc = json.loads(p.read_text()); meta = doc["_meta"]
             for rec in doc["records"]:
                 advs.append(Advisory.from_osv(rec, meta["source"], meta["license"], meta["attribution"],
                                               rec.get("_verification", meta.get("verification", "unverified"))))
-        kev = {r["cveID"] for r in csv.DictReader((root / "kev.csv").open())} if (root / "kev.csv").exists() else set()
-        epss = {r["cve"]: float(r["epss"]) for r in csv.DictReader((root / "epss.csv").open())} \
-            if (root / "epss.csv").exists() else {}
-        return cls(advs, kev, epss, providers)
+        v = kb / "vulndb"
+        kev = {r["cveID"] for r in csv.DictReader((v / "kev.csv").open())} if (v / "kev.csv").exists() else set()
+        epss = {r["cve"]: float(r["epss"]) for r in csv.DictReader((v / "epss.csv").open())} if (v / "epss.csv").exists() else {}
+        store = cls(advs, kev, epss, providers)
+        if synced_dir:
+            from ..sync.shards import iter_shards
+            for adv in iter_shards(Path(synced_dir)):
+                try: store.add(adv)
+                except LicenseError: continue
+        return store
 
     def all_advisories(self) -> list[Advisory]:
         seen, out = set(), []

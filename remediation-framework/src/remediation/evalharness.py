@@ -13,6 +13,7 @@ from .pipeline import Ctx, Strategy, run
 from .registry import MirrorMetaClient
 from .agents.llm import MockLLM
 from .mirror import Mirror
+from .kbpaths import repo_dirs
 from .vulndb.store import VulnStore
 
 GATES = ["clean_room_reinstall", "build", "independent_rescan", "test_delta", "policy"]
@@ -21,15 +22,15 @@ CONFIGS = [("plain_bump", False), ("resolver", False), ("resolver", True), ("res
 
 def run_matrix(root: pathlib.Path, llm_factory=MockLLM, repeat: int = 1):
     kb, fx = root / "enterprise-security-kb", root / "remediation-framework/fixtures"
-    store = VulnStore.load(kb / "vulndb")
-    repos = sorted(p.name for p in (fx / "repos").iterdir())
+    store = VulnStore.load(kb)
+    repos = sorted(repo_dirs(kb))
     rows = []
     with Mirror(fx / "packages") as m:
         for strat, pack in CONFIGS:
             for r in repos:
                 for _ in range(repeat):
-                    ctx = Ctx(store, MirrorMetaClient(m.url), m.url, kb / "packs", llm_factory(), approved_majors={"*"})
-                    ev = run(fx / "repos" / r, ctx, Strategy(strat, pack))
+                    ctx = Ctx(store, MirrorMetaClient(m.url), m.url, kb, llm_factory(), approved_majors={"*"})
+                    ev = run(repo_dirs(kb)[r], ctx, Strategy(strat, pack))
                     rows.append({"strategy": strat, "pack": pack, "repo": r, "outcome": ev["outcome"], "confidence": ev.get("confidence"),
                                  "gates": {g["name"]: g["status"] for g in ev.get("gates", [])}, "agent_used": ev.get("agent_used", False)})
     return rows

@@ -39,11 +39,11 @@ def test_metrics_exposition_and_span_noop():
 
 
 def test_packs_are_short_and_carry_facts_and_export():
-    for n in ("python-pip", "npm"):
-        p = load_pack(KB / "packs", n)
+    for n in ("pip", "npm"):
+        p = load_pack(KB, n)
         assert p and len(p.skill_md.splitlines()) < 25 and p.skill_md.startswith("---")
         assert p.data["test_command"] and p.data["override_mechanics"]
-    ex = export_okf(load_pack(KB / "packs", "npm"))
+    ex = export_okf(load_pack(KB, "npm"))
     assert ex["records"][0]["subject"] == "acme-http@2.0.0"
 
 
