@@ -33,6 +33,29 @@ class Worker:
             stop.set()
         return True
 
+    def maybe_sync(self, interval_hours: float, run=None) -> bool:
+        """Run the upstream sync at most once per interval across all workers (Postgres advisory lock)."""
+        from sqlalchemy import text
+        with self.svc.db.engine.connect() as c:
+            if not c.execute(text("SELECT pg_try_advisory_lock(727003)")).scalar(): return False
+            try:
+                last = self.svc.db_last_sync()
+                if last is not None and (__import__("datetime").datetime.now(last.tzinfo) - last).total_seconds() < interval_hours * 3600: return False
+                (run or self._default_sync)()
+                return True
+            finally:
+                c.execute(text("SELECT pg_advisory_unlock(727003)")); c.commit()
+
+    def _default_sync(self):
+        import os
+        from .sync.runner import run_sync
+        from .secrets import provider_from_env
+        run_sync(["all"], data_dir=os.environ.get("SYNC_DATA_DIR", "/work/sync"), kb=self.svc.kb_root, secrets=provider_from_env(), record=self.svc.record_sync_run)
+
     def run_forever(self):
+        interval = float(os.environ.get("SYNC_INTERVAL_HOURS", "0"))
         while True:
+            if interval: 
+                try: self.maybe_sync(interval)
+                except Exception as e: obs.log(log, logging.ERROR, "scheduled sync crashed", error=str(e))
             if not self.run_once(): time.sleep(self.poll)

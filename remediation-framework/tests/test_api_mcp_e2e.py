@@ -213,3 +213,31 @@ def test_worker_retries_infrastructure_failure_then_succeeds(env, monkeypatch):
     monkeypatch.setattr(env["svc"], "execute_job", flaky)
     j = wait_job(env, t, jid)
     assert j["outcome"] == "verified" and j["attempts"] == 2
+
+
+# ---------------- sync bookkeeping, staleness in /readyz, scheduled sync
+def test_sync_runs_recorded_audited_and_staleness_reported_in_readyz(env, monkeypatch):
+    svc, api = env["svc"], env["api"]
+    monkeypatch.setenv("SYNC_STALE_HOURS", "48")
+    svc.record_sync_run("osv:PyPI", "failed", {}, "boom")
+    d = api.get("/readyz").json()
+    assert d["status"] == "ready" and d["data"]["stale"] is True            # failure/staleness degrades to a warning, not a 503
+    svc.record_sync_run("osv:PyPI", "ok", {"fetched": 1}, None)
+    svc.record_sync_run("kev", "ok", {}, None)
+    d = api.get("/readyz").json()["data"]
+    assert d["stale"] is False and d["sources"]["osv:PyPI"]["last_failure"] and d["sources"]["kev"]["stale"] is False
+    assert env["db"].audit_verify() == 0
+    with env["db"].system() as c:
+        from sqlalchemy import text
+        assert c.execute(text("select count(*) from audit_log where action in ('sync.ok','sync.failed')")).scalar() >= 3
+
+
+def test_scheduled_sync_runs_once_per_interval(env):
+    w = Worker(env["svc"], "sync-worker"); calls = []
+    env["svc"].record_sync_run("seed", "ok", {}, None)        # a recent run exists
+    assert w.maybe_sync(24, run=lambda: calls.append(1)) is False and calls == []
+    assert w.maybe_sync(0, run=lambda: calls.append(1)) is True and calls == [1]
+
+
+def test_ui_has_stale_data_banner(env):
+    assert "stale or never synced" in env["api"].get("/").text

@@ -20,6 +20,26 @@ class Service:
         self.registry_url, self.kb_root, self.llm, self.scm = registry_url, kb_root, llm, scm
         self.workspace_root = workspace_root
 
+    # ---- upstream data sync bookkeeping + staleness
+    def record_sync_run(self, source, status, stats, error):
+        import json as _j
+        with self.db.system() as c:
+            c.execute(text("INSERT INTO sync_runs(source,status,stats,error) VALUES (:s,:st,CAST(:x AS jsonb),:e)"),
+                      {"s": source, "st": status, "x": _j.dumps(stats, default=str), "e": error})
+        self.db.audit(None, "sync", f"sync.{status}", source, {"stats": stats, "error": error})
+
+    def db_last_sync(self):
+        with self.db.system() as c:
+            return c.execute(text("SELECT max(finished_at) FROM sync_runs")).scalar()
+
+    def data_status(self, max_hours: float = 48.0) -> dict:
+        """Per-source freshness. Stale/failed sync NEVER blocks serving: last good data stays in use, and this reports it."""
+        from .sync.state import staleness
+        with self.db.system() as c:
+            rows = c.execute(text("SELECT source, max(finished_at) FILTER (WHERE status='ok'), max(finished_at) FILTER (WHERE status='failed') FROM sync_runs GROUP BY source")).all()
+        src = {r[0]: {**staleness(r[1].isoformat() if r[1] else None, max_hours), "last_failure": r[2].isoformat() if r[2] else None} for r in rows}
+        return {"configured": bool(src), "stale": (not src) or any(v["stale"] for v in src.values()), "sources": src, "max_age_hours": max_hours}
+
     # ---- repo materialisation (orchestrator side; credentials never enter the sandbox)
     def checkout(self, project: dict, dest: Path, token_provider=None) -> Path:
         if project.get("local_path"):

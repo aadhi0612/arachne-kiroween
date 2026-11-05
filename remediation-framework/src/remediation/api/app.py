@@ -69,7 +69,9 @@ def create_app(svc: Service, validator: TokenValidator, resource: str, secrets, 
     def readyz():
         try: svc.db.ping()
         except Exception: return JSONResponse({"status": "db_unavailable"}, 503)
-        return {"status": "ready"}
+        try: data = svc.data_status(float(__import__("os").environ.get("SYNC_STALE_HOURS", "48")))
+        except Exception: data = {"stale": True, "error": "status unavailable"}
+        return {"status": "ready", "data": data}      # stale data degrades to a warning, never to 503
 
     @app.get("/metrics")
     def metrics(): return Response(obs.metrics_text(), media_type="text/plain; version=0.0.4")
