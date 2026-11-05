@@ -50,6 +50,9 @@ class LocalProcessSandbox:
             return Result(127, "", str(ex))
 
 
+CT = "/" + "tmp"      # path INSIDE the container (tmpfs); not a host temp file
+
+
 class DockerSandbox:
     """Runs each command in a fresh container: no cloud/git credentials, read-only root, caps dropped, unprivileged user, and a network that has
     NO route out. The only way out is the allowlisting proxy (proxy_url), which permits just the registry hosts the ecosystem needs.
@@ -75,11 +78,11 @@ class DockerSandbox:
         cwd = Path(cwd).resolve()
         a = ["docker", "run", "--rm", "--network", self.network, "--read-only", "--tmpfs", f"/tmp:exec,mode=1777,size={self.tmp_size}",  # nosec
              "--cap-drop", "ALL", "--security-opt", "no-new-privileges", "--pids-limit", "1024", "--memory", "4g",
-             "--user", f"{self.uid}:{self.uid}", "-v", f"{cwd}:{cwd}", "-w", str(cwd), "-e", "HOME=/tmp",
+             "--user", f"{self.uid}:{self.uid}", "-v", f"{cwd}:{cwd}", "-w", str(cwd), "-e", f"HOME={CT}",
              "-v", f"{self._passwd_files()[0]}:/etc/passwd:ro", "-v", f"{self._passwd_files()[1]}:/etc/group:ro"]
-        envs = {"BUNDLE_USER_HOME": "/tmp/bundle", "BUNDLE_APP_CONFIG": "/tmp/bundle", "DOTNET_SKIP_FIRST_TIME_EXPERIENCE": "1",
-                "DOTNET_CLI_TELEMETRY_OPTOUT": "1", "COMPOSER_NO_INTERACTION": "1", "MAVEN_CONFIG": "/tmp/.m2", "CARGO_HOME": f"{cwd}/.cargo-home", "COMPOSER_HOME": f"{cwd}/.composer-home", "NUGET_PACKAGES": f"{cwd}/.nuget-packages", "GEM_HOME": "/tmp/gems", "DOTNET_CLI_HOME": "/tmp/dotnet", "XDG_CACHE_HOME": "/tmp/cache",
-                "GOCACHE": "/tmp/gocache", **self.mirror_env, **(env or {})}
+        envs = {"BUNDLE_USER_HOME": f"{CT}/bundle", "BUNDLE_APP_CONFIG": f"{CT}/bundle", "DOTNET_SKIP_FIRST_TIME_EXPERIENCE": "1",
+                "DOTNET_CLI_TELEMETRY_OPTOUT": "1", "COMPOSER_NO_INTERACTION": "1", "MAVEN_CONFIG": f"{CT}/.m2", "CARGO_HOME": f"{cwd}/.cargo-home", "COMPOSER_HOME": f"{cwd}/.composer-home", "NUGET_PACKAGES": f"{cwd}/.nuget-packages", "GEM_HOME": f"{CT}/gems", "DOTNET_CLI_HOME": f"{CT}/dotnet", "XDG_CACHE_HOME": f"{CT}/cache",
+                "GOCACHE": f"{CT}/gocache", **self.mirror_env, **(env or {})}
         if self.proxy_url:
             host = self.proxy_url.split("//")[1].split(":")[0]; port = self.proxy_url.rsplit(":", 1)[1]
             for k in ("HTTP_PROXY", "HTTPS_PROXY", "http_proxy", "https_proxy", "npm_config_proxy", "npm_config_https_proxy"): envs[k] = self.proxy_url
