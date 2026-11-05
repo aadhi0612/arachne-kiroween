@@ -1,0 +1,858 @@
+{
+ "consumes": [
+  "application/json"
+ ],
+ "definitions": {
+  "FileHashHashType": {
+   "default": "MD5",
+   "enum": [
+    "MD5"
+   ],
+   "type": "string"
+  },
+  "SeveritySource": {
+   "default": "SOURCE_UNSPECIFIED",
+   "description": "Source of the severity.",
+   "enum": [
+    "SOURCE_UNSPECIFIED",
+    "NVD",
+    "CNA",
+    "SELF"
+   ],
+   "type": "string"
+  },
+  "VersionRepositoryInformationRepoType": {
+   "default": "UNSPECIFIED",
+   "enum": [
+    "UNSPECIFIED",
+    "GIT"
+   ],
+   "type": "string"
+  },
+  "osvAffected": {
+   "description": "Affected versions and commits.",
+   "properties": {
+    "database_specific": {
+     "description": "Optional. JSON object holding additional information about the\nvulnerability as defined by the database for which the record applies.",
+     "type": "object"
+    },
+    "ecosystem_specific": {
+     "description": "Optional. JSON object holding additional information about the\nvulnerability as defined by the ecosystem for which the record applies.",
+     "type": "object"
+    },
+    "package": {
+     "$ref": "#/definitions/osvPackage",
+     "description": "Optional. Package information."
+    },
+    "ranges": {
+     "description": "Required. Range information.",
+     "items": {
+      "$ref": "#/definitions/osvRange",
+      "type": "object"
+     },
+     "type": "array"
+    },
+    "severity": {
+     "description": "Optional. Severity of the vulnerability for this package.",
+     "items": {
+      "$ref": "#/definitions/osvSeverity",
+      "type": "object"
+     },
+     "type": "array"
+    },
+    "versions": {
+     "description": "Optional. List of affected versions.",
+     "items": {
+      "type": "string"
+     },
+     "type": "array"
+    }
+   },
+   "type": "object"
+  },
+  "osvCredit": {
+   "properties": {
+    "contact": {
+     "description": "Contact methods (URLs).",
+     "items": {
+      "type": "string"
+     },
+     "type": "array"
+    },
+    "name": {
+     "description": "The name to give credit to.",
+     "type": "string"
+    },
+    "type": {
+     "$ref": "#/definitions/osvCreditType",
+     "description": "Optional. The type or role of the individual or entity being credited."
+    }
+   },
+   "type": "object"
+  },
+  "osvCreditType": {
+   "default": "UNSPECIFIED",
+   "enum": [
+    "UNSPECIFIED",
+    "OTHER",
+    "FINDER",
+    "REPORTER",
+    "ANALYST",
+    "COORDINATOR",
+    "REMEDIATION_DEVELOPER",
+    "REMEDIATION_REVIEWER",
+    "REMEDIATION_VERIFIER",
+    "TOOL",
+    "SPONSOR"
+   ],
+   "type": "string"
+  },
+  "osvEvent": {
+   "description": "Version events.",
+   "properties": {
+    "fixed": {
+     "description": "The version/commit that this vulnerability was fixed in.",
+     "type": "string"
+    },
+    "introduced": {
+     "description": "The earliest version/commit where this vulnerability\nwas introduced in.",
+     "type": "string"
+    },
+    "last_affected": {
+     "description": "The last affected version.",
+     "type": "string"
+    },
+    "limit": {
+     "description": "The limit to apply to the range.",
+     "type": "string"
+    }
+   },
+   "type": "object"
+  },
+  "osvImportFinding": {
+   "description": "An importfinding entry.\nThe protobuf representation is *NOT* stable and only used for implementing\nthe JSON based API.",
+   "properties": {
+    "bug_id": {
+     "type": "string"
+    },
+    "findings": {
+     "items": {
+      "$ref": "#/definitions/osvImportFindingType"
+     },
+     "type": "array"
+    },
+    "first_seen": {
+     "format": "date-time",
+     "type": "string"
+    },
+    "last_attempt": {
+     "format": "date-time",
+     "type": "string"
+    },
+    "source": {
+     "type": "string"
+    }
+   },
+   "type": "object"
+  },
+  "osvImportFindingType": {
+   "default": "IMPORT_FINDING_TYPE_NONE",
+   "enum": [
+    "IMPORT_FINDING_TYPE_NONE",
+    "IMPORT_FINDING_TYPE_DELETED",
+    "IMPORT_FINDING_TYPE_INVALID_JSON",
+    "IMPORT_FINDING_TYPE_INVALID_PACKAGE",
+    "IMPORT_FINDING_TYPE_INVALID_PURL",
+    "IMPORT_FINDING_TYPE_INVALID_VERSION",
+    "IMPORT_FINDING_TYPE_INVALID_COMMIT",
+    "IMPORT_FINDING_TYPE_INVALID_RANGE",
+    "IMPORT_FINDING_TYPE_INVALID_RECORD",
+    "IMPORT_FINDING_TYPE_INVALID_ALIASES",
+    "IMPORT_FINDING_TYPE_INVALID_UPSTREAM",
+    "IMPORT_FINDING_TYPE_INVALID_RELATED",
+    "IMPORT_FINDING_TYPE_BAD_ALIASED_CVE"
+   ],
+   "type": "string"
+  },
+  "osvPackage": {
+   "description": "Package information and version.",
+   "properties": {
+    "ecosystem": {
+     "description": "Required. The ecosystem for this package.\nFor the complete list of valid ecosystem names, see\n<https://ossf.github.io/osv-schema/#affectedpackage-field>.",
+     "type": "string"
+    },
+    "name": {
+     "description": "Required. Name of the package. Should match the name used in the package\necosystem (e.g. the npm package name). For C/C++ projects integrated in\nOSS-Fuzz, this is the name used for the integration.",
+     "type": "string"
+    },
+    "purl": {
+     "description": "Optional. The package URL for this package.",
+     "type": "string"
+    }
+   },
+   "type": "object"
+  },
+  "osvRange": {
+   "description": "Affected ranges.",
+   "properties": {
+    "database_specific": {
+     "description": "Optional. JSON object holding additional information about the\nvulnerability as defined by the database for which the record applies.",
+     "type": "object"
+    },
+    "events": {
+     "description": "Required. Version event information.",
+     "items": {
+      "$ref": "#/definitions/osvEvent",
+      "type": "object"
+     },
+     "type": "array"
+    },
+    "repo": {
+     "description": "Required if type is GIT. The publicly accessible URL of the repo that can\nbe directly passed to clone commands.",
+     "type": "string"
+    },
+    "type": {
+     "$ref": "#/definitions/osvRangeType",
+     "description": "Required. The type of version information."
+    }
+   },
+   "type": "object"
+  },
+  "osvRangeType": {
+   "default": "UNSPECIFIED",
+   "description": "Type of the version information.",
+   "enum": [
+    "UNSPECIFIED",
+    "GIT",
+    "SEMVER",
+    "ECOSYSTEM"
+   ],
+   "type": "string"
+  },
+  "osvReference": {
+   "description": "Reference URL.",
+   "properties": {
+    "type": {
+     "$ref": "#/definitions/osvReferenceType",
+     "description": "Required. The type of the reference."
+    },
+    "url": {
+     "description": "Required. The URL.",
+     "type": "string"
+    }
+   },
+   "type": "object"
+  },
+  "osvReferenceType": {
+   "default": "NONE",
+   "description": " - NONE: Next ID = 12.",
+   "enum": [
+    "NONE",
+    "ADVISORY",
+    "ARTICLE",
+    "DETECTION",
+    "DISCUSSION",
+    "EVIDENCE",
+    "FIX",
+    "GIT",
+    "INTRODUCED",
+    "PACKAGE",
+    "REPORT",
+    "WEB"
+   ],
+   "type": "string"
+  },
+  "osvSeverity": {
+   "properties": {
+    "score": {
+     "description": "The quantitative score.",
+     "type": "string"
+    },
+    "source": {
+     "$ref": "#/definitions/SeveritySource",
+     "description": "Optional. The source of this severity assessment."
+    },
+    "type": {
+     "$ref": "#/definitions/osvSeverityType",
+     "description": "The type of this severity entry."
+    }
+   },
+   "type": "object"
+  },
+  "osvSeverityType": {
+   "default": "UNSPECIFIED",
+   "description": "Type of the severity.",
+   "enum": [
+    "UNSPECIFIED",
+    "CVSS_V3",
+    "CVSS_V2",
+    "CVSS_V4",
+    "Ubuntu"
+   ],
+   "type": "string"
+  },
+  "osvVulnerability": {
+   "description": "A vulnerability entry.\nThe protobuf representation is *NOT* stable and only used for implementing\nthe JSON based API.",
+   "properties": {
+    "affected": {
+     "description": "Required. Affected commit ranges and versions.",
+     "items": {
+      "$ref": "#/definitions/osvAffected",
+      "type": "object"
+     },
+     "type": "array"
+    },
+    "aliases": {
+     "description": "Optional. IDs for the same vulnerability in other databases.",
+     "items": {
+      "type": "string"
+     },
+     "type": "array"
+    },
+    "credits": {
+     "description": "Optional. Credits for the vulnerability.",
+     "items": {
+      "$ref": "#/definitions/osvCredit",
+      "type": "object"
+     },
+     "type": "array"
+    },
+    "database_specific": {
+     "description": "Optional. JSON object holding additional information about the\nvulnerability as defined by the database for which the record applies.",
+     "type": "object"
+    },
+    "details": {
+     "description": "Required. Any additional human readable details for the vulnerability.",
+     "type": "string"
+    },
+    "id": {
+     "description": "The `id` field is a unique identifier for the vulnerability entry. It is a\nstring of the format `<DB>-<ENTRYID>`, where `DB` names the database and\n`ENTRYID` is in the format used by the database. For example:\n\u201cOSV-2020-111\u201d, \u201cCVE-2021-3114\u201d, or \u201cGHSA-vp9c-fpxx-744v\u201d.",
+     "type": "string"
+    },
+    "modified": {
+     "description": "The RFC3339 timestamp indicating when this entry was last modified.",
+     "format": "date-time",
+     "type": "string"
+    },
+    "published": {
+     "description": "The RFC3339 timestamp indicating when this entry was published.",
+     "format": "date-time",
+     "type": "string"
+    },
+    "references": {
+     "description": "Optional. URLs to more information/advisories (including the\nscheme e.g. \"https://\").",
+     "items": {
+      "$ref": "#/definitions/osvReference",
+      "type": "object"
+     },
+     "type": "array"
+    },
+    "related": {
+     "description": "Optional. List of IDs of closely related vulnerabilities, such as the same\nproblem in alternate ecosystems.",
+     "items": {
+      "type": "string"
+     },
+     "type": "array"
+    },
+    "schema_version": {
+     "description": "The OSV schema version.",
+     "type": "string"
+    },
+    "severity": {
+     "description": "Optional. Severity of the vulnerability.",
+     "items": {
+      "$ref": "#/definitions/osvSeverity",
+      "type": "object"
+     },
+     "type": "array"
+    },
+    "summary": {
+     "description": "Required. One line human readable summary for the vulnerability. It is\nrecommended to keep this under 120 characters.",
+     "type": "string"
+    },
+    "upstream": {
+     "description": "Optional. List of IDs of upstream vulnerabilities of a vulnerability.",
+     "items": {
+      "type": "string"
+     },
+     "type": "array"
+    },
+    "withdrawn": {
+     "description": "Optional. The RFC3339 timestamp indicating when this entry is considered to\nbe withdrawn.",
+     "format": "date-time",
+     "type": "string"
+    }
+   },
+   "type": "object"
+  },
+  "protobufAny": {
+   "additionalProperties": {},
+   "properties": {
+    "@type": {
+     "type": "string"
+    }
+   },
+   "type": "object"
+  },
+  "protobufNullValue": {
+   "default": "NULL_VALUE",
+   "description": "`NullValue` is a singleton enumeration to represent the null value for the\n`Value` type union.\n\n The JSON representation for `NullValue` is JSON `null`.\n\n - NULL_VALUE: Null value.",
+   "enum": [
+    "NULL_VALUE"
+   ],
+   "type": "string"
+  },
+  "rpcStatus": {
+   "properties": {
+    "code": {
+     "format": "int32",
+     "type": "integer"
+    },
+    "details": {
+     "items": {
+      "$ref": "#/definitions/protobufAny",
+      "type": "object"
+     },
+     "type": "array"
+    },
+    "message": {
+     "type": "string"
+    }
+   },
+   "type": "object"
+  },
+  "v1BatchQuery": {
+   "description": "Batch query format.",
+   "properties": {
+    "queries": {
+     "description": "The queries that form this batch query.",
+     "items": {
+      "$ref": "#/definitions/v1Query",
+      "type": "object"
+     },
+     "type": "array"
+    }
+   },
+   "type": "object"
+  },
+  "v1BatchVulnerabilityList": {
+   "description": "Batched lists of Vulnerability entries.",
+   "properties": {
+    "results": {
+     "items": {
+      "$ref": "#/definitions/v1VulnerabilityList",
+      "type": "object"
+     },
+     "type": "array"
+    }
+   },
+   "type": "object"
+  },
+  "v1FileHash": {
+   "description": "Information about the files in the repository\nto identify the version.",
+   "properties": {
+    "file_path": {
+     "description": "The file path inside the repository, relative to the repository root.",
+     "type": "string"
+    },
+    "hash": {
+     "format": "byte",
+     "type": "string"
+    },
+    "hash_type": {
+     "$ref": "#/definitions/FileHashHashType"
+    }
+   },
+   "type": "object"
+  },
+  "v1ImportFindingList": {
+   "description": "Result of ImportFindings.",
+   "properties": {
+    "invalid_records": {
+     "items": {
+      "$ref": "#/definitions/osvImportFinding",
+      "type": "object"
+     },
+     "type": "array"
+    }
+   },
+   "type": "object"
+  },
+  "v1Query": {
+   "description": "Query format.",
+   "properties": {
+    "commit": {
+     "description": "The commit hash to query for. If specified, `version` should not be set.",
+     "type": "string"
+    },
+    "package": {
+     "$ref": "#/definitions/osvPackage",
+     "description": "The package to query against. When a `commit` hash is given, this is\noptional."
+    },
+    "page_token": {
+     "type": "string"
+    },
+    "version": {
+     "description": "The version string to query for. A fuzzy match is done against upstream\nversions. If specified, `commit` should not be set.",
+     "type": "string"
+    }
+   },
+   "type": "object"
+  },
+  "v1SourcePackages": {
+   "description": "Source package names corresponding to a queried binary package name.",
+   "properties": {
+    "source_names": {
+     "items": {
+      "type": "string"
+     },
+     "type": "array"
+    }
+   },
+   "type": "object"
+  },
+  "v1UbuntuPackageMappingParameters": {
+   "description": "Parameters for QueryUbuntuPackageMapping.",
+   "properties": {
+    "binary_names": {
+     "items": {
+      "type": "string"
+     },
+     "type": "array"
+    },
+    "ecosystem": {
+     "type": "string"
+    }
+   },
+   "type": "object"
+  },
+  "v1UbuntuPackageMappingResponse": {
+   "description": "Response for QueryUbuntuPackageMapping.",
+   "properties": {
+    "results": {
+     "items": {
+      "$ref": "#/definitions/v1SourcePackages",
+      "type": "object"
+     },
+     "type": "array"
+    }
+   },
+   "type": "object"
+  },
+  "v1VersionMatch": {
+   "description": "Match information for the provided VersionQuery.",
+   "properties": {
+    "cpe23": {
+     "description": "CPE 2.3.",
+     "type": "string"
+    },
+    "estimated_diff_files": {
+     "description": "Estimated number of files that are different.",
+     "format": "int64",
+     "type": "string"
+    },
+    "minimum_file_matches": {
+     "description": "Definite number of files that have matched.",
+     "format": "int64",
+     "type": "string"
+    },
+    "osv_identifier": {
+     "$ref": "#/definitions/osvPackage",
+     "description": "The OSV identifier."
+    },
+    "repoInfo": {
+     "$ref": "#/definitions/v1VersionRepositoryInformation",
+     "description": "Information about the upstream repository."
+    },
+    "score": {
+     "description": "Score in the interval (0.0, 1.0] with 1.0 being a perfect match.",
+     "format": "double",
+     "type": "number"
+    }
+   },
+   "type": "object"
+  },
+  "v1VersionMatchList": {
+   "description": "Result of DetmineVersion.",
+   "properties": {
+    "matches": {
+     "items": {
+      "$ref": "#/definitions/v1VersionMatch",
+      "type": "object"
+     },
+     "type": "array"
+    }
+   },
+   "type": "object"
+  },
+  "v1VersionQuery": {
+   "description": "The version query.",
+   "properties": {
+    "file_hashes": {
+     "items": {
+      "$ref": "#/definitions/v1FileHash",
+      "type": "object"
+     },
+     "type": "array"
+    },
+    "name": {
+     "description": "The name of the dependency. Can be empty.",
+     "type": "string"
+    }
+   },
+   "type": "object"
+  },
+  "v1VersionRepositoryInformation": {
+   "properties": {
+    "address": {
+     "description": "Source address of the repository.",
+     "type": "string"
+    },
+    "commit": {
+     "description": "Commit hash hex.",
+     "type": "string"
+    },
+    "tag": {
+     "title": "Commit tag",
+     "type": "string"
+    },
+    "type": {
+     "$ref": "#/definitions/VersionRepositoryInformationRepoType"
+    },
+    "version": {
+     "title": "Parsed version from commit tag",
+     "type": "string"
+    }
+   },
+   "type": "object"
+  },
+  "v1VulnerabilityList": {
+   "description": "A list of Vulnerability entries.",
+   "properties": {
+    "next_page_token": {
+     "type": "string"
+    },
+    "vulns": {
+     "items": {
+      "$ref": "#/definitions/osvVulnerability",
+      "type": "object"
+     },
+     "type": "array"
+    }
+   },
+   "type": "object"
+  }
+ },
+ "host": "api.osv.dev",
+ "info": {
+  "title": "OSV",
+  "version": "1.0"
+ },
+ "paths": {
+  "/v1/query": {
+   "post": {
+    "operationId": "OSV_QueryAffected",
+    "parameters": [
+     {
+      "in": "body",
+      "name": "query",
+      "required": true,
+      "schema": {
+       "$ref": "#/definitions/v1Query"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "description": "A successful response.",
+      "schema": {
+       "$ref": "#/definitions/v1VulnerabilityList"
+      }
+     },
+     "default": {
+      "description": "An unexpected error response.",
+      "schema": {
+       "$ref": "#/definitions/rpcStatus"
+      }
+     }
+    },
+    "summary": "Query vulnerabilities for a particular project at a given commit or\nversion.",
+    "tags": [
+     "OSV"
+    ]
+   }
+  },
+  "/v1/querybatch": {
+   "post": {
+    "operationId": "OSV_QueryAffectedBatch",
+    "parameters": [
+     {
+      "in": "body",
+      "name": "query",
+      "required": true,
+      "schema": {
+       "$ref": "#/definitions/v1BatchQuery"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "description": "A successful response.",
+      "schema": {
+       "$ref": "#/definitions/v1BatchVulnerabilityList"
+      }
+     },
+     "default": {
+      "description": "An unexpected error response.",
+      "schema": {
+       "$ref": "#/definitions/rpcStatus"
+      }
+     }
+    },
+    "summary": "Query vulnerabilities (batched) for given package versions and commits.\nThis currently allows a maximum of 1000 package versions to be included in\na single query.",
+    "tags": [
+     "OSV"
+    ]
+   }
+  },
+  "/v1/vulns/{id}": {
+   "get": {
+    "operationId": "OSV_GetVulnById",
+    "parameters": [
+     {
+      "in": "path",
+      "name": "id",
+      "required": true,
+      "type": "string"
+     }
+    ],
+    "responses": {
+     "200": {
+      "description": "A successful response.",
+      "schema": {
+       "$ref": "#/definitions/osvVulnerability"
+      }
+     },
+     "default": {
+      "description": "An unexpected error response.",
+      "schema": {
+       "$ref": "#/definitions/rpcStatus"
+      }
+     }
+    },
+    "summary": "Return a `Vulnerability` object for a given OSV ID.",
+    "tags": [
+     "OSV"
+    ]
+   }
+  },
+  "/v1experimental/determineversion": {
+   "post": {
+    "operationId": "OSV_DetermineVersion",
+    "parameters": [
+     {
+      "in": "body",
+      "name": "query",
+      "required": true,
+      "schema": {
+       "$ref": "#/definitions/v1VersionQuery"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "description": "A successful response.",
+      "schema": {
+       "$ref": "#/definitions/v1VersionMatchList"
+      }
+     },
+     "default": {
+      "description": "An unexpected error response.",
+      "schema": {
+       "$ref": "#/definitions/rpcStatus"
+      }
+     }
+    },
+    "summary": "Determine the version of the provided hash values.",
+    "tags": [
+     "OSV"
+    ]
+   }
+  },
+  "/v1experimental/importfindings/{source}": {
+   "get": {
+    "operationId": "OSV_ImportFindings",
+    "parameters": [
+     {
+      "in": "path",
+      "name": "source",
+      "required": true,
+      "type": "string"
+     }
+    ],
+    "responses": {
+     "200": {
+      "description": "A successful response.",
+      "schema": {
+       "$ref": "#/definitions/v1ImportFindingList"
+      }
+     },
+     "default": {
+      "description": "An unexpected error response.",
+      "schema": {
+       "$ref": "#/definitions/rpcStatus"
+      }
+     }
+    },
+    "summary": "Get import findings per source.",
+    "tags": [
+     "OSV"
+    ]
+   }
+  },
+  "/v1experimental/ubuntu/binary-to-source": {
+   "post": {
+    "operationId": "OSV_QueryUbuntuPackageMapping",
+    "parameters": [
+     {
+      "description": "Parameters for QueryUbuntuPackageMapping.",
+      "in": "body",
+      "name": "body",
+      "required": true,
+      "schema": {
+       "$ref": "#/definitions/v1UbuntuPackageMappingParameters"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "description": "A successful response.",
+      "schema": {
+       "$ref": "#/definitions/v1UbuntuPackageMappingResponse"
+      }
+     },
+     "default": {
+      "description": "An unexpected error response.",
+      "schema": {
+       "$ref": "#/definitions/rpcStatus"
+      }
+     }
+    },
+    "summary": "Map Ubuntu binary package names to their corresponding source package names.",
+    "tags": [
+     "OSV"
+    ]
+   }
+  }
+ },
+ "produces": [
+  "application/json"
+ ],
+ "swagger": "2.0",
+ "tags": [
+  {
+   "description": "Open source vulnerability database.",
+   "name": "OSV"
+  }
+ ]
+}
