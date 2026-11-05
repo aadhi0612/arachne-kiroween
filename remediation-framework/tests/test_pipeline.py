@@ -101,6 +101,9 @@ def test_partial_remediation_defers_majors_but_fixes_the_rest(ctx, mirror, tmp_p
     subprocess.run(["npm", "install", "--package-lock-only", "--registry", mirror.url, "--no-audit", "--no-fund"], cwd=r, env=e, check=True, capture_output=True)
     (r / "package-lock.json").write_text((r / "package-lock.json").read_text().replace(mirror.url, "http://registry.mirror.local"))
     ctx.approved_majors = set()
+    strict = run(r, ctx, Strategy("resolver", False))             # default policy: any pending major blocks the whole job
+    assert strict["outcome"] == "needs_approval" and strict["needs_approval_for"] == ["acme-http"] and strict["also_fixable_without_approval"] == ["acme-templ"]
+    ctx.policy.partial_on_major = True
     ev = run(r, ctx, Strategy("resolver", False))
     assert ev["outcome"] == "verified" and set(ev["versions"]) == {"acme-templ"} and ev["deferred_majors"] == ["acme-http"]
     assert "PARTIAL" in ev["confidence"] and "acme-http" in json.loads(ev["changed_files"]["package.json"])["dependencies"] and json.loads(ev["changed_files"]["package.json"])["dependencies"]["acme-http"] == "1.5.0"

@@ -146,8 +146,9 @@ def _run(repo_src, ctx, strategy, ev, stage):
         majors = [p["package"] for p in ev["plan"] if p["status"] == "fix_found" and p["major_bump"] and p["package"] not in ctx.approved_majors and "*" not in ctx.approved_majors]
         if majors:
             rest = [n for n in chosen if n not in majors]
-            if not rest:
+            if not rest or not ctx.policy.partial_on_major:
                 ev["outcome"] = "needs_approval"; ev["confidence"] = "pending"; ev["needs_approval_for"] = majors
+                if rest: ev["also_fixable_without_approval"] = rest
                 ev["gates"].append(G.GateResult("major_bump_approval", G.NEEDS_APPROVAL, {"packages": majors}, "major-version bump needs a human").to_dict())
                 stage("resolver", f"major bump requires approval: {majors}"); return True
             # partial remediation: do not block safe fixes on an unrelated major; defer the majors and say so everywhere
