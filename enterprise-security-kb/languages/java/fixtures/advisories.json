@@ -1,0 +1,39 @@
+{
+ "_meta": {
+  "source": "fixture",
+  "license": "fixture",
+  "attribution": "project-owned fictional advisories",
+  "verification": "fixture"
+ },
+ "records": [
+  {
+   "id": "FIX-J-1",
+   "aliases": [],
+   "summary": "fixture",
+   "database_specific": {
+    "severity": "HIGH"
+   },
+   "affected": [
+    {
+     "package": {
+      "ecosystem": "Maven",
+      "name": "com.acme:acme-lib"
+     },
+     "ranges": [
+      {
+       "type": "ECOSYSTEM",
+       "events": [
+        {
+         "introduced": "0"
+        },
+        {
+         "fixed": "1.0.1"
+        }
+       ]
+      }
+     ]
+    }
+   ]
+  }
+ ]
+}

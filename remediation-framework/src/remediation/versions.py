@@ -57,9 +57,45 @@ class SemVer:
         return self.pre is not None
 
 
+_PRE_RANK = {"dev": 0, "snapshot": 1, "alpha": 2, "a": 2, "beta": 3, "b": 3, "m": 4, "milestone": 4, "preview": 4, "pre": 4,
+             "canary": 4, "rc": 5, "cr": 5}
+_POST = {"final", "ga", "release", "sp", "p", "patch"}
+
+
+@total_ordering
+class LooseVer:
+    """Approximate ordering for Maven / Composer / RubyGems / NuGet versions (numeric parts, then qualifiers).
+    NOT a faithful implementation of each scheme (e.g. Maven's full qualifier rules); good enough to rank release versions."""
+    def __init__(self, raw: str):
+        self.raw = raw
+        toks = [t for t in re.split(r"[.\-_+]", raw.strip().lower().lstrip("v")) if t]
+        if not toks or not toks[0][0].isdigit(): raise ValueError(f"invalid version: {raw!r}")
+        nums, i = [], 0
+        while i < len(toks) and toks[i].isdigit(): nums.append(int(toks[i])); i += 1
+        qual = [t for t in toks[i:] if t not in _POST]
+        self.nums = tuple(nums); self.pre = None
+        if qual:
+            m = re.match(r"([a-z]+)(\d*)", qual[0])
+            name = m.group(1) if m else qual[0]
+            self.pre = (_PRE_RANK.get(name, 4), int(m.group(2) or 0) if m else 0)
+    def _key(self):
+        n = list(self.nums)
+        while n and n[-1] == 0: n.pop()
+        return (tuple(n), (0, *self.pre) if self.pre else (1, 0, 0))
+    def __eq__(self, o): return self._key() == o._key()
+    def __lt__(self, o): return self._key() < o._key()
+    def __hash__(self): return hash(self._key())
+    @property
+    def is_prerelease(self): return self.pre is not None
+    @property
+    def major(self): return self.nums[0]
+
+
 def parse(ecosystem: str, raw: str):
-    if ecosystem.lower() in ("npm",):
+    if ecosystem.lower() in ("npm", "go", "crates.io"):
         return SemVer(raw)
+    if ecosystem in ("Maven", "Packagist", "RubyGems", "NuGet"):
+        return LooseVer(raw)
     try:
         return Version(raw)
     except InvalidVersion as e:

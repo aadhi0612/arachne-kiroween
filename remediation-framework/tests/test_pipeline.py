@@ -70,9 +70,9 @@ def test_red_baseline_is_unverifiable(ctx):
 
 
 def test_unsupported_stack_fails_gracefully(ctx, tmp_path):
-    (tmp_path / "Cargo.toml").write_text("[package]\nname='x'\n")
+    (tmp_path / "pubspec.yaml").write_text("name: x\n")
     ev = run(tmp_path, ctx, Strategy())
-    assert ev["outcome"] == "failed" and "stub" in ev["error"]
+    assert ev["outcome"] == "failed" and "detect-only" in ev["error"] and ev["tier3_detected"][0]["ecosystem"] == "Pub"
 
 
 def test_registry_outage_degrades_to_failed_not_crash(ctx):

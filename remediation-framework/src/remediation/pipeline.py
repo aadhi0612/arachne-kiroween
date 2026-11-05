@@ -76,7 +76,8 @@ def _run(repo_src, ctx, strategy, ev, stage):
     reg_env = {"REGISTRY_URL": ctx.registry_url}
     eco = ecosystems.detect(work)
     if eco is None:
-        ev["outcome"] = "failed"; ev["error"] = "no supported ecosystem detected (Rust/PHP/Maven are stubs)"
+        ev["outcome"] = "failed"; ev["tier3_detected"] = ecosystems.detect_only(work)
+        ev["error"] = "no supported ecosystem detected" + (f" (detect-only: {[d['ecosystem'] for d in ev['tier3_detected']]})" if ev["tier3_detected"] else "")
         stage("planner", ev["error"]); return ev
     stage("planner", f"ecosystem={eco.name}")
     if hasattr(eco, "uncovered"):

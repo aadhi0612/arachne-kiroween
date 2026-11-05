@@ -57,6 +57,7 @@ for eco, pkg, ver, cve, exp in M:
         rejects.append({"row":[eco,pkg,ver,cve,exp],"why":"no GHSA record with that CVE alias for that version"}); continue
     full = c.get(f"https://api.osv.dev/v1/vulns/{rec['id']}").json()
     full["affected"] = [a for a in full.get("affected",[]) if a.get("package",{}).get("ecosystem")==eco and norm_name(eco,a["package"]["name"])==norm_name(eco,pkg)]
+    full["details"] = full.get("details", "")[:600]      # advisory prose can embed PoC key material; golden rows only need the facts
     adv = Advisory.from_osv(full, "ghsa", "CC-BY-4.0", "GitHub Advisory Database, CC-BY-4.0")
     r = next((affected_ranges(a, ver) for a in adv.affected if affected_ranges(a, ver)), None)
     if not r or not r.get("fixed") or V.cmp(eco, r["fixed"], exp) != 0:
