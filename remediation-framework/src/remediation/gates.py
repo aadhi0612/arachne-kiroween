@@ -28,6 +28,9 @@ def graceful(name):
 
 @graceful("clean_room_reinstall")
 def gate_clean_room(eco, repo, sb, reg_env):
+    missing = eco.missing_tool()
+    if missing:
+        return GateResult("clean_room_reinstall", UNVERIFIABLE, {"reason": missing}, f"cannot verify: {missing}")
     r = eco.clean_install(repo, sb, reg_env)
     return GateResult("clean_room_reinstall", PASS if r.ok else FAIL, {"exit": r.code, "tail": (r.out + r.err)[-400:]},
                       "fresh install from lockfile via registry mirror")
