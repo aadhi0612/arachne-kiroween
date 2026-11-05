@@ -13,7 +13,7 @@ from .packs import load_pack
 from .sandbox import LocalProcessSandbox
 
 log = logging.getLogger("remediation.pipeline")
-IGNORE = shutil.ignore_patterns(".git", ".rvenv", "node_modules", "__pycache__", ".junit.xml", ".pytest_cache")
+IGNORE = shutil.ignore_patterns(".git", ".rvenv", "node_modules", "__pycache__", ".junit.xml", ".pytest_cache", ".cargo-home", ".composer-home", ".nuget-packages", ".gomodcache", ".m2-clean", ".bundle-clean")
 
 
 @dataclass
@@ -38,7 +38,7 @@ class Ctx:
     sandbox_factory: callable = None
 
 
-SKIP_PARTS = {".rvenv", ".venv", "node_modules", "__pycache__", ".pytest_cache", ".gomodcache", ".m2-clean", ".bundle-clean", ".trx", "target", "vendor", ".cargo", "bin", "obj"}
+SKIP_PARTS = {".cargo-home", ".composer-home", ".nuget-packages", ".rvenv", ".venv", "node_modules", "__pycache__", ".pytest_cache", ".gomodcache", ".m2-clean", ".bundle-clean", ".trx", "target", "vendor", ".cargo", "bin", "obj"}
 
 
 def _files(root: Path) -> set[str]:

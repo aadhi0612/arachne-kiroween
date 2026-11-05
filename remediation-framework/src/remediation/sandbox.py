@@ -76,8 +76,8 @@ class DockerSandbox:
              "--cap-drop", "ALL", "--security-opt", "no-new-privileges", "--pids-limit", "1024", "--memory", "4g",
              "--user", f"{self.uid}:{self.uid}", "-v", f"{cwd}:{cwd}", "-w", str(cwd), "-e", "HOME=/tmp",
              "-v", f"{self._passwd_files()[0]}:/etc/passwd:ro", "-v", f"{self._passwd_files()[1]}:/etc/group:ro"]
-        envs = {"BUNDLE_USER_HOME": "/tmp/bundle", "BUNDLE_APP_CONFIG": "/tmp/bundle", "NUGET_PACKAGES": "/tmp/nuget", "DOTNET_SKIP_FIRST_TIME_EXPERIENCE": "1",
-                "DOTNET_CLI_TELEMETRY_OPTOUT": "1", "COMPOSER_NO_INTERACTION": "1", "MAVEN_CONFIG": "/tmp/.m2", "CARGO_HOME": "/tmp/cargo", "COMPOSER_HOME": "/tmp/composer", "GEM_HOME": "/tmp/gems", "DOTNET_CLI_HOME": "/tmp/dotnet", "XDG_CACHE_HOME": "/tmp/cache",
+        envs = {"BUNDLE_USER_HOME": "/tmp/bundle", "BUNDLE_APP_CONFIG": "/tmp/bundle", "DOTNET_SKIP_FIRST_TIME_EXPERIENCE": "1",
+                "DOTNET_CLI_TELEMETRY_OPTOUT": "1", "COMPOSER_NO_INTERACTION": "1", "MAVEN_CONFIG": "/tmp/.m2", "CARGO_HOME": f"{cwd}/.cargo-home", "COMPOSER_HOME": f"{cwd}/.composer-home", "NUGET_PACKAGES": f"{cwd}/.nuget-packages", "GEM_HOME": "/tmp/gems", "DOTNET_CLI_HOME": "/tmp/dotnet", "XDG_CACHE_HOME": "/tmp/cache",
                 "GOCACHE": "/tmp/gocache", **self.mirror_env, **(env or {})}
         if self.proxy_url:
             host = self.proxy_url.split("//")[1].split(":")[0]; port = self.proxy_url.rsplit(":", 1)[1]

@@ -79,6 +79,8 @@ def open_prs(rows, testbed: Path, adapter: GitHubAdapter, *, max_prs: int, log=p
         ev = r["evidence"]
         if len(prs) >= max_prs: break
         if ev.get("outcome") != "verified": continue
+        if r.get("version_match") is False:
+            log(f"skip PR {r['case']}: the case's own package was not the one fixed (deferred or different version)"); continue
         job = uuid.uuid4().hex[:8]; branch = f"remediation/{job}-{slug(r['case'])}"; prefix = "fixtures/" + r["case"] + "/"
         files = {prefix + k: v for k, v in ev["changed_files"].items()}
         body = render_markdown(ev, job) + ("\n\n> Run context: deterministic resolver + MOCK LLM (no model credential available); operator-authorized live run via the guarded adapter. "

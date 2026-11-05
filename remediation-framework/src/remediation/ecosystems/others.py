@@ -358,6 +358,6 @@ class NuGetEcosystem(ToolEcosystem):
         return rep
 
     def run_tests(self, repo, sb):
-        sb.run(["dotnet", "test", "--no-build", "--logger", "trx;LogFileName=r.trx", "--results-directory", str(Path(repo) / ".trx")], repo, env={"DOTNET_ROLL_FORWARD": "Major"})
+        sb.run(["dotnet", "test", "--no-restore", "--logger", "trx;LogFileName=r.trx", "--results-directory", str(Path(repo) / ".trx")], repo, env={"DOTNET_ROLL_FORWARD": "Major"})
         f = next((Path(repo) / ".trx").glob("*.trx"), None)
         return self.parse_trx(f.read_text()) if f else TestReport(False)
