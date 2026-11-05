@@ -1,7 +1,7 @@
-# ruby: Tier 2 (experimental)
+# ruby: Tier 1 (bundler)
 
-**Verification:** unit-level only
+**Verified:** Real bundler in the Docker image: multi-advisory and dev-only verified (PR #10).
 
-**What exists:** Gemfile/Gemfile.lock parse, patch, RubyGems client.
+**Not verified / not done:** bundler-direct-simple is unverifiable (json 2.2.0 errors on Ruby 3.3 at baseline). Only minitest test layout parsed.
 
-**Not verified / not done:** bundler not installed; never executed; RubyGems versions use an approximate comparator.
+See [docs/testbed.md](../../../docs/testbed.md) for the run, the table and the PR links.

@@ -1,7 +1,7 @@
-# python: Tier 1 (pip)
+# python: Tier 1 (pip); Poetry experimental
 
-**Verification:** verified end to end
+**Verified:** Real end-to-end on the external testbed (9 pip cases, real PyPI + live OSV): verified fixes, needs_approval, no_fix_available, test-deletion trap caught (failed), red baseline unverifiable; PR #1 opened.
 
-**What exists:** pip with pinned `requirements.txt`: clean-room venv reinstall from a hermetic PEP 503 mirror, pytest junit baseline/after, rescan of `pip list`, policy, major-bump gate, mock-LLM fixer. Golden: 22 cross-checked GHSA records. Seeded repos: py-yamlish, py-red-baseline, py-nofix.
+**Not verified / not done:** Poetry: static planning only (poetry.lock parse, needs_approval proven); `poetry install` could not run because the fixture requires Python <3.13 and this host has 3.13. PyYAML 5.4 sdist does not build on 3.13.
 
-**Not verified / not done:** Poetry/uv/hashes not implemented; the mirror serves fictional packages, not real PyPI; real-model fixer never run.
+See [docs/testbed.md](../../../docs/testbed.md) for the run, the table and the PR links.

@@ -124,3 +124,27 @@ def test_adapter_source_has_no_forbidden_verbs():
     import pathlib, remediation.scm.github as g
     src = pathlib.Path(g.__file__).read_text()
     for forbidden in ('"DELETE"', '"PATCH"', "/merge", "force", "/hooks", "/actions", "/graphql", "/orgs"): assert forbidden not in src
+
+
+def test_cli_testbed_is_dry_run_without_live_and_never_reads_the_token(tmp_path, monkeypatch, capsys):
+    """`--live` is required for any write. Without it: planned writes only, secrets store never touched."""
+    from remediation import cli, testbed as T
+    rows = [{"case": "python/pip-direct-simple", "expected": "verified", "got": "verified", "outcome_match": True, "version_match": True, "expected_version": "1", "chosen": "1",
+             "ecosystem": "PyPI", "package": "p", "pinned": "0", "seconds": 0,
+             "evidence": {"outcome": "verified", "versions": {"p": {"from": "0", "to": "1"}}, "changed_files": {"requirements.txt": "p==1\n"}, "plan": [], "gates": [], "confidence": "high", "diff": ""}}]
+    monkeypatch.setattr(T, "run_cases", lambda *a, **k: rows)
+    touched = []
+    monkeypatch.setattr(cli, "provider_from_env", lambda: touched.append(1))
+    (tmp_path / "fixtures").mkdir(); (tmp_path / "fixtures/EXPECTED.json").write_text("{}")
+    assert cli.main(["testbed", "--repo", str(tmp_path), "--report-dir", str(tmp_path / "out")]) == 0
+    prs = json.loads((tmp_path / "out/prs.json").read_text())
+    assert prs["live"] is False and touched == [] and prs["prs"][0]["url"].startswith("dry-run://")
+    assert any(p["method"] == "PUT" and p["path"].startswith("/repos/aadhi0612/vulnerabilities/contents/fixtures/python/pip-direct-simple/") for p in prs["planned"])
+    assert all(p["body"].get("branch", "remediation/").startswith("remediation/") for p in prs["planned"] if p["method"] != "GET")
+
+
+def test_no_pr_for_a_case_whose_own_package_was_not_fixed():
+    from remediation import testbed as T
+    a = GitHubAdapter(lambda: "t", GitHubGuard(REPO), client=httpx.Client(transport=httpx.MockTransport(lambda r: httpx.Response(500))))
+    rows = [{"case": "dotnet/x", "version_match": False, "evidence": {"outcome": "verified", "versions": {}, "changed_files": {}}}]
+    assert T.open_prs(rows, __import__("pathlib").Path("."), a, max_prs=5, log=lambda *_: None) == []

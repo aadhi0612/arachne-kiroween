@@ -1,7 +1,7 @@
-# rust: Tier 2 (experimental)
+# rust: Tier 1 (cargo)
 
-**Verification:** unit-level only
+**Verified:** Real cargo in the Docker toolchain image: direct-simple, multi-advisory, dev-only verified (PR #9); 0.x minor bump correctly needs_approval; no-fix reported. Lock is generated when the repo has none (flagged).
 
-**What exists:** Cargo.toml/Cargo.lock parse, patch, crates.io client, `cargo test` output parser.
+**Not verified / not done:** Workspaces and build scripts untested.
 
-**Not verified / not done:** cargo not installed; never executed; no evidence agents handle Rust well.
+See [docs/testbed.md](../../../docs/testbed.md) for the run, the table and the PR links.

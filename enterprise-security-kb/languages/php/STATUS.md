@@ -1,7 +1,7 @@
 # php: Tier 2 (experimental)
 
-**Verification:** unit-level only
+**Verified:** Composer parse/patch/registry unit-tested; major-bump `needs_approval` proven statically; the real composer image runs.
 
-**What exists:** composer.json/lock parse, patch, Packagist client, phpunit junit parser.
+**Not verified / not done:** No passing end-to-end run: the testbed's hand-assembled composer.lock has no dist entries so `composer install` fails (fixture defect).
 
-**Not verified / not done:** composer/php not installed; never executed; no evidence agents handle PHP well.
+See [docs/testbed.md](../../../docs/testbed.md) for the run, the table and the PR links.
