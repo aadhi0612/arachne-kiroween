@@ -70,7 +70,7 @@ class NpmEcosystem(Ecosystem):
         from .base import parse_spec
         pj = json.loads((Path(repo) / "package.json").read_text())
         if "test" not in pj.get("scripts", {}): return TestReport(False, raw_tail="package.json declares no test script")
-        r = sb.run([*self.cmd, "test"], repo)
+        r = sb.run([*getattr(self, "test_cmd", self.cmd), "test"], repo)
         rep = parse_tap(r.out)
         if rep.total == 0: rep = parse_spec(r.out + "\n" + r.err)
         if rep.total == 0:

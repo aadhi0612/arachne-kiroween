@@ -135,3 +135,14 @@ class NuGetClient:
 def registry_for(osv_ecosystem: str, **bases):
     return {"PyPI": PyPIJsonClient, "npm": NpmRegistryClient, "Maven": MavenMetadataClient, "Go": GoProxyClient, "crates.io": CratesClient,
             "Packagist": PackagistClient, "RubyGems": RubyGemsClient, "NuGet": NuGetClient}[osv_ecosystem](**bases)
+
+
+class MultiRegistry:
+    """Dispatch by OSV ecosystem name; clients are built lazily with optional per-ecosystem base URLs."""
+    def __init__(self, bases: dict | None = None, clients: dict | None = None):
+        self.bases, self.clients = bases or {}, dict(clients or {})
+
+    def versions(self, ecosystem, name):
+        if ecosystem not in self.clients:
+            self.clients[ecosystem] = registry_for(ecosystem, **({"base": self.bases[ecosystem]} if ecosystem in self.bases else {}))
+        return self.clients[ecosystem].versions(ecosystem, name)
