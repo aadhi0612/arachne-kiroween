@@ -33,6 +33,7 @@ class Ctx:
     policy: R.Policy = field(default_factory=R.Policy)
     work_root: Path | None = None
     approved_majors: set = field(default_factory=set)
+    meteor_node_fallback: bool = False
     on_event: callable = lambda stage, msg, **kw: None
     sandbox_factory: callable = None
 
@@ -73,27 +74,20 @@ def _run(repo_src, ctx, strategy, ev, stage):
     orig, work = base / "orig", base / "work"
     shutil.copytree(repo_src, orig, ignore=IGNORE); shutil.copytree(repo_src, work, ignore=IGNORE)
     sb = (ctx.sandbox_factory or (lambda h: LocalProcessSandbox(h)))(base / "home")
-    reg_env = {"REGISTRY_URL": ctx.registry_url}
     eco = ecosystems.detect(work)
     if eco is None:
         ev["outcome"] = "failed"; ev["tier3_detected"] = ecosystems.detect_only(work)
         ev["error"] = "no supported ecosystem detected" + (f" (detect-only: {[d['ecosystem'] for d in ev['tier3_detected']]})" if ev["tier3_detected"] else "")
         stage("planner", ev["error"]); return ev
+    if eco.name == "meteor" and ctx.meteor_node_fallback and eco.missing_tool():
+        from .ecosystems.meteor import MeteorEcosystem
+        eco = MeteorEcosystem(node_fallback=True)
+        ev.setdefault("caveats", []).append("meteor binary absent: verified via plain npm on the pure-Node helper only; Meteor itself was NOT run")
+    reg_env = {"REGISTRY_URL": ctx.registry_url.get(eco.name, ctx.registry_url.get("*")) if isinstance(ctx.registry_url, dict) else ctx.registry_url}
     stage("planner", f"ecosystem={eco.name}")
     if hasattr(eco, "uncovered"):
         ev["not_covered"] = eco.uncovered(work)
     pack = load_pack(ctx.kb_root, eco.pack_name) if strategy.use_pack else None
-
-    # ---- baseline (driver scan = declared deps; baseline tests; baseline installed inventory)
-    g = G.gate_clean_room(eco, work, sb, reg_env)
-    if g.status != G.PASS:
-        ev["gates"].append(g.to_dict() | {"phase": "baseline"}); ev["outcome"] = "unverifiable"
-        ev["confidence"] = "none"; ev["reason"] = "baseline install failed"; stage("validator", "baseline install failed"); return ev
-    baseline = eco.run_tests(work, sb)
-    before_inst = eco.installed_deps(work, sb)
-    before_ids = {m.advisory.id for d in before_inst for m in ctx.store.lookup(d.ecosystem, d.name, d.version)}
-    ev["baseline_tests"] = baseline.to_dict()
-    stage("validator", f"baseline tests: {len(baseline.passed)} pass / {len(baseline.failed)} fail / {len(baseline.skipped)} skip")
 
     findings = []
     for d in eco.declared_deps(work):
@@ -129,6 +123,17 @@ def _run(repo_src, ctx, strategy, ev, stage):
         ev["outcome"] = "needs_approval"; ev["confidence"] = "pending"; ev["needs_approval_for"] = majors
         ev["gates"].append(G.GateResult("major_bump_approval", G.NEEDS_APPROVAL, {"packages": majors}, "major-version bump needs a human").to_dict())
         stage("resolver", f"major bump requires approval: {majors}"); return ev
+
+    # ---- baseline (driver scan = declared deps; baseline tests; baseline installed inventory)
+    g = G.gate_clean_room(eco, work, sb, reg_env)
+    if g.status != G.PASS:
+        ev["gates"].append(g.to_dict() | {"phase": "baseline"}); ev["outcome"] = "unverifiable"
+        ev["confidence"] = "none"; ev["reason"] = "baseline install failed"; stage("validator", "baseline install failed"); return ev
+    baseline = eco.run_tests(work, sb)
+    before_inst = eco.installed_deps(work, sb)
+    before_ids = {m.advisory.id for d in before_inst for m in ctx.store.lookup(d.ecosystem, d.name, d.version)}
+    ev["baseline_tests"] = baseline.to_dict()
+    stage("validator", f"baseline tests: {len(baseline.passed)} pass / {len(baseline.failed)} fail / {len(baseline.skipped)} skip")
 
     # ---- patch
     for name, v in chosen.items(): eco.apply_version(work, deps[name], v, sb, reg_env)
@@ -184,6 +189,7 @@ def _run(repo_src, ctx, strategy, ev, stage):
             ("medium: major bump approved by a human" if any(p["major_bump"] for p in ev["plan"]) else "high: deterministic dependency-only change")
     elif ev["outcome"] == "unverifiable": ev["confidence"] = "low: baseline tests red/absent, fix not proven safe"
     else: ev["confidence"] = "none"
+    if ev.get("caveats") and ev["outcome"] == "verified": ev["confidence"] = "low: " + "; ".join(ev["caveats"])
     ev["diff"] = _diff(orig, work); ev["first_party_files_changed"] = first_party
     ev["changed_files"] = {f: (work / f).read_text() for f in _changed_files(orig, work) if (work / f).is_file()}
     stage("validator", f"outcome={ev['outcome']}")

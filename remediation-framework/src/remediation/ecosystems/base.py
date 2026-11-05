@@ -73,3 +73,13 @@ def parse_tap(text: str) -> TestReport:
         elif m.group(1) == "ok": rep.passed.append(name)
         else: rep.failed.append(name)
     return rep
+
+
+def parse_spec(text: str) -> TestReport:
+    """node's `spec` reporter: top-level lines '✔ name (1.2ms)', '✖ name', '﹣ name' / '✔ name # SKIP'."""
+    rep = TestReport(ran=True, raw_tail=text[-400:])
+    for line in text.splitlines():
+        m = re.match(r"^([✔✖﹣]) (.+?)(?: \([\d.]+ms\))?(?: # (SKIP|TODO).*)?$", line)
+        if not m: continue
+        {"✔": rep.passed, "✖": rep.failed, "﹣": rep.skipped}[m.group(1)].append(m.group(2))
+    return rep

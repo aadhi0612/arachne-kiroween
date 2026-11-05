@@ -1,5 +1,6 @@
 from __future__ import annotations
 import json, re, shutil, sys
+from pathlib import Path
 from .base import Ecosystem, Dep, TestReport, parse_junit
 from ..vulndb.models import norm_name
 
@@ -13,23 +14,36 @@ class PipEcosystem(Ecosystem):
     manifest_files = ("requirements.txt",)
     lock_note = "requirements.txt with exact == pins is treated as the lockfile (no hashes in Phase 1)."
 
+    def _req_files(self, repo):
+        return sorted(f.name for f in Path(repo).glob("requirements*.txt"))
+
     def declared_deps(self, repo):
+        """All pinned `name==ver` lines across requirements*.txt. With a requirements.in (pip-compile) only names listed there are direct."""
+        repo = Path(repo); direct_names = None
+        if (repo / "requirements.in").exists():
+            direct_names = {norm_name("PyPI", re.split(r"[<>=!~\[ ;]", l.strip(), 1)[0]) for l in (repo / "requirements.in").read_text().splitlines()
+                            if l.strip() and not l.startswith(("#", "-"))}
         out = []
-        for l in (repo / "requirements.txt").read_text().splitlines():
-            m = LINE.match(l)
-            if m: out.append(Dep(norm_name("PyPI", m.group(1)), m.group(2), "PyPI", True, "requirements.txt"))
+        for fn in self._req_files(repo):
+            for l in (repo / fn).read_text().splitlines():
+                m = LINE.match(l)
+                if m:
+                    n = norm_name("PyPI", m.group(1))
+                    out.append(Dep(n, m.group(2), "PyPI", direct_names is None or n in direct_names, fn))
         return out
 
     def apply_version(self, repo, dep, new_version, sb, registry_env):
-        p = repo / "requirements.txt"; lines = p.read_text().splitlines(); hit = False
-        for i, l in enumerate(lines):
-            m = LINE.match(l)
-            if m and norm_name("PyPI", m.group(1)) == dep.name:
-                lines[i] = f"{m.group(1)}=={new_version}"; hit = True
-        if not hit:       # transitive: pin via an additional exact requirement (override mechanic for pip)
-            lines.append(f"{dep.name}=={new_version}")
-        p.write_text("\n".join(lines) + "\n")
-        return ["requirements.txt"]
+        repo = Path(repo); changed = []
+        for fn in self._req_files(repo):
+            p = repo / fn; lines = p.read_text().splitlines(); hit = False
+            for i, l in enumerate(lines):
+                m = LINE.match(l)
+                if m and norm_name("PyPI", m.group(1)) == dep.name:
+                    lines[i] = f"{m.group(1)}=={new_version}"; hit = True
+            if hit: p.write_text("\n".join(lines) + "\n"); changed.append(fn)
+        if not changed:       # not pinned anywhere: append an exact pin (override mechanic)
+            p = repo / "requirements.txt"; p.write_text(p.read_text().rstrip("\n") + f"\n{dep.name}=={new_version}\n"); changed.append("requirements.txt")
+        return changed
 
     def _venv(self, repo): return repo / ".rvenv"
 
@@ -40,7 +54,7 @@ class PipEcosystem(Ecosystem):
         if not r.ok: return r
         index = registry_env["REGISTRY_URL"].rstrip("/") + "/simple/"
         return sb.run([str(v / "bin/python"), "-m", "pip", "install", "--no-cache-dir", "--disable-pip-version-check",
-                       "--index-url", index, "-r", "requirements.txt"], repo)
+                       "--index-url", index, *sum((["-r", f] for f in self._req_files(repo)), [])], repo)
 
     def installed_deps(self, repo, sb):
         r = sb.run([str(self._venv(repo) / "bin/python"), "-m", "pip", "list", "--format", "json", "--disable-pip-version-check"], repo)
