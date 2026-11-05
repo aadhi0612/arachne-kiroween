@@ -5,6 +5,7 @@ from .pipeline import Ctx, Strategy, run
 from .registry import MirrorMetaClient
 from .agents.llm import MockLLM
 from .mirror import Mirror
+from .kbpaths import repo_dirs
 from .vulndb.store import VulnStore
 from .evidence import render_markdown
 
@@ -13,13 +14,13 @@ def main():
     root = pathlib.Path(__file__).resolve().parents[3]
     kb, fx = root / "enterprise-security-kb", root / "remediation-framework/fixtures"
     out = root / ".work/demo"; out.mkdir(parents=True, exist_ok=True)
-    store = VulnStore.load(kb / "vulndb")
+    store = VulnStore.load(kb)
     print(f"{'repo':18} {'outcome':18} confidence")
     with Mirror(fx / "packages") as m:
-        for repo in sorted(p.name for p in (fx / "repos").iterdir()):
+        for repo in sorted(repo_dirs(kb)):
             # majors stay un-approved so the demo shows the human gate; approve in the Workbench/compose stack
-            ctx = Ctx(store, MirrorMetaClient(m.url), m.url, kb / "packs", MockLLM())
-            ev = run(fx / "repos" / repo, ctx, Strategy("resolver_agent", True))
+            ctx = Ctx(store, MirrorMetaClient(m.url), m.url, kb, MockLLM())
+            ev = run(repo_dirs(kb)[repo], ctx, Strategy("resolver_agent", True))
             (out / f"{repo}.md").write_text(render_markdown(ev, repo))
             print(f"{repo:18} {ev['outcome']:18} {ev.get('confidence')}")
     print(f"\nEvidence bundles: {out}")

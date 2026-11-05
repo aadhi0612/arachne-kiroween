@@ -27,7 +27,7 @@ def idp(): return DevIdP(ISS)
 @pytest.fixture()
 def env(db, store, mirror, idp, tmp_path):
     scm = LocalSCM(tmp_path / "scm")
-    svc = Service(db, Queue(db, backoff_base=0), store, MirrorMetaClient(mirror.url), mirror.url, KB / "packs", MockLLM(), scm)
+    svc = Service(db, Queue(db, backoff_base=0), store, MirrorMetaClient(mirror.url), mirror.url, KB, MockLLM(), scm)
     sec = tmp_path / "sec"; sec.mkdir()
     secrets = FileSecretProvider(sec)
     api = TestClient(create_app(svc, TokenValidator(ISS, API, jwks=idp.jwks()), API, secrets), raise_server_exceptions=False)

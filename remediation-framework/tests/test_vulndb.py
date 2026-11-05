@@ -43,9 +43,9 @@ def test_excluded_sources_and_licences_rejected(bad):
 
 
 def test_golden_set_size_attribution_and_internal_consistency():
-    store = VulnStore.load(KB / "vulndb")
-    doc = json.loads((KB / "vulndb/golden/golden.json").read_text())
-    recs = doc["records"]
+    store = VulnStore.load(KB)
+    docs = [json.loads(p.read_text()) for p in sorted(KB.glob("languages/*/golden/golden.json"))]
+    doc = docs[0]; recs = [r for d in docs for r in d["records"]]
     assert 30 <= len(recs) <= 100
     assert doc["_meta"]["license"] == "CC-BY-4.0" and "GitHub Advisory" in doc["_meta"]["attribution"]
     for r in recs:     # each golden row must re-derive offline from the stored OSV data
@@ -58,7 +58,7 @@ def test_golden_set_size_attribution_and_internal_consistency():
 
 
 def test_kev_epss_are_separate_joins():
-    store = VulnStore.load(KB / "vulndb")
+    store = VulnStore.load(KB)
     m = store.lookup("Maven", "org.apache.logging.log4j:log4j-core", "2.14.1")
     assert m and any(store.enrich(x)["kev"] for x in m)
     assert not any(a for a in store.all_advisories() if "kev" in a.__dict__)       # not embedded in the advisory

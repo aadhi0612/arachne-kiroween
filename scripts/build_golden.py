@@ -10,6 +10,7 @@ import json, sys, datetime, pathlib
 import httpx
 sys.path.insert(0, "remediation-framework/src")
 from remediation import versions as V
+from remediation.kbpaths import LANG_OF_OSV
 from remediation.vulndb.models import Advisory, affected_ranges, norm_name
 
 M = [
@@ -59,10 +60,13 @@ for eco, pkg, ver, cve, exp in M:
     full["_verification"] = f"curator-asserted fixed={exp} for {ver}; cross-checked against live OSV/GHSA record on {datetime.date.today()} (not a human review)"
     full["_golden"] = {"from_version": ver, "expected_fixed": exp, "cve": cve}
     out.append(full)
-d = pathlib.Path("enterprise-security-kb/vulndb/golden"); d.mkdir(parents=True, exist_ok=True)
-(d/"golden.json").write_text(json.dumps({"_meta":{"source":"ghsa","license":"CC-BY-4.0",
-  "attribution":"GitHub Advisory Database (https://github.com/advisories), CC-BY-4.0, retrieved via OSV",
-  "verification":"see per-record _verification"},"records":out}, indent=1))
-(d.parent/"golden_rejects.json").write_text(json.dumps(rejects, indent=1))
+kb = pathlib.Path("enterprise-security-kb")
+meta = {"source":"ghsa","license":"CC-BY-4.0","attribution":"GitHub Advisory Database (https://github.com/advisories), CC-BY-4.0, retrieved via OSV","verification":"see per-record _verification"}
+by = {}
+for r in out: by.setdefault(LANG_OF_OSV[r["affected"][0]["package"]["ecosystem"]], []).append(r)
+for lang, recs in by.items():
+    d = kb/"languages"/lang/"golden"; d.mkdir(parents=True, exist_ok=True)
+    (d/"golden.json").write_text(json.dumps({"_meta": meta, "records": recs}, indent=1))
+(kb/"vulndb"/"golden_rejects.json").write_text(json.dumps(rejects, indent=1))
 print(f"kept={len(out)} rejected={len(rejects)}")
 for r in rejects: print(" REJECT", r)

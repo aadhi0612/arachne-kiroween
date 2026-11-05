@@ -8,6 +8,7 @@ NPM_FLAGS = ["--no-audit", "--no-fund", "--ignore-scripts", "--replace-registry-
 class NpmEcosystem(Ecosystem):
     name = "npm"
     osv_name = "npm"
+    pack_name = "npm"
     manifest_files = ("package.json",)
 
     def _lock(self, repo): return json.loads((repo / "package-lock.json").read_text())

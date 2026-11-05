@@ -1,0 +1,16 @@
+# Security model
+
+- **AuthN/Z**: OAuth 2.1 resource server. JWT access tokens validated against issuer JWKS; algorithm allowlist; `aud` must equal this resource, so a token
+  minted for another service (or for the Workbench, when presented to MCP) is rejected; scopes per route/tool; tenant claim required; RFC 9728 metadata
+  and `WWW-Authenticate` challenges. **No token passthrough**: inbound tokens are never forwarded; SCM/LLM calls use the orchestrator's own credentials.
+- **Tenant isolation**: Postgres RLS (FORCE) on every tenant table; app role is non-superuser, no BYPASSRLS; composite FKs prevent cross-tenant references
+  (a bug the tests found: plain FKs bypass RLS); cross-tenant worker functions are narrow SECURITY DEFINER functions.
+- **Secrets**: only from a secret store (AWS Secrets Manager, or file-mounted docker secrets locally). No env-var secret backend exists. Per-tenant KMS keys in IaC.
+- **Prompt injection**: the fixer LLM gets no tools. Repo source, build logs and advisory text are wrapped as untrusted data; output is JSON edits that a
+  deterministic `EditGate` filters (no tests, manifests, lockfiles, CI, path escape, suspicious content; single exact match; size/count caps). Test: a fully
+  compromised model emitting every forbidden edit changes nothing.
+- **Sandbox**: `LocalProcessSandbox` (env allowlist, no cloud/git creds, timeouts) is what tests/demo use. `DockerSandbox` builds a locked-down `docker run` argv
+  (read-only, caps dropped, mirror-only network) whose argv is unit-tested; **running jobs inside it end-to-end is not tested here**. Git credentials stay with the orchestrator, which pushes only the reviewed file map.
+- **Webhooks**: HMAC-SHA256 over the raw body, per-tenant secret, constant-time compare, delivery-id replay protection stored in Postgres.
+- **Audit**: append-only table (triggers block UPDATE/DELETE/TRUNCATE; app role can only call `audit_append`), hash chain verified by `audit_verify()`; IaC adds CloudTrail + S3 Object Lock.
+- **Supply chain of this repo**: `requirements.lock` fully pinned; CycloneDX SBOM (`make sbom`); CI runs bandit (SAST), pip-audit (dependency scan), ruff, tests.

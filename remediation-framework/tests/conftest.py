@@ -5,7 +5,8 @@ ROOT = pathlib.Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "remediation-framework/src"))
 KB = ROOT / "enterprise-security-kb"
 FX = ROOT / "remediation-framework/fixtures"
-REPOS = FX / "repos"
+from remediation.kbpaths import Repos
+REPOS = Repos(KB)
 
 
 def _free_port():
@@ -51,7 +52,7 @@ def mirror():
 @pytest.fixture(scope="session")
 def store():
     from remediation.vulndb.store import VulnStore
-    return VulnStore.load(KB / "vulndb")
+    return VulnStore.load(KB)
 
 
 @pytest.fixture()
@@ -59,4 +60,4 @@ def ctx(mirror, store):
     from remediation.pipeline import Ctx
     from remediation.registry import MirrorMetaClient
     from remediation.agents.llm import MockLLM
-    return Ctx(store, MirrorMetaClient(mirror.url), mirror.url, KB / "packs", MockLLM(), approved_majors={"*"})
+    return Ctx(store, MirrorMetaClient(mirror.url), mirror.url, KB, MockLLM(), approved_majors={"*"})

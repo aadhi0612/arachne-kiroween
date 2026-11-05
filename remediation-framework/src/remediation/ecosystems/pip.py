@@ -9,6 +9,7 @@ LINE = re.compile(r"^\s*([A-Za-z0-9_.\-]+)\s*==\s*([A-Za-z0-9_.\-+!]+)\s*(#.*)?$
 class PipEcosystem(Ecosystem):
     name = "pip"
     osv_name = "PyPI"
+    pack_name = "pip"
     manifest_files = ("requirements.txt",)
     lock_note = "requirements.txt with exact == pins is treated as the lockfile (no hashes in Phase 1)."
 
