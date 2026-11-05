@@ -35,12 +35,11 @@ def test_patch_changes_only_the_target_and_resolver_picks_lowest_safe(repo, eco,
     infos = [VersionInfo(ver, D("2023-01-01")), VersionInfo(fixed, D("2023-02-01")), VersionInfo(fixed.replace("1.0.1", "2.0.0"), D("2024-01-01"))]
     r = resolve(VulnStore.load(KB), osv, name, ver, infos, Policy())
     assert (r.status, r.chosen, r.major_bump) == ("fix_found", fixed, False)
-    class NoTool:
-        def run(self, *a, **k): raise AssertionError("toolchain must not run in unit tests")
-    import shutil as sh
-    orig = sh.which; sh.which = lambda n: None
-    try: changed = e.apply_version(tmp_path / "r", dep, fixed, NoTool(), {"REGISTRY_URL": "http://x"})
-    finally: sh.which = orig
+    from remediation.sandbox import Result
+    class Rec:
+        calls = []
+        def run(self, argv, cwd, env=None, timeout=None): self.calls.append(argv[:2]); return Result(0, "", "")
+    changed = e.apply_version(tmp_path / "r", dep, fixed, Rec(), {"REGISTRY_URL": "http://x"})
     assert changed
     if eco not in ("cargo", "composer", "bundler"):      # those declare via lockfile, which only the toolchain rewrites
         assert {d.name: d.version for d in e.declared_deps(tmp_path / "r")}[name] == fixed
@@ -71,6 +70,9 @@ def test_maven_dependency_list_parser_and_test_report_parsers():
 @pytest.mark.parametrize("repo,eco", [(c[0], c[1]) for c in CASES])
 def test_missing_toolchain_is_unverifiable_never_a_pass(repo, eco, ctx, monkeypatch):
     monkeypatch.setattr("shutil.which", lambda n: None)
+    class Stub:
+        def versions(self, e, n): return [VersionInfo(v, D("2023-01-01")) for v in ("1.0.0", "v1.0.0", "1.0.1", "v1.0.1")]
+    ctx.registry = Stub()
     ev = run(REPOS / repo, ctx, Strategy())
     assert ev["outcome"] == "unverifiable" and ev["gates"][0]["status"] == "unverifiable"
     assert "not installed" in ev["gates"][0]["detail"]["reason"] and not ev.get("diff")
@@ -113,3 +115,8 @@ def test_tier3_detection_only(tmp_path):
     (tmp_path / "pubspec.yaml").write_text("name: x"); (tmp_path / ".github/workflows").mkdir(parents=True); (tmp_path / "Package.swift").write_text("")
     assert {d["ecosystem"] for d in E.detect_only(tmp_path)} == {"Pub", "GitHub Actions", "SwiftURL"}
     assert E.detect(tmp_path) is None
+
+
+def test_minitest_verbose_parser():
+    r = BundlerEcosystem.parse_minitest("Run options: -v\n\nCodecTest#test_a = 0.00 s = .\nCodecTest#test_b = 0.01 s = F\nCodecTest#test_c = 0.00 s = S\n")
+    assert (r.passed, r.failed, r.skipped) == (["CodecTest#test_a"], ["CodecTest#test_b"], ["CodecTest#test_c"])

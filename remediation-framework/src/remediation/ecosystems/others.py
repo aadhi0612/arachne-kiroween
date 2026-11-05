@@ -139,9 +139,8 @@ class GoEcosystem(ToolEcosystem):
         new = re.sub(rf"({re.escape(dep.name)}\s+)v[\w.\-+]+", rf"\g<1>{new_version}", text)
         if new == text: raise ValueError(f"{dep.name} not in go.mod")
         p.write_text(new)
-        if shutil.which("go"):
-            r = sb.run(["go", "mod", "tidy"], repo, env=self._go_env(repo, registry_env))
-            if not r.ok: raise RuntimeError("go mod tidy failed: " + (r.err or r.out)[-300:])
+        r = sb.run(["go", "mod", "tidy"], repo, env=self._go_env(repo, registry_env))
+        if not r.ok: raise RuntimeError("go mod tidy failed: " + (r.err or r.out)[-300:])
         return ["go.mod", "go.sum"] if (Path(repo) / "go.sum").exists() else ["go.mod"]
 
     @staticmethod
@@ -208,10 +207,10 @@ class CargoEcosystem(ToolEcosystem):
         p = Path(repo) / "Cargo.toml"; t = p.read_text()
         n = re.sub(rf'(^{re.escape(dep.name)}\s*=\s*")[^"]+(")', rf"\g<1>={new_version}\g<2>", t, flags=re.M)
         n = re.sub(rf'(^{re.escape(dep.name)}\s*=\s*\{{[^}}]*version\s*=\s*")[^"]+(")', rf"\g<1>={new_version}\g<2>", n, flags=re.M)
-        if n == t: n = t + f'\n# override (transitive)\n[patch.crates-io]\n# pin {dep.name} = {new_version} via `cargo update -p {dep.name} --precise {new_version}`\n'
-        p.write_text(n)
-        if shutil.which("cargo"): sb.run(["cargo", "update", "-p", dep.name, "--precise", new_version], repo)
-        return ["Cargo.toml", "Cargo.lock"]
+        p.write_text(n)                   # transitive deps: Cargo.toml is untouched, the lockfile is moved precisely
+        r = sb.run(["cargo", "update", "-p", dep.name, "--precise", new_version], repo)
+        if not r.ok: raise RuntimeError("cargo update failed: " + (r.err or r.out)[-300:])
+        return ["Cargo.toml", "Cargo.lock"] if n != t else ["Cargo.lock"]
 
     late_discovery = True
 
@@ -249,12 +248,13 @@ class ComposerEcosystem(ToolEcosystem):
             if dep.name in pj.get(sec, {}): pj[sec][dep.name] = new_version
         if dep.name not in {**pj.get("require", {}), **pj.get("require-dev", {})}: pj.setdefault("require", {})[dep.name] = new_version   # transitive: promote to explicit pin
         p.write_text(json.dumps(pj, indent=4) + "\n")
-        if shutil.which("composer"): sb.run(["composer", "update", dep.name, "--no-scripts", "--no-interaction", "--with-dependencies"], repo)
+        r = sb.run(["composer", "update", dep.name, "--no-scripts", "--no-interaction", "--with-dependencies"], repo)
+        if not r.ok: raise RuntimeError("composer update failed: " + (r.err or r.out)[-300:])
         return ["composer.json", "composer.lock"]
 
     def clean_install(self, repo, sb, reg_env):
         shutil.rmtree(Path(repo) / "vendor", ignore_errors=True)
-        return sb.run(["composer", "install", "--no-scripts", "--no-interaction"], repo)
+        return sb.run(["composer", "install", "--no-scripts", "--no-interaction", "--prefer-dist"], repo)
     def installed_deps(self, repo, sb): return self.declared_deps(repo)
     def build(self, repo, sb): return sb.run(["composer", "validate", "--no-check-publish"], repo)
     def test_files(self, repo): return sorted(str(p.relative_to(repo)) for p in Path(repo).rglob("*Test.php") if "vendor" not in p.parts)
@@ -283,17 +283,35 @@ class BundlerEcosystem(ToolEcosystem):
         n = re.sub(rf"(^\s*gem\s+['\"]{re.escape(dep.name)}['\"])(\s*,\s*['\"][^'\"]*['\"])?", rf"\g<1>, '= {new_version}'", t, flags=re.M)
         if n == t: n = t.rstrip("\n") + f"\ngem '{dep.name}', '= {new_version}'   # transitive pin\n"
         p.write_text(n)
-        if shutil.which("bundle"): sb.run(["bundle", "update", dep.name, "--conservative"], repo)
+        r = sb.run(["bundle", "update", dep.name, "--conservative"], repo, env={"BUNDLE_PATH": str(Path(repo) / ".bundle-clean")})
+        if not r.ok: raise RuntimeError("bundle update failed: " + (r.err or r.out)[-300:])
         return ["Gemfile", "Gemfile.lock"]
 
-    def clean_install(self, repo, sb, reg_env): return sb.run(["bundle", "install", "--frozen", "--path", ".bundle-clean"], repo)
+    def clean_install(self, repo, sb, reg_env):
+        env = {"BUNDLE_PATH": str(Path(repo) / ".bundle-clean")}
+        if (Path(repo) / "Gemfile.lock").exists(): env["BUNDLE_FROZEN"] = "true"
+        shutil.rmtree(Path(repo) / ".bundle-clean", ignore_errors=True)
+        self._env = env
+        return sb.run(["bundle", "install"], repo, env=env)
     def installed_deps(self, repo, sb): return self.declared_deps(repo)
-    def build(self, repo, sb): return sb.run(["bundle", "check"], repo)
+    def build(self, repo, sb): return sb.run(["bundle", "check"], repo, env=getattr(self, "_env", {}))
     def test_files(self, repo): return sorted(str(p.relative_to(repo)) for p in Path(repo).rglob("*_spec.rb"))
 
+    @staticmethod
+    def parse_minitest(text) -> TestReport:
+        """minitest verbose lines: 'FooTest#test_bar = 0.00 s = .' (. pass, F fail, E error, S skip)."""
+        rep = TestReport(True)
+        for name, res in re.findall(r"^(\S+#\S+) = [\d.]+ s = ([.FES])", text, re.M):
+            {".": rep.passed, "F": rep.failed, "E": rep.failed, "S": rep.skipped}[res].append(name)
+        return rep
+
     def run_tests(self, repo, sb):
+        env = getattr(self, "_env", {})
+        if list(Path(repo).glob("test/**/*_test.rb")):
+            r = sb.run(["bundle", "exec", "ruby", "-Ilib", "-Itest", "-e", 'Dir["test/**/*_test.rb"].sort.each { |f| require "./#{f}" }', "--", "-v"], repo, env=env)
+            rep = self.parse_minitest(r.out); rep.raw_tail = (r.out + r.err)[-300:]; return rep
         x = Path(repo) / ".junit.xml"
-        sb.run(["bundle", "exec", "rspec", "--format", "RspecJunitFormatter", "--out", str(x)], repo)
+        sb.run(["bundle", "exec", "rspec", "--format", "RspecJunitFormatter", "--out", str(x)], repo, env=env)
         return parse_junit(x.read_text()) if x.exists() else TestReport(False)
 
 
@@ -338,6 +356,6 @@ class NuGetEcosystem(ToolEcosystem):
         return rep
 
     def run_tests(self, repo, sb):
-        sb.run(["dotnet", "test", "--no-build", "--logger", "trx;LogFileName=r.trx", "--results-directory", str(Path(repo) / ".trx")], repo)
+        sb.run(["dotnet", "test", "--no-build", "--logger", "trx;LogFileName=r.trx", "--results-directory", str(Path(repo) / ".trx")], repo, env={"DOTNET_ROLL_FORWARD": "Major"})
         f = next((Path(repo) / ".trx").glob("*.trx"), None)
         return self.parse_trx(f.read_text()) if f else TestReport(False)

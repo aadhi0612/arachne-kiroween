@@ -59,6 +59,14 @@ class DockerSandbox:
         self.image, self.network, self.proxy_url, self.mirror_env, self.tmp_size = image, network, proxy_url, mirror_env or {}, tmp_size
         self.uid = os.getuid() if uid is None else uid
 
+    def _passwd_files(self) -> tuple[str, str]:
+        """Minimal passwd/group so tools that look up the current uid (.NET, ssh, git) work for an arbitrary host uid. Contains no host account data."""
+        import tempfile
+        d = Path(tempfile.gettempdir()) / f"sandbox-ids-{self.uid}"; d.mkdir(exist_ok=True)
+        (d / "passwd").write_text(f"root:x:0:0:root:/root:/bin/sh\nrunner:x:{self.uid}:{self.uid}:runner:/tmp:/bin/sh\n")
+        (d / "group").write_text(f"root:x:0:\nrunner:x:{self.uid}:\n")
+        return str(d / "passwd"), str(d / "group")
+
     def image_exists(self) -> bool:
         return subprocess.run(["docker", "image", "inspect", self.image], capture_output=True).returncode == 0
 
@@ -66,8 +74,10 @@ class DockerSandbox:
         cwd = Path(cwd).resolve()
         a = ["docker", "run", "--rm", "--network", self.network, "--read-only", "--tmpfs", f"/tmp:exec,mode=1777,size={self.tmp_size}",  # nosec
              "--cap-drop", "ALL", "--security-opt", "no-new-privileges", "--pids-limit", "1024", "--memory", "4g",
-             "--user", f"{self.uid}:{self.uid}", "-v", f"{cwd}:{cwd}", "-w", str(cwd), "-e", "HOME=/tmp"]
-        envs = {"MAVEN_CONFIG": "/tmp/.m2", "CARGO_HOME": "/tmp/cargo", "COMPOSER_HOME": "/tmp/composer", "GEM_HOME": "/tmp/gems", "DOTNET_CLI_HOME": "/tmp/dotnet", "XDG_CACHE_HOME": "/tmp/cache",
+             "--user", f"{self.uid}:{self.uid}", "-v", f"{cwd}:{cwd}", "-w", str(cwd), "-e", "HOME=/tmp",
+             "-v", f"{self._passwd_files()[0]}:/etc/passwd:ro", "-v", f"{self._passwd_files()[1]}:/etc/group:ro"]
+        envs = {"BUNDLE_USER_HOME": "/tmp/bundle", "BUNDLE_APP_CONFIG": "/tmp/bundle", "NUGET_PACKAGES": "/tmp/nuget", "DOTNET_SKIP_FIRST_TIME_EXPERIENCE": "1",
+                "DOTNET_CLI_TELEMETRY_OPTOUT": "1", "COMPOSER_NO_INTERACTION": "1", "MAVEN_CONFIG": "/tmp/.m2", "CARGO_HOME": "/tmp/cargo", "COMPOSER_HOME": "/tmp/composer", "GEM_HOME": "/tmp/gems", "DOTNET_CLI_HOME": "/tmp/dotnet", "XDG_CACHE_HOME": "/tmp/cache",
                 "GOCACHE": "/tmp/gocache", **self.mirror_env, **(env or {})}
         if self.proxy_url:
             host = self.proxy_url.split("//")[1].split(":")[0]; port = self.proxy_url.rsplit(":", 1)[1]
