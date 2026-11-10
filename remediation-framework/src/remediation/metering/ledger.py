@@ -1,0 +1,116 @@
+"""Thin client over the usage_* SQL functions (migration 0004).
+
+The allowance keys are derived in exactly one place (`Ledger.keys_for`) from the account row, never taken from
+callers. Person-scoped calls run under db.account(); the reaper and grants run in system scope.
+"""
+from __future__ import annotations
+import datetime as dt
+import logging
+from dataclasses import dataclass
+from sqlalchemy import text
+from sqlalchemy.exc import DBAPIError
+from ..accounts.identity import identity_key_hash
+from .. import obs
+
+LOG = logging.getLogger("remediation.metering")
+
+
+class QuotaExhausted(Exception):
+    def __init__(self, resets_at: dt.datetime):
+        super().__init__(f"monthly allowance used up; resets at {resets_at.isoformat()}")
+        self.resets_at = resets_at
+
+
+class JobAlreadySettled(Exception):
+    """The job id was already reserved and settled (or belongs to another person)."""
+
+
+@dataclass(frozen=True)
+class UsageStatus:
+    allowance: int
+    consumed: int
+    reserved: int
+    remaining: int
+    resets_at: dt.datetime
+    plan: str
+
+
+def _now(now):
+    return now or dt.datetime.now(dt.timezone.utc)
+
+
+class Ledger:
+    def __init__(self, db, salt: bytes):
+        self.db, self.salt = db, salt
+
+    def keys_for(self, account_id) -> tuple[str, str]:
+        """(email_key, identity_key) for this account: the only place keys are computed."""
+        aid = str(account_id)
+        with self.db.account(aid) as c:
+            email_norm = c.execute(text("SELECT email_norm FROM accounts WHERE id = :a"), {"a": aid}).scalar()
+            ident = c.execute(text("SELECT provider, subject FROM identities WHERE account_id = :a ORDER BY ctid LIMIT 1"),
+                              {"a": aid}).first()
+        if email_norm is None:
+            raise LookupError("account not found")
+        email_key = identity_key_hash("email", "", email_norm, self.salt)
+        if ident:
+            return email_key, identity_key_hash(ident[0], ident[1], "", self.salt)
+        return email_key, identity_key_hash("account", "", aid, self.salt)
+
+    def reserve(self, account_id, job_id, now=None) -> None:
+        ek, ik = self.keys_for(account_id)
+        now = _now(now)
+        try:
+            with self.db.account(account_id) as c:
+                r = c.execute(text("SELECT usage_reserve(:a, :ek, :ik, :j, :n)"),
+                              {"a": str(account_id), "ek": ek, "ik": ik, "j": str(job_id), "n": now}).scalar()
+        except DBAPIError as e:
+            if "job already reserved" in str(e.orig):
+                raise JobAlreadySettled(str(job_id)) from e
+            raise
+        if r == "quota_exhausted":
+            obs.USAGE_RESERVATIONS.labels("exhausted").inc()
+            raise QuotaExhausted(self.status(account_id, now).resets_at)
+        obs.USAGE_RESERVATIONS.labels("ok").inc()
+
+    def consume(self, account_id, job_id, now=None) -> bool:
+        with self.db.account(account_id) as c:
+            ok = c.execute(text("SELECT usage_consume(:a, :j, :n)"),
+                           {"a": str(account_id), "j": str(job_id), "n": _now(now)}).scalar()
+        if not ok:
+            obs.USAGE_LOST_CONSUME.inc()
+            obs.log(LOG, logging.WARNING, "consume after reservation was released", job_id=str(job_id))
+        return bool(ok)
+
+    def release(self, account_id, job_id, reason, now=None) -> None:
+        with self.db.account(account_id) as c:
+            c.execute(text("SELECT usage_release(:a, :j, :r)"), {"a": str(account_id), "j": str(job_id), "r": reason})
+
+    def mark_awaiting(self, account_id, job_id) -> None:
+        with self.db.account(account_id) as c:
+            c.execute(text("SELECT usage_mark_awaiting(:a, :j)"), {"a": str(account_id), "j": str(job_id)})
+
+    def status(self, account_id, now=None) -> UsageStatus:
+        ek, ik = self.keys_for(account_id)
+        with self.db.account(account_id) as c:
+            r = c.execute(text("SELECT * FROM usage_status(:a, :ek, :ik, :n)"),
+                          {"a": str(account_id), "ek": ek, "ik": ik, "n": _now(now)}).mappings().one()
+            plan = c.execute(text("SELECT plan_code FROM account_plans WHERE account_id = :a"),
+                             {"a": str(account_id)}).scalar() or "hatchling"
+        return UsageStatus(r["allowance"], r["consumed"], r["reserved"], r["remaining"], r["resets_at"], plan)
+
+    def reap(self, now=None, keep=(), max_age=dt.timedelta(minutes=40), hold_age=dt.timedelta(days=7)) -> int:
+        with self.db.system() as c:
+            return c.execute(text("SELECT usage_reap(:n, :m, :h, CAST(:k AS uuid[]))"),
+                             {"n": _now(now), "m": max_age, "h": hold_age, "k": [str(k) for k in keep]}).scalar()
+
+    def request_more(self, account_id, message) -> str:
+        ek, ik = self.keys_for(account_id)
+        with self.db.account(account_id) as c:
+            return str(c.execute(text("SELECT usage_request_create(:a, :ek, :ik, :m)"),
+                                 {"a": str(account_id), "ek": ek, "ik": ik, "m": message}).scalar())
+
+    def grant(self, request_id, qty, admin, now=None) -> None:
+        with self.db.system() as c:
+            c.execute(text("SELECT usage_grant(CAST(:r AS uuid), :q, :ad, :n)"),
+                      {"r": str(request_id), "q": qty, "ad": admin, "n": _now(now)})
