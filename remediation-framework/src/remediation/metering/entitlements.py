@@ -18,6 +18,29 @@ class Decision:
     detail: dict = field(default_factory=dict)
 
 
+QUOTA_CODES = frozenset({"quota_exhausted", "payments_not_enabled"})
+
+
+class Denied(PermissionError):
+    """An entitlement refusal carrying the Decision (code + detail) so every surface can explain it."""
+
+    def __init__(self, decision: Decision):
+        super().__init__(decision.code)
+        self.decision = decision
+
+    @staticmethod
+    def of(decision: Decision) -> "Denied":
+        return QuotaExceeded(decision) if decision.code in QUOTA_CODES else Denied(decision)
+
+
+class QuotaExceeded(Denied):
+    """The person's allowance is used up (or overage is not payable yet): HTTP 402 with the ways forward."""
+
+
+def quota_decision(resets_at) -> Decision:
+    return Decision(False, "quota_exhausted", {"resets_at": resets_at, "options": list(_QUOTA_OPTIONS)})
+
+
 def _ok() -> Decision:
     return Decision(True, "ok", {})
 

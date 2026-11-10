@@ -79,4 +79,4 @@ class SessionStore:
                              {"t": tenant, "a": account_id}).scalar()
         if role not in ROLE_SCOPES:
             raise AuthError("not a member of that tenant", 403, "insufficient_scope")
-        return Principal(f"account:{account_id}", tenant, ROLE_SCOPES[role], {}, account_id)
+        return Principal(f"account:{account_id}", tenant, ROLE_SCOPES[role], {}, account_id, "session")

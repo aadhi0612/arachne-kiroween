@@ -1,11 +1,14 @@
 """Application service used by API, worker and MCP. All state in Postgres; every write is audited."""
 from __future__ import annotations
-import json, logging, shutil, subprocess, tempfile
+import json, logging, shutil, subprocess, tempfile, uuid
 from pathlib import Path
 from sqlalchemy import text
 from . import ecosystems, evidence, resolver as R
 from .pipeline import Ctx, Strategy, run as run_pipeline, IGNORE
 from . import obs
+from .metering import is_prod
+from .metering.entitlements import Decision, Denied, quota_decision
+from .metering.ledger import QuotaExhausted
 
 log = logging.getLogger("remediation.service")
 
@@ -15,10 +18,52 @@ class NotFound(KeyError): pass
 
 
 class Service:
-    def __init__(self, db, queue, store, registry, registry_url, kb_root, llm, scm, secrets=None, workspace_root=None):
+    def __init__(self, db, queue, store, registry, registry_url, kb_root, llm, scm, secrets=None, workspace_root=None,
+                 ledger=None, entitlements=None):
         self.db, self.q, self.store, self.registry = db, queue, store, registry
         self.registry_url, self.kb_root, self.llm, self.scm = registry_url, kb_root, llm, scm
         self.workspace_root = workspace_root
+        self.ledger, self.entitlements = ledger, entitlements     # metering; both None = unmetered (dev/test only)
+
+    # ---- metering (one use = one PR created; see metering/)
+    def require(self, account_id, action, tenant):
+        """Raise Denied unless the person may do `action` in `tenant`. Without metering this is a no-op; without a
+        person (a bearer token with no account claim) prod still refuses writes to a frozen organisation."""
+        if self.entitlements is None: return
+        if account_id is None:
+            if is_prod() and self.entitlements.store.is_frozen(str(tenant)):
+                raise Denied(Decision(False, "org_frozen", {"tenant_id": str(tenant)}))
+            return
+        d = self.entitlements.can(str(account_id), action, tenant_id=str(tenant))
+        if not d.allowed:
+            if action == "submit_job": obs.QUOTA_REFUSALS.labels(d.code).inc()
+            raise Denied.of(d)
+
+    @staticmethod
+    def job_account(job) -> str | None:
+        a = job.get("account_id") or (job.get("params") or {}).get("account_id")
+        return str(a) if a else None
+
+    def release_usage(self, job, reason):
+        """Give the job's reserved use back (idempotent; no-op when it was never reserved or already settled)."""
+        aid = self.job_account(job)
+        if aid and self.ledger: self.ledger.release(aid, str(job["id"]), reason)
+
+    def _settle(self, job, outcome):
+        """After a run: verified holds its use for the PR approval, needs_approval keeps it (a re-run supersedes it),
+        every other outcome returns it. A ledger error is logged, not raised: the reaper is the backstop."""
+        aid = self.job_account(job)
+        if not aid or not self.ledger: return
+        try:
+            if outcome == "verified": self.ledger.mark_awaiting(aid, str(job["id"]))
+            elif outcome != "needs_approval": self.ledger.release(aid, str(job["id"]), outcome)
+        except Exception as e:
+            obs.log(log, logging.ERROR, "usage settlement failed", job=str(job["id"]), outcome=outcome, error=str(e))
+
+    def reap_usage(self, now=None) -> int:
+        """Release stale reservations, never one whose job holds a live lease."""
+        if not self.ledger: return 0
+        return self.ledger.reap(now=now, keep=self.q.live_ids())
 
     # ---- upstream data sync bookkeeping + staleness
     def record_sync_run(self, source, status, stats, error):
@@ -90,9 +135,34 @@ class Service:
             return R.resolve(self.store, eco.osv_name, d.name, d.version, self.registry.versions(eco.osv_name, d.name), pol).to_dict()
 
     # ---- jobs
-    def submit(self, tenant, project_id, actor, idempotency_key, strategy="resolver_agent", use_pack=True, approved_majors=()):
+    def submit(self, tenant, project_id, actor, idempotency_key, strategy="resolver_agent", use_pack=True, approved_majors=(),
+               account_id=None):
+        """Enqueue a remediation job drawing on `account_id`'s allowance: entitlement check, then reserve a use against
+        a fresh job id, then enqueue under that id (released again if the enqueue fails or the key already exists).
+        Without a person, only the dev/testbed/test profiles run the job unmetered."""
         params = {"strategy": strategy, "use_pack": use_pack, "approved_majors": list(approved_majors)}
-        jid, created = self.q.enqueue(tenant, project_id, idempotency_key, params)
+        if account_id is None:
+            if is_prod(): raise PermissionError("account required")
+            jid, created = self.q.enqueue(tenant, project_id, idempotency_key, params)
+        elif self.ledger is None:
+            if is_prod(): raise RuntimeError("metering is not configured")
+            params["account_id"] = str(account_id)
+            jid, created = self.q.enqueue(tenant, project_id, idempotency_key, params, account_id=account_id)
+        else:
+            account_id = str(account_id); params["account_id"] = account_id
+            existing = self.q.find(tenant, idempotency_key)
+            if existing: return existing, False          # idempotent retry: no second reservation
+            self.require(account_id, "submit_job", tenant)
+            new_id = str(uuid.uuid4())
+            try: self.ledger.reserve(account_id, new_id)
+            except QuotaExhausted as e:                    # lost a race with another submit since the check
+                self.require(account_id, "submit_job", tenant)     # the plan-specific refusal, when it now applies
+                obs.QUOTA_REFUSALS.labels("quota_exhausted").inc()
+                raise Denied.of(quota_decision(e.resets_at))
+            try: jid, created = self.q.enqueue(tenant, project_id, idempotency_key, params, job_id=new_id, account_id=account_id)
+            except Exception:
+                self.ledger.release(account_id, new_id, "enqueue_failed"); raise
+            if not created: self.ledger.release(account_id, new_id, "duplicate")
         if created: self.db.audit(tenant, actor, "job.submit", jid, params)
         return jid, created
 
@@ -113,6 +183,7 @@ class Service:
             with self.db.tenant(tenant) as c:
                 c.execute(text("INSERT INTO approvals(tenant_id,job_id,kind,requested_by) VALUES (:t,:j,:k,'pipeline') ON CONFLICT (job_id,kind) DO NOTHING"),
                           {"t": tenant, "j": jid, "k": kind})
+        self._settle(job, ev["outcome"])
         return ev
 
     # ---- approvals (human gate)
@@ -122,11 +193,16 @@ class Service:
                           {"s": "approved" if approve else "rejected", "a": actor, "n": note, "j": job_id, "k": kind}).rowcount
         if not n: raise NotFound("no pending approval")
         self.db.audit(tenant, actor, f"approval.{'approved' if approve else 'rejected'}", job_id, {"kind": kind, "note": note})
-        if approve and kind == "major_bump":
+        if not approve:
             job = self.q.get(tenant, job_id)
+            if job: self.release_usage(job, f"rejected_{kind}")
+        elif kind == "major_bump":
+            # the approved re-run is the same logical use: hand the held use back, then the re-run reserves its own
+            job = self.q.get(tenant, job_id)
+            self.release_usage(job, "superseded")
             pkgs = (job["result"] or {}).get("needs_approval_for", [])
             return self.submit(tenant, str(job["project_id"]), actor, f"{job_id}:approved-majors", (job["params"] or {}).get("strategy", "resolver_agent"),
-                               (job["params"] or {}).get("use_pack", True), pkgs)
+                               (job["params"] or {}).get("use_pack", True), pkgs, account_id=self.job_account(job))
         return None
 
     def approvals(self, tenant, status="pending"):
@@ -134,7 +210,8 @@ class Service:
             return [dict(r._mapping) for r in c.execute(text("SELECT * FROM approvals WHERE status=:s ORDER BY created_at DESC"), {"s": status})]
 
     # ---- open_pr: only the orchestrator pushes, only the reviewed diff, only after approval
-    def open_pr(self, tenant, job_id, actor):
+    def open_pr(self, tenant, job_id, actor, account_id=None):
+        self.require(account_id, "open_pr", tenant)
         job = self.q.get(tenant, job_id)
         if not job or job["status"] != "done": raise NotFound(job_id)
         ev = job["result"] or {}
@@ -151,4 +228,15 @@ class Service:
         bundle = evidence.bundle(ev, job_id)
         pr = self.scm.open_pull_request(proj["repo"], branch, base, f"[remediation] fix {', '.join(ev['versions'])}", bundle["markdown"])
         self.db.audit(tenant, actor, "pr.open", job_id, {"url": pr.url, "created": pr.created})
+        self._consume(job)
         return pr
+
+    def _consume(self, job):
+        """The PR exists: count the use (idempotent; a second open_pr counts nothing). A released reservation is
+        logged and counted by the ledger (usage_lost_consume_total); a failure here never hides the PR."""
+        aid = self.job_account(job)
+        if not aid or not self.ledger: return
+        try: self.ledger.consume(aid, str(job["id"]))
+        except Exception as e:
+            obs.USAGE_LOST_CONSUME.inc()
+            obs.log(log, logging.WARNING, "usage consume failed after PR", job=str(job["id"]), error=str(e))

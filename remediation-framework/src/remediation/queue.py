@@ -15,14 +15,28 @@ class Queue:
     def __init__(self, db, backoff_base: int = BACKOFF_BASE_S):
         self.db, self.base = db, backoff_base
 
-    def enqueue(self, tenant_id, project_id, idempotency_key, params=None, max_attempts=3):
-        """Returns (job_id, created). Same (tenant, key) never creates a second job."""
+    def enqueue(self, tenant_id, project_id, idempotency_key, params=None, max_attempts=3, job_id=None, account_id=None):
+        """Returns (job_id, created). Same (tenant, key) never creates a second job. `job_id` lets the caller pick the
+        id up front (metering reserves against it before the job exists); `account_id` is the person it draws on."""
         with self.db.tenant(tenant_id) as c:
-            row = c.execute(text("INSERT INTO jobs(tenant_id,project_id,idempotency_key,params,max_attempts) "
-                                 "VALUES (:t,:p,:k,CAST(:pa AS jsonb),:m) ON CONFLICT (tenant_id,idempotency_key) DO NOTHING RETURNING id"),
-                            {"t": str(tenant_id), "p": str(project_id), "k": idempotency_key, "pa": json.dumps(params or {}), "m": max_attempts}).first()
+            row = c.execute(text("INSERT INTO jobs(id,tenant_id,project_id,idempotency_key,params,max_attempts,account_id) "
+                                 "VALUES (coalesce(CAST(:i AS uuid), gen_random_uuid()),:t,:p,:k,CAST(:pa AS jsonb),:m,CAST(:a AS uuid)) "
+                                 "ON CONFLICT (tenant_id,idempotency_key) DO NOTHING RETURNING id"),
+                            {"i": str(job_id) if job_id else None, "t": str(tenant_id), "p": str(project_id), "k": idempotency_key,
+                             "pa": json.dumps(params or {}), "m": max_attempts, "a": str(account_id) if account_id else None}).first()
             if row: return str(row[0]), True
             return str(c.execute(text("SELECT id FROM jobs WHERE idempotency_key=:k"), {"k": idempotency_key}).scalar()), False
+
+    def find(self, tenant_id, idempotency_key):
+        """The job id already enqueued under this key in this tenant, or None."""
+        with self.db.tenant(tenant_id) as c:
+            r = c.execute(text("SELECT id FROM jobs WHERE idempotency_key=:k"), {"k": idempotency_key}).scalar()
+            return str(r) if r else None
+
+    def live_ids(self) -> list[str]:
+        """Ids of running jobs whose lease has not expired (all tenants; system scope)."""
+        with self.db.system() as c:
+            return [str(r[0]) for r in c.execute(text("SELECT live_job_ids()"))]
 
     def claim(self, worker_id: str, lease_seconds: int = 300):
         with self.db.system() as c:
