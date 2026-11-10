@@ -47,12 +47,20 @@ class _RaisesOnNonAscii(PlaceholderProvider):
         return super().parse_webhook(headers, body)
 
 
+class _NoTimestampCap(PlaceholderProvider):
+    """Broken: converts an unbounded timestamp, leaking OverflowError."""
+    def parse_webhook(self, headers, body):
+        h = {k.lower(): v for k, v in headers.items()}
+        abs(1000.0 * 1000 - int(h.get("x-placeholder-timestamp", "0")))     # int too large for float: OverflowError
+        return super().parse_webhook(headers, body)
+
+
 class _CountsEveryReport(PlaceholderProvider):
     def report_usage(self, account_id, qty, idempotency_key):
         self._n = getattr(self, "_n", {}); self._n[idempotency_key] = self._n.get(idempotency_key, 0) + 1
 
 
-@pytest.mark.parametrize("broken", [_BodyOnlyMac, _AcceptsAnySignature, _RaisesOnNonAscii])
+@pytest.mark.parametrize("broken", [_BodyOnlyMac, _AcceptsAnySignature, _RaisesOnNonAscii, _NoTimestampCap])
 def test_contract_fails_for_broken_providers(broken):
     with pytest.raises(AssertionError):
         run_contract(lambda: broken(SECRET))

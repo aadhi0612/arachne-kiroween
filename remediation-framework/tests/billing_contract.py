@@ -66,6 +66,8 @@ def run_contract(provider_factory, hooks: ContractHooks | None = None):
     _rejects(p, {**h, sig: "é" * 64}, body, "non-ascii signature")
     _rejects(p, {**h, sig: h[sig].upper()}, body, "uppercased signature") if h[sig] != h[sig].upper() else None
     _rejects(p, {**h, tsh: "not-a-number"}, body, "garbage timestamp")
+    _rejects(p, {**h, tsh: "9" * 400}, body, "oversized timestamp")
+    _rejects(p, {**h, tsh: "9" * 5000}, body, "huge timestamp")
     _rejects(p, h, b"\xff\xfe garbage", "garbage body")
     _rejects(p, h, b"", "empty body")
 
