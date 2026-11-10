@@ -123,6 +123,12 @@ class Ledger:
             obs.log(LOG, logging.WARNING, "consume after reservation was released", job_id=str(job_id))
         return bool(ok)
 
+    def is_overage(self, account_id, job_id) -> bool:
+        """Was this job's use recorded as a metered overage (past the allowance)?"""
+        with self.db.account(account_id) as c:
+            return bool(c.execute(text("SELECT overage FROM usage_events WHERE job_id = :j AND kind = 'consume'"),
+                                  {"j": str(job_id)}).scalar())
+
     def release(self, account_id, job_id, reason) -> None:
         with self.db.account(account_id) as c:
             c.execute(text("SELECT usage_release(:a, :j, :r)"), {"a": str(account_id), "j": str(job_id), "r": reason})

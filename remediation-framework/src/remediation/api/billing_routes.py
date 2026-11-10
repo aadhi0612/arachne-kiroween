@@ -11,6 +11,7 @@ import logging
 from typing import Callable
 
 from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 
@@ -68,9 +69,10 @@ def billing_router(billing: BillingService, authenticate: Callable[[Request], Pr
     @r.post("/webhooks/billing/{provider}")
     async def webhook(provider: str, request: Request):
         if provider != billing.provider.name or not billing.enabled: raise HTTPException(404, "unknown provider")
-        if not limiter.allow(_client_ip(request)): raise HTTPException(429, "too many requests")
         body = await _read_capped(request, MAX_WEBHOOK_BYTES)
         if body is None: return JSONResponse({"error": "payload_too_large"}, 413)
+        # after the cheap rejects, before any real work (signature check, database)
+        if not limiter.allow(_client_ip(request)): raise HTTPException(429, "too many requests")
         try:
             event = billing.provider.parse_webhook(dict(request.headers), body)
         except BadSignature:
@@ -78,7 +80,7 @@ def billing_router(billing: BillingService, authenticate: Callable[[Request], Pr
         except Exception:
             log.exception("billing webhook parse failed"); return JSONResponse({"error": "internal"}, 500)
         try:
-            billing.apply_event(event)
+            await run_in_threadpool(billing.apply_event, event)      # blocking DB work stays off the event loop
         except Exception:
             log.exception("billing event apply failed"); return JSONResponse({"error": "internal"}, 500)
         return {"status": "ok"}

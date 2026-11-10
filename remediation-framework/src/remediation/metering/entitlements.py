@@ -66,9 +66,15 @@ class Entitlements:
         if action == "submit_job":
             if status.remaining > 0:
                 return _ok()
-            # metered plans cannot pay for more uses until a billing provider is configured
-            code = "payments_not_enabled" if plan["overage_mode"] == "metered" and not self.payments_enabled else "quota_exhausted"
-            return Decision(False, code, {"resets_at": status.resets_at, "options": list(_QUOTA_OPTIONS)})
+            # past the allowance: a metered plan with an active subscription keeps going (the use is recorded as an
+            # overage and reported to the provider); blocked and prepaid plans, and lapsed or past_due subscriptions,
+            # stop at the allowance. Metered with no provider configured says so explicitly.
+            if plan["overage_mode"] == "metered":
+                if not self.payments_enabled:
+                    return Decision(False, "payments_not_enabled", {"resets_at": status.resets_at, "options": list(_QUOTA_OPTIONS)})
+                if self._paying(aid, plan["code"]):
+                    return Decision(True, "ok", {"overage": True})
+            return Decision(False, "quota_exhausted", {"resets_at": status.resets_at, "options": list(_QUOTA_OPTIONS)})
         if action == "set_mode_auto":
             if plan["features"].get("auto_safe") is True:
                 return _ok()
@@ -79,6 +85,11 @@ class Entitlements:
         if action == "invite_member":
             return self._limit(self._seats(aid), plan["seat_limit"], "seat_limit", plan["code"])
         raise ValueError(f"unhandled action: {action}")
+
+    def _paying(self, aid: str, plan_code: str) -> bool:
+        with self.db.account(aid) as c:
+            return c.execute(text("SELECT 1 FROM subscriptions WHERE plan_code = :p AND status IN ('active', 'trialing')"),
+                             {"p": plan_code}).first() is not None
 
     @staticmethod
     def _limit(used: int, limit, code: str, plan: str) -> Decision:

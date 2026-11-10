@@ -268,7 +268,9 @@ class Service:
         logged and counted by the ledger (usage_lost_consume_total); a failure here never hides the PR."""
         aid = self.job_account(job)
         if not aid or not self.ledger: return
-        try: self.ledger.consume(aid, str(job["id"]))
+        try:
+            if self.ledger.consume(aid, str(job["id"])) and self.billing is not None and self.ledger.is_overage(aid, str(job["id"])):
+                self.billing.report_overage(aid, str(job["id"]))
         except Exception as e:
             obs.USAGE_LOST_CONSUME.inc()
             obs.log(log, logging.WARNING, "usage consume failed after PR", job=str(job["id"]), error=str(e))
