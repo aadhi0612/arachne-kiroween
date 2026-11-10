@@ -33,6 +33,13 @@ class Database:
             yield c
 
     @contextlib.contextmanager
+    def account(self, account_id: str | uuid.UUID):
+        """Per-person scope: sets `app.account_id` (transaction-local) for the account-scoped RLS policies."""
+        with self.engine.begin() as c:
+            c.execute(text("SELECT set_config('app.account_id', :a, true)"), {"a": str(account_id)})
+            yield c
+
+    @contextlib.contextmanager
     def system(self):
         """No tenant context: only SECURITY DEFINER functions (claim_job, reap, list_tenants, audit) work here."""
         with self.engine.begin() as c:
