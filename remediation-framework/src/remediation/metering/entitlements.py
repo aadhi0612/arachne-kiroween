@@ -46,8 +46,9 @@ def _ok() -> Decision:
 
 
 class Entitlements:
-    def __init__(self, db, ledger, store):
+    def __init__(self, db, ledger, store, payments_enabled: bool = False):
         self.db, self.ledger, self.store = db, ledger, store
+        self.payments_enabled = payments_enabled      # a billing provider is configured (bootstrap sets it)
 
     def can(self, account_id: str, action: str, *, tenant_id: str | None = None, now=None) -> Decision:
         if action not in ACTIONS:
@@ -65,8 +66,8 @@ class Entitlements:
         if action == "submit_job":
             if status.remaining > 0:
                 return _ok()
-            # metered plans are still blocked at the allowance until payments exist (billing task changes this)
-            code = "payments_not_enabled" if plan["overage_mode"] == "metered" else "quota_exhausted"
+            # metered plans cannot pay for more uses until a billing provider is configured
+            code = "payments_not_enabled" if plan["overage_mode"] == "metered" and not self.payments_enabled else "quota_exhausted"
             return Decision(False, code, {"resets_at": status.resets_at, "options": list(_QUOTA_OPTIONS)})
         if action == "set_mode_auto":
             if plan["features"].get("auto_safe") is True:

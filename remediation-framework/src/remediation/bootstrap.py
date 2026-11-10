@@ -42,6 +42,11 @@ def build_service(env=os.environ):
     ledger, entitlements = build_metering(db, secrets, env)
     svc = Service(db, Queue(db), store, MirrorMetaClient(reg_url), reg_url, kb, llm, scm,
                   workspace_root=env.get("WORKSPACE_ROOT"), ledger=ledger, entitlements=entitlements)
+    from .billing import build_provider
+    from .billing.service import BillingService
+    provider = build_provider(env, secrets, db)       # placeholder is refused in prod; unset means payments off
+    svc.billing = BillingService(db, provider, ledger)
+    if entitlements is not None: entitlements.payments_enabled = provider.name != "none"
     return svc, secrets
 
 
