@@ -1,4 +1,4 @@
-"""job owner for metering: jobs.account_id (nullable, no backfill), the reaper's live-lease list, and the admin
+"""job owner for metering: jobs.account_id (nullable, no backfill), the reaper's in-flight job list, and the admin
 list/decline functions for "request more uses" (system scope only)"""
 from alembic import op
 
@@ -12,7 +12,8 @@ ALTER TABLE jobs ADD COLUMN account_id uuid;
 CREATE INDEX jobs_account_idx ON jobs (account_id);
 """
 
-# System scope only (no tenant, no person): the reaper keeps reservations whose job holds a live lease, and the admin
+# System scope only (no tenant, no person): the reaper keeps reservations whose job is still in flight (queued, or
+# running with a live lease), and the admin
 # path reads and declines requests. usage_assert_system() comes from 0004.
 FUNCTIONS = """
 CREATE FUNCTION live_job_ids() RETURNS SETOF uuid
@@ -20,7 +21,7 @@ LANGUAGE plpgsql STABLE SECURITY DEFINER SET search_path = public, pg_temp AS $$
   PERFORM usage_assert_system();
   IF coalesce(current_setting('app.tenant_id', true), '') <> '' THEN
     RAISE EXCEPTION 'system scope required' USING ERRCODE = '42501'; END IF;
-  RETURN QUERY SELECT id FROM jobs WHERE status = 'running' AND locked_until > now(); END $$;
+  RETURN QUERY SELECT id FROM jobs WHERE status = 'queued' OR (status = 'running' AND locked_until > now()); END $$;
 CREATE FUNCTION usage_request_list(p_status text)
   RETURNS TABLE(id uuid, account_id uuid, message text, status text, decided_by text, granted_qty int, created_at timestamptz)
 LANGUAGE plpgsql STABLE SECURITY DEFINER SET search_path = public, pg_temp AS $$ BEGIN

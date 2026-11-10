@@ -21,6 +21,10 @@ class QuotaExhausted(Exception):
         self.resets_at = resets_at
 
 
+class _Rollback(Exception):
+    """Internal: abort a transaction without an error of its own."""
+
+
 class JobAlreadySettled(Exception):
     """The job id was already reserved and settled (or belongs to another person)."""
 
@@ -86,6 +90,28 @@ class Ledger:
         if r == "quota_exhausted":
             obs.USAGE_RESERVATIONS.labels("exhausted").inc()
             raise QuotaExhausted(self.status(account_id, now).resets_at)
+        obs.USAGE_RESERVATIONS.labels("ok").inc()
+
+    def transfer(self, account_id, old_job_id, new_job_id, reason, now=None) -> None:
+        """Move a held use from one job to another in ONE transaction: release(old) then reserve(new). The person's
+        advisory lock is transaction-scoped, so a concurrent reserve by the same person waits until this commits and
+        can never take the freed slot. On quota_exhausted the whole transaction rolls back (old stays reserved)."""
+        ek, ik = self.keys_for(account_id)
+        now = _now(now)
+        try:
+            with self.db.account(account_id) as c:
+                c.execute(text("SELECT usage_release(:a, :j, :r)"), {"a": str(account_id), "j": str(old_job_id), "r": reason})
+                r = c.execute(text("SELECT usage_reserve(:a, :ek, :ik, :j, :n)"),
+                              {"a": str(account_id), "ek": ek, "ik": ik, "j": str(new_job_id), "n": now}).scalar()
+                if r == "quota_exhausted":
+                    raise _Rollback()
+        except _Rollback:
+            obs.USAGE_RESERVATIONS.labels("exhausted").inc()
+            raise QuotaExhausted(self.status(account_id, now).resets_at) from None
+        except DBAPIError as e:
+            if "job already reserved" in str(e.orig):
+                raise JobAlreadySettled(str(new_job_id)) from e
+            raise
         obs.USAGE_RESERVATIONS.labels("ok").inc()
 
     def consume(self, account_id, job_id, now=None) -> bool:

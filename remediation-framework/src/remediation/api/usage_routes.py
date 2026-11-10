@@ -32,7 +32,8 @@ def denied_response(d: Decision) -> JSONResponse:
         resets = d.detail.get("resets_at")
         return JSONResponse({"error": d.code, "resets_at": resets.isoformat() if resets else None,
                              "options": list(d.detail.get("options", ["upgrade", "request_more", "wait"]))}, 402)
-    return JSONResponse({"error": d.code}, 403)
+    # limits keep their numbers and ways forward; ids (tenant_id) stay out of the body
+    return JSONResponse({"error": d.code, **{k: d.detail[k] for k in ("limit", "used", "plan", "feature", "options") if k in d.detail}}, 403)
 
 
 def usage_router(svc, authenticate: Callable[[Request], Principal]) -> APIRouter:

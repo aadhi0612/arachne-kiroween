@@ -7,7 +7,7 @@ from . import ecosystems, evidence, resolver as R
 from .pipeline import Ctx, Strategy, run as run_pipeline, IGNORE
 from . import obs
 from .metering import is_prod
-from .metering.entitlements import Decision, Denied, quota_decision
+from .metering.entitlements import QUOTA_CODES, Decision, Denied, quota_decision
 from .metering.ledger import QuotaExhausted
 
 log = logging.getLogger("remediation.service")
@@ -35,9 +35,7 @@ class Service:
                 raise Denied(Decision(False, "org_frozen", {"tenant_id": str(tenant)}))
             return
         d = self.entitlements.can(str(account_id), action, tenant_id=str(tenant))
-        if not d.allowed:
-            if action == "submit_job": obs.QUOTA_REFUSALS.labels(d.code).inc()
-            raise Denied.of(d)
+        if not d.allowed: raise Denied.of(d)
 
     @staticmethod
     def job_account(job) -> str | None:
@@ -50,18 +48,19 @@ class Service:
         if aid and self.ledger: self.ledger.release(aid, str(job["id"]), reason)
 
     def _settle(self, job, outcome):
-        """After a run: verified holds its use for the PR approval, needs_approval keeps it (a re-run supersedes it),
-        every other outcome returns it. A ledger error is logged, not raised: the reaper is the backstop."""
+        """After a run: verified (PR approval) and needs_approval (major-bump approval; the re-run takes the use over)
+        wait on a human, so their use is held for the long hold age; every other outcome returns it. A ledger error is
+        logged, not raised: the reaper is the backstop."""
         aid = self.job_account(job)
         if not aid or not self.ledger: return
         try:
-            if outcome == "verified": self.ledger.mark_awaiting(aid, str(job["id"]))
+            if outcome in ("verified", "needs_approval"): self.ledger.mark_awaiting(aid, str(job["id"]))
             elif outcome != "needs_approval": self.ledger.release(aid, str(job["id"]), outcome)
         except Exception as e:
             obs.log(log, logging.ERROR, "usage settlement failed", job=str(job["id"]), outcome=outcome, error=str(e))
 
     def reap_usage(self, now=None) -> int:
-        """Release stale reservations, never one whose job holds a live lease."""
+        """Release stale reservations, never one whose job is still queued or holds a live lease."""
         if not self.ledger: return 0
         return self.ledger.reap(now=now, keep=self.q.live_ids())
 
@@ -136,10 +135,11 @@ class Service:
 
     # ---- jobs
     def submit(self, tenant, project_id, actor, idempotency_key, strategy="resolver_agent", use_pack=True, approved_majors=(),
-               account_id=None):
+               account_id=None, supersedes=None):
         """Enqueue a remediation job drawing on `account_id`'s allowance: entitlement check, then reserve a use against
         a fresh job id, then enqueue under that id (released again if the enqueue fails or the key already exists).
-        Without a person, only the dev/testbed/test profiles run the job unmetered."""
+        `supersedes` (an approved major-bump re-run) moves that job's held use to the new job atomically instead of
+        reserving a fresh one. Without a person, only the dev/testbed/test profiles run the job unmetered."""
         params = {"strategy": strategy, "use_pack": use_pack, "approved_majors": list(approved_majors)}
         if account_id is None:
             if is_prod(): raise PermissionError("account required")
@@ -152,13 +152,19 @@ class Service:
             account_id = str(account_id); params["account_id"] = account_id
             existing = self.q.find(tenant, idempotency_key)
             if existing: return existing, False          # idempotent retry: no second reservation
-            self.require(account_id, "submit_job", tenant)
+            try: self.require(account_id, "submit_job", tenant)
+            except Denied as e:     # a re-run's quota is settled by the transfer; membership/frozen still refuse
+                if supersedes is None or e.decision.code not in QUOTA_CODES:
+                    obs.QUOTA_REFUSALS.labels(e.decision.code).inc(); raise
             new_id = str(uuid.uuid4())
-            try: self.ledger.reserve(account_id, new_id)
-            except QuotaExhausted as e:                    # lost a race with another submit since the check
-                self.require(account_id, "submit_job", tenant)     # the plan-specific refusal, when it now applies
-                obs.QUOTA_REFUSALS.labels("quota_exhausted").inc()
-                raise Denied.of(quota_decision(e.resets_at))
+            try:
+                if supersedes is None: self.ledger.reserve(account_id, new_id)
+                else: self.ledger.transfer(account_id, supersedes, new_id, "superseded")
+            except QuotaExhausted as e:     # lost a race since the check, or a re-run whose held use was already freed
+                d = self.entitlements.can(account_id, "submit_job", tenant_id=str(tenant)) if self.entitlements else None
+                d = d if d is not None and not d.allowed else quota_decision(e.resets_at)   # plan-specific code when known
+                obs.QUOTA_REFUSALS.labels(d.code).inc()
+                raise Denied.of(d)
             try: jid, created = self.q.enqueue(tenant, project_id, idempotency_key, params, job_id=new_id, account_id=account_id)
             except Exception:
                 self.ledger.release(account_id, new_id, "enqueue_failed"); raise
@@ -193,17 +199,28 @@ class Service:
                           {"s": "approved" if approve else "rejected", "a": actor, "n": note, "j": job_id, "k": kind}).rowcount
         if not n: raise NotFound("no pending approval")
         self.db.audit(tenant, actor, f"approval.{'approved' if approve else 'rejected'}", job_id, {"kind": kind, "note": note})
+        job = self.q.get(tenant, job_id)
         if not approve:
-            job = self.q.get(tenant, job_id)
             if job: self.release_usage(job, f"rejected_{kind}")
         elif kind == "major_bump":
-            # the approved re-run is the same logical use: hand the held use back, then the re-run reserves its own
-            job = self.q.get(tenant, job_id)
-            self.release_usage(job, "superseded")
-            pkgs = (job["result"] or {}).get("needs_approval_for", [])
-            return self.submit(tenant, str(job["project_id"]), actor, f"{job_id}:approved-majors", (job["params"] or {}).get("strategy", "resolver_agent"),
-                               (job["params"] or {}).get("use_pack", True), pkgs, account_id=self.job_account(job))
+            # the approved re-run is the same logical use: its held use moves to the re-run in one transaction. If the
+            # re-run is refused (frozen org, membership, quota) the approval goes back to pending so it can be retried.
+            try:
+                if job is None: raise NotFound(job_id)
+                pkgs = (job["result"] or {}).get("needs_approval_for", [])
+                return self.submit(tenant, str(job["project_id"]), actor, f"{job_id}:approved-majors", (job["params"] or {}).get("strategy", "resolver_agent"),
+                                   (job["params"] or {}).get("use_pack", True), pkgs, account_id=self.job_account(job), supersedes=job_id)
+            except Exception as e:
+                self._reopen_approval(tenant, job_id, kind, actor, e)
+                raise
         return None
+
+    def _reopen_approval(self, tenant, job_id, kind, actor, error):
+        with self.db.tenant(tenant) as c:
+            c.execute(text("UPDATE approvals SET status='pending', decided_by=NULL, decided_at=NULL WHERE job_id=:j AND kind=:k AND status='approved'"),
+                      {"j": job_id, "k": kind})
+        self.db.audit(tenant, actor, "approval.reopened", job_id,
+                      {"kind": kind, "reason": error.decision.code if isinstance(error, Denied) else type(error).__name__})
 
     def approvals(self, tenant, status="pending"):
         with self.db.tenant(tenant) as c:
@@ -219,6 +236,8 @@ class Service:
         with self.db.tenant(tenant) as c:
             st = c.execute(text("SELECT status FROM approvals WHERE job_id=:j AND kind='open_pr'"), {"j": job_id}).scalar()
         if st != "approved": raise NotApproved("open_pr requires an approved human decision")
+        if is_prod() and self.job_account(job) is None:     # a PR is a use: prod never opens one nobody is billed for
+            raise PermissionError("job has no account to bill; resubmit it with an account")
         proj = self._project(tenant, str(job["project_id"]))
         base, sha = self.scm.default_branch_sha(proj["repo"])
         import re as _re
@@ -230,6 +249,15 @@ class Service:
         self.db.audit(tenant, actor, "pr.open", job_id, {"url": pr.url, "created": pr.created})
         self._consume(job)
         return pr
+
+    def check_add_project(self, account_id, tenant, repo):
+        """connect_repo for a new repo; re-saving an existing one is not a new connection, so its repo limit is waived
+        (membership and frozen-org checks still apply)."""
+        try: self.require(account_id, "connect_repo", tenant)
+        except Denied as e:
+            if e.decision.code != "repo_limit": raise
+            with self.db.tenant(tenant) as c:
+                if c.execute(text("SELECT 1 FROM projects WHERE repo=:r"), {"r": repo}).first() is None: raise
 
     def _consume(self, job):
         """The PR exists: count the use (idempotent; a second open_pr counts nothing). A released reservation is

@@ -34,7 +34,7 @@ class Queue:
             return str(r) if r else None
 
     def live_ids(self) -> list[str]:
-        """Ids of running jobs whose lease has not expired (all tenants; system scope)."""
+        """Ids of in-flight jobs: queued, or running with a live lease (all tenants; system scope)."""
         with self.db.system() as c:
             return [str(r[0]) for r in c.execute(text("SELECT live_job_ids()"))]
 
