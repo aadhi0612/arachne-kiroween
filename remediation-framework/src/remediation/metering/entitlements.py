@@ -52,8 +52,9 @@ class Entitlements:
         if action == "connect_repo":
             used = self._count_owned(aid, "SELECT count(*) FROM projects")
             return self._limit(used, plan["repo_limit"], "repo_limit", plan["code"])
-        used = self._count_owned(aid, "SELECT count(*) FROM memberships WHERE role <> 'owner'")  # invite_member
-        return self._limit(used, plan["seat_limit"], "seat_limit", plan["code"])
+        if action == "invite_member":
+            return self._limit(self._seats(aid), plan["seat_limit"], "seat_limit", plan["code"])
+        raise ValueError(f"unhandled action: {action}")
 
     @staticmethod
     def _limit(used: int, limit, code: str, plan: str) -> Decision:
@@ -72,13 +73,30 @@ class Entitlements:
                           {"c": code}).mappings().one()
         return dict(r)
 
+    def _seats(self, aid: str) -> int:
+        """Seats across every org this person owns: distinct live members (owners included) plus distinct live invites
+        whose email is not already a counted member. Sets are unioned in Python so cross-org duplicates count once."""
+        members: set[str] = set()
+        member_emails: set[str] = set()
+        invited: set[str] = set()
+        for t in self._owned_tenants(aid):
+            with self.db.tenant(t) as c:
+                for r in c.execute(text("SELECT account_id, email_exact FROM seat_emails(CAST(:t AS uuid))"), {"t": t}):
+                    members.add(str(r[0]))
+                    member_emails.add(r[1])
+                invited.update(r[0] for r in c.execute(text(
+                    "SELECT email_exact FROM invitations WHERE accepted_at IS NULL AND expires_at > now()")))
+        return len(members) + len(invited - member_emails)
+
+    def _owned_tenants(self, aid: str) -> list[str]:
+        with self.db.account(aid) as c:
+            return [str(r[0]) for r in c.execute(
+                text("SELECT tenant_id FROM memberships WHERE account_id = :a AND role = 'owner'"), {"a": aid})]
+
     def _count_owned(self, aid: str, sql: str) -> int:
         """Run a tenant-scoped count in every organisation this person owns and sum the results."""
-        with self.db.account(aid) as c:
-            tenants = [str(r[0]) for r in c.execute(
-                text("SELECT tenant_id FROM memberships WHERE account_id = :a AND role = 'owner'"), {"a": aid})]
         total = 0
-        for t in tenants:
+        for t in self._owned_tenants(aid):
             with self.db.tenant(t) as c:
                 total += c.execute(text(sql)).scalar()
         return total
