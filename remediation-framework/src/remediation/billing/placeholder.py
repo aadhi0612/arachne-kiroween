@@ -50,7 +50,7 @@ class PlaceholderProvider:
             return self._parse(headers, body)
         except BadSignature:
             raise
-        except (ValueError, TypeError, KeyError, AttributeError, UnicodeError):   # incl. JSON errors; never echo input
+        except (ValueError, TypeError, KeyError, AttributeError, UnicodeError, OverflowError):   # incl. JSON errors; never echo input
             raise BadSignature("malformed webhook") from None
 
     def _parse(self, headers, body) -> BillingEvent:
@@ -58,7 +58,7 @@ class PlaceholderProvider:
         ts, sig = h.get(TS_HEADER), h.get(SIG_HEADER)
         if not isinstance(ts, str) or not isinstance(sig, str) or not isinstance(body, (bytes, bytearray)):
             raise BadSignature("missing or malformed signature headers")
-        if not _SIG_RE.fullmatch(sig) or not (ts.isascii() and ts.isdigit()):
+        if not _SIG_RE.fullmatch(sig) or not (ts.isascii() and ts.isdigit() and len(ts) <= 16):
             raise BadSignature("malformed signature headers")
         if abs(self._clock() * 1000 - int(ts)) > MAX_SKEW_SECONDS * 1000:
             raise BadSignature("timestamp outside tolerance")
