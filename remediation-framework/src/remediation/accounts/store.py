@@ -97,35 +97,44 @@ class AccountStore:
                             {"k": keys, "p": _month_start(now)}).first()
         return replace(acct, reset_blocked_until=_next_month_start(now) if hit else None)
 
+    _RESOLVE_ATTEMPTS = 3
+
     def _lookup_or_create(self, provider, subject, email, email_norm, name) -> str:
-        for attempt in (0, 1):  # one retry covers a concurrent first login with the same email or identity
+        """Identity first, then the exact (trim+lower) verified email; never the dedup form, so `bob+x@` is not
+        `bob@`. Re-resolves when a concurrent first login or account deletion invalidates the lookup."""
+        for attempt in range(self._RESOLVE_ATTEMPTS):
             with self.db.system() as c:
                 aid = c.execute(text("SELECT account_by_identity(:p, :s)"), {"p": provider, "s": subject}).scalar()
                 if aid is not None:
                     return str(aid)
-                aid = c.execute(text("SELECT account_by_email_norm(:e)"), {"e": email_norm}).scalar()
+                aid = c.execute(text("SELECT account_by_email(:e)"), {"e": email}).scalar()
             try:
-                if aid is not None:
-                    return self._link(str(aid), provider, subject)
-                return self._create(provider, subject, email, email_norm, name)
+                if aid is None:
+                    return self._create(provider, subject, email, email_norm, name)
+                if self._link(str(aid), provider, subject):
+                    return str(aid)
             except IntegrityError:
-                if attempt:
+                if attempt == self._RESOLVE_ATTEMPTS - 1:
                     raise
-        raise AssertionError("unreachable")
+        raise AccountError("could not resolve account, try again")
 
-    def _link(self, aid: str, provider: str, subject: str) -> str:
+    def _link(self, aid: str, provider: str, subject: str) -> bool:
+        """Attach an identity only while the account is live. FOR SHARE waits for a concurrent delete_account
+        (which locks the row FOR UPDATE first) and re-checks deleted_at; False means re-resolve."""
         with self.db.account(aid) as c:
+            if c.execute(text("SELECT 1 FROM accounts WHERE id = :a AND deleted_at IS NULL FOR SHARE"), {"a": aid}).first() is None:
+                return False
             c.execute(text("INSERT INTO identities(provider, subject, account_id) VALUES (:p, :s, :a)"),
                       {"p": provider, "s": subject, "a": aid})
         self.db.audit(None, _actor(aid), "account.identity_linked", aid, {"provider": provider})
-        return aid
+        return True
 
     def _create(self, provider, subject, email, email_norm, name) -> str:
         aid, tid = str(uuid.uuid4()), str(uuid.uuid4())
         with self.db.account(aid) as c:
             c.execute(text("SELECT create_account_with_personal_org(:a, :t, :e, :n, :d, :p, :s, :tn)"),
                       {"a": aid, "t": tid, "e": email, "n": email_norm, "d": name, "p": provider, "s": subject,
-                       "tn": f"personal-{aid}"})
+                       "tn": "Personal"})
         self.db.audit(tid, _actor(aid), "account.created", aid, {"provider": provider, "personal_tenant": tid})
         return aid
 
@@ -142,13 +151,10 @@ class AccountStore:
     def create_org(self, account_id: str, name: str) -> str:
         self._load(account_id)
         tid = str(uuid.uuid4())
-        try:
-            with self.db.tenant(tid, admin=True) as c:
-                c.execute(text("INSERT INTO tenants(id, name) VALUES (:t, :n)"), {"t": tid, "n": name})
-                c.execute(text("INSERT INTO memberships(tenant_id, account_id, role) VALUES (:t, :a, 'owner')"),
-                          {"t": tid, "a": account_id})
-        except IntegrityError:
-            raise AccountError("organisation name is taken") from None
+        with self.db.tenant(tid, admin=True) as c:  # name is a per-owner display label, not globally unique
+            c.execute(text("INSERT INTO tenants(id, name) VALUES (:t, :n)"), {"t": tid, "n": name})
+            c.execute(text("INSERT INTO memberships(tenant_id, account_id, role) VALUES (:t, :a, 'owner')"),
+                      {"t": tid, "a": account_id})
         self.db.audit(tid, _actor(account_id), "org.created", tid, {})
         return tid
 
@@ -169,8 +175,7 @@ class AccountStore:
         """Returns the raw single-use token (shown once); only its hash is stored."""
         if role not in INVITE_ROLES:
             raise AccountError(f"role must be one of {INVITE_ROLES}")
-        email_norm = _usable_email_norm(email)
-        if email_norm is None:
+        if _usable_email_norm(email) is None:
             raise AccountError("email address is not usable")
         token, iid = secrets.token_urlsafe(32), str(uuid.uuid4())
         with self.db.tenant(tenant_id) as c:
@@ -178,9 +183,9 @@ class AccountStore:
                 raise Forbidden("organisation is frozen")
             if self._role_of(c, inviter_id) not in ("owner", "admin"):
                 raise Forbidden("only owners and admins can invite")
-            c.execute(text("INSERT INTO invitations(id, tenant_id, email_norm, role, token_hash, expires_at) "
-                           "VALUES (:i, :t, :e, :r, :h, :x)"),
-                      {"i": iid, "t": tenant_id, "e": email_norm, "r": role, "h": _token_hash(token),
+            c.execute(text("INSERT INTO invitations(id, tenant_id, email_exact, role, token_hash, expires_at) "
+                           "VALUES (:i, :t, lower(btrim(:e)), :r, :h, :x)"),  # same exact form as accounts.email_exact
+                      {"i": iid, "t": tenant_id, "e": email, "r": role, "h": _token_hash(token),
                        "x": self.clock() + INVITE_TTL})
         self.db.audit(tenant_id, _actor(inviter_id), "org.invited", iid, {"role": role})
         return token
@@ -189,7 +194,7 @@ class AccountStore:
         with self.db.account(account_id) as c:
             tid = c.execute(text("SELECT accept_invitation(:a, :h)"), {"a": account_id, "h": _token_hash(token)}).scalar()
         if tid is None:
-            raise InviteInvalid("invitation is invalid, used, expired or for another email")
+            raise InviteInvalid("invitation is invalid, used, expired, for another email, or the organisation is frozen")
         tid = str(tid)
         self.db.audit(tid, _actor(account_id), "org.invite_accepted", tid, {})
         return tid
@@ -222,12 +227,16 @@ class AccountStore:
     def delete_account(self, account_id: str) -> None:
         """Tombstone the identities and email for this month, scrub and soft-delete the account, drop its
         identities, sessions and memberships. Organisations it solely owned are left ownerless, i.e. frozen."""
-        acct = self._load(account_id)
         now = self.clock()
         with self.db.account(account_id) as c:
+            # row lock first: a concurrent identity link (FOR SHARE) waits, then sees deleted_at and re-resolves
+            email_norm = c.execute(text("SELECT email_norm FROM accounts WHERE id = :a AND deleted_at IS NULL FOR UPDATE"),
+                                   {"a": account_id}).scalar()
+            if email_norm is None:
+                raise AccountError("account not found")
             idents = [(r.provider, r.subject) for r in c.execute(text("SELECT provider, subject FROM identities"))]
             keys = [identity_key_hash(p, s, "", self.salt) for p, s in idents]
-            keys.append(identity_key_hash("email", "", acct.email_norm, self.salt))
+            keys.append(identity_key_hash("email", "", email_norm, self.salt))
             c.execute(text("SELECT purge_identity_tombstones(:p)"), {"p": _month_start(now)})  # clears stale periods
             for k in keys:
                 c.execute(text("INSERT INTO identity_tombstones(key_hash, period) VALUES (:k, :p) "
