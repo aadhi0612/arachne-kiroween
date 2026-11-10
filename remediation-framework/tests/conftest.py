@@ -1,6 +1,9 @@
 import os, shutil, socket, subprocess, sys, tempfile, time, pathlib
 import pytest
 
+# metering refuses account-less jobs unless a non-prod profile is chosen explicitly (default is prod)
+os.environ.setdefault("PROFILE", "test")
+
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "remediation-framework/src"))
 KB = ROOT / "enterprise-security-kb"

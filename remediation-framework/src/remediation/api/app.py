@@ -108,7 +108,7 @@ def create_app(svc: Service, validator: TokenValidator, resource: str, secrets, 
 
     @app.post("/api/projects", status_code=201)
     def add_project(body: ProjectIn, p: Principal = need("projects:write")):
-        svc.require(p.account_id, "connect_repo", p.tenant)
+        svc.check_add_project(p.account_id, p.tenant, body.repo)
         pid = svc.db.add_project(p.tenant, body.name, body.repo, body.local_path, body.params)
         svc.db.audit(p.tenant, p.sub, "project.upsert", pid, {"repo": body.repo}); return {"id": pid}
 
@@ -163,12 +163,16 @@ def create_app(svc: Service, validator: TokenValidator, resource: str, secrets, 
         if kind not in ("major_bump", "open_pr"): raise HTTPException(404)
         try: r = svc.decide(p.tenant, jid, kind, body.approve, p.sub, body.note)
         except NotFound: raise HTTPException(404, "no pending approval")
+        except Denied: raise
+        except PermissionError: return JSONResponse({"error": "account_required"}, 403)
         return {"ok": True, "new_job": r[0] if r else None}
 
     @app.post("/api/jobs/{jid}/open-pr")
     def open_pr(jid: str, p: Principal = need("pr:open")):
         try: pr = svc.open_pr(p.tenant, jid, p.sub, account_id=p.account_id)
         except NotApproved as e: raise HTTPException(409, str(e))
+        except Denied: raise
+        except PermissionError: return JSONResponse({"error": "account_required"}, 403)
         except NotFound: raise HTTPException(404, "job not found")
         return {"url": pr.url, "number": pr.number, "created": pr.created}
 

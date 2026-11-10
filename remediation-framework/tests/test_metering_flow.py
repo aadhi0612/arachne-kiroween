@@ -22,7 +22,7 @@ from remediation.api.app import create_app
 from remediation.api.auth_routes import BrowserAuth, OIDCClient, RateLimiter
 from remediation.auth import TokenValidator
 from remediation.mcp.server import TOOLS, create_app as create_mcp
-from remediation.metering.entitlements import Denied, Entitlements, QuotaExceeded
+from remediation.metering.entitlements import Decision, Denied, Entitlements
 from remediation.metering.ledger import Ledger
 from remediation.queue import Queue
 from remediation.registry import MirrorMetaClient
@@ -51,7 +51,7 @@ def _kill_unfinished_jobs(owner_url):
 def w(db, pg_urls, store, mirror, tmp_path, monkeypatch):
     _kill_unfinished_jobs(pg_urls[0])
     monkeypatch.setenv("DEV_IDP", "1")
-    monkeypatch.delenv("PROFILE", raising=False)
+    monkeypatch.setenv("PROFILE", "test")
     idp = devidp.DevIdP(ISS)
     idp_http = TestClient(devidp.create_app(idp=idp, client_secret="dev-secret", code_clients={CLIENT: [CALLBACK]}), base_url=ISS)
     acc, led = AccountStore(db, SALT), Ledger(db, SALT)
@@ -207,7 +207,7 @@ def test_major_bump_reject_releases_and_approve_rerun_pr_is_one_use(w):
     pid = project(a, "npm-http-major")
     rej = submit(a, pid).json()["job_id"]
     assert drain(w, a.tenant, rej)["outcome"] == "needs_approval"
-    assert events(w, a.aid, rej) == [("reserve", None, False)]       # kept, not marked awaiting
+    assert events(w, a.aid, rej) == [("reserve", None, True)]        # held for the human (7-day hold)
     assert a.c.post(f"/api/approvals/{rej}/major_bump", json={"approve": False}).status_code == 200
     assert events(w, a.aid, rej)[-1][:2] == ("release", "rejected_major_bump")
 
@@ -390,5 +390,137 @@ def test_reap_keeps_live_leases_and_cli_reaps(w, monkeypatch, capsys):
     assert events(w, a.aid, live)[-1][:2] == ("release", "reaped")
 
 
-def test_quota_exceeded_is_a_denied(w):
-    assert issubclass(QuotaExceeded, Denied)
+# ---------------- review round 1: reaper holds, atomic re-run transfer, prod guards, CSRF, detail
+
+def _reaped(w, aid, jid):
+    return [e[:2] for e in events(w, aid, jid)][-1] == ("release", "reaped")
+
+
+def test_reaper_keeps_a_still_queued_job_older_than_max_age(w):
+    a = person(w)
+    pid = project(a)
+    jid = str(uuid.uuid4())
+    w.led.reserve(a.aid, jid, dt.datetime.now(UTC) - dt.timedelta(hours=2))
+    w.svc.q.enqueue(a.tenant, pid, uuid.uuid4().hex, {}, job_id=jid, account_id=a.aid)
+    w.svc.reap_usage()
+    assert [e[0] for e in events(w, a.aid, jid)] == ["reserve"]
+
+
+@pytest.mark.parametrize("outcome", ["needs_approval", "verified"])
+def test_jobs_waiting_on_a_human_are_held_seven_days(w, outcome):
+    a = person(w)
+    now = dt.datetime.now(UTC)
+    recent, old = str(uuid.uuid4()), str(uuid.uuid4())
+    w.led.reserve(a.aid, recent, now - dt.timedelta(hours=1))         # past the 40-minute job age
+    w.led.reserve(a.aid, old, now - dt.timedelta(days=8))             # past the 7-day hold
+    for j in (recent, old):
+        w.svc._settle({"id": j, "account_id": a.aid}, outcome)
+    w.svc.reap_usage()
+    assert events(w, a.aid, recent) == [("reserve", None, True)]
+    assert _reaped(w, a.aid, old)
+
+
+def _major_at_limit(w):
+    """A person whose needs_approval major-bump job holds the third and last use of the month."""
+    a = person(w)
+    jid = submit(a, project(a, "npm-http-major")).json()["job_id"]
+    assert drain(w, a.tenant, jid)["outcome"] == "needs_approval"
+    for _ in range(2):
+        w.led.reserve(a.aid, str(uuid.uuid4()))
+    assert usage(w, a.aid).remaining == 0
+    return a, jid
+
+
+def test_approving_a_major_bump_at_the_limit_moves_the_use_to_the_rerun(w):
+    a, jid = _major_at_limit(w)
+    r = a.c.post(f"/api/approvals/{jid}/major_bump", json={"approve": True})
+    assert r.status_code == 200, r.text
+    new = r.json()["new_job"]
+    assert events(w, a.aid, jid)[-1][:2] == ("release", "superseded")
+    assert drain(w, a.tenant, new)["outcome"] == "verified"
+    assert a.c.post(f"/api/approvals/{new}/open_pr", json={"approve": True}).status_code == 200
+    assert a.c.post(f"/api/jobs/{new}/open-pr").status_code == 200
+    s = usage(w, a.aid)
+    assert (s.consumed, s.reserved, s.remaining) == (1, 2, 0)        # one use for the PR; the two fillers still held
+
+
+def test_concurrent_submit_cannot_take_the_slot_freed_by_a_rerun(w):
+    import threading
+    a, jid = _major_at_limit(w)
+    pid = w.svc.q.get(a.tenant, jid)["project_id"]
+    stop, won, errors = threading.Event(), [], []
+
+    def hammer():
+        while not stop.is_set():
+            try:
+                w.svc.submit(a.tenant, str(pid), "u", uuid.uuid4().hex, account_id=a.aid)
+                won.append(1)
+            except Denied:
+                pass
+            except Exception as e:  # noqa: BLE001
+                errors.append(repr(e))
+
+    ts = [threading.Thread(target=hammer) for _ in range(6)]
+    [t.start() for t in ts]
+    try:
+        new = w.svc.decide(a.tenant, jid, "major_bump", True, "human")
+    finally:
+        stop.set()
+        [t.join() for t in ts]
+    assert new and not won and not errors, (won, errors)
+    s = usage(w, a.aid)
+    assert (s.reserved, s.remaining) == (3, 0)
+
+
+def test_refused_rerun_leaves_the_approval_pending_and_retryable(w, monkeypatch):
+    a, jid = _major_at_limit(w)
+    real = w.svc.require
+
+    def frozen(account_id, action, tenant):
+        raise Denied(Decision(False, "org_frozen", {}))
+    monkeypatch.setattr(w.svc, "require", frozen)
+    r = a.c.post(f"/api/approvals/{jid}/major_bump", json={"approve": True})
+    assert r.status_code == 403 and r.json() == {"error": "org_frozen"}
+    assert [x["kind"] for x in w.svc.approvals(a.tenant) if str(x["job_id"]) == jid] == ["major_bump"]
+    assert [e[0] for e in events(w, a.aid, jid)] == ["reserve"]        # still held
+    monkeypatch.setattr(w.svc, "require", real)
+    r = a.c.post(f"/api/approvals/{jid}/major_bump", json={"approve": True})
+    assert r.status_code == 200 and r.json()["new_job"]
+    assert usage(w, a.aid).reserved == 3
+    with w.db.tenant(a.tenant) as c:
+        assert c.execute(text("SELECT count(*) FROM audit_log WHERE action = 'approval.reopened' AND resource = :j"), {"j": jid}).scalar() == 1
+
+
+def test_prod_open_pr_refuses_a_job_with_no_account(w, monkeypatch):
+    a = person(w)
+    jid, _ = w.svc.submit(a.tenant, project(a), "u", uuid.uuid4().hex)     # test profile: unmetered, no account
+    assert drain(w, a.tenant, jid)["outcome"] == "verified"
+    w.svc.decide(a.tenant, jid, "open_pr", True, "human")
+    monkeypatch.setenv("PROFILE", "prod")
+    with pytest.raises(PermissionError, match="no account"):
+        w.svc.open_pr(a.tenant, jid, "u", account_id=a.aid)
+    r = a.c.post(f"/api/jobs/{jid}/open-pr")
+    assert r.status_code == 403 and r.json() == {"error": "account_required"}
+
+
+def test_profile_defaults_to_prod_without_the_env_var():
+    from remediation.metering import is_prod, profile
+    assert profile({}) == "prod" and is_prod({})
+    assert not is_prod({"PROFILE": "dev"}) and is_prod({"PROFILE": "prod"})
+
+
+def test_cookie_post_to_usage_requests_without_csrf_is_403(w):
+    a = person(w)
+    r = a.c.post("/v1/usage/requests", json={"message": "hi"}, headers={"x-csrf-token": ""})
+    assert r.status_code == 403 and r.json()["error"] == "invalid_csrf_token"
+
+
+def test_repo_limit_refusal_keeps_its_numbers_and_upsert_is_allowed(w):
+    a = person(w)
+    repos = [f"org/r-{uuid.uuid4().hex[:6]}" for _ in range(3)]
+    for repo in repos:
+        assert a.c.post("/api/projects", json={"name": "r", "repo": repo}).status_code == 201
+    r = a.c.post("/api/projects", json={"name": "r", "repo": "org/one-too-many"})
+    assert r.status_code == 403
+    assert r.json() == {"error": "repo_limit", "limit": 3, "used": 3, "plan": "hatchling", "options": ["upgrade"]}
+    assert a.c.post("/api/projects", json={"name": "renamed", "repo": repos[0]}).status_code == 201

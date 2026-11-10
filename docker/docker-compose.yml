@@ -4,6 +4,7 @@ x-app: &app
   build: { context: .., dockerfile: docker/Dockerfile }
   image: remediation-app:local
   environment: &env
+    PROFILE: dev                  # unmetered without an account; prod must set PROFILE=prod (docs/deploy.md)
     SECRET_PROVIDER: file
     SECRETS_DIR: /run/secrets
     REGISTRY_URL: http://mirror:4873
