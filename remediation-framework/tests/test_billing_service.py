@@ -34,11 +34,8 @@ def clock():
 
 
 @pytest.fixture()
-def prov():
-    pc = Clock(T0)         # the gateway's own clock: `send` sets it to the moment the event was signed
-    p = PlaceholderProvider(SECRET, clock=lambda: pc.t.timestamp())
-    p.pc = pc
-    return p
+def prov(clock):
+    return PlaceholderProvider(SECRET, clock=lambda: clock.t.timestamp())      # the gateway signs "now", always
 
 
 @pytest.fixture()
@@ -65,8 +62,8 @@ def sub_of(db, aid):
 
 
 def send(svc, prov, kind, aid, plan="weaver", at=None, eid=None):
-    prov.pc.t = at or svc.clock()
-    h, b = prov.simulate(kind, aid, plan, now=at, event_id=eid)
+    """Deliver an event created at `at` (default: now). It is signed at the current clock, as a real retry would be."""
+    h, b = prov.simulate(kind, aid, plan, now=svc.clock(), event_id=eid, occurred_at=at)
     svc.apply_event(prov.parse_webhook(h, b))
 
 
@@ -75,7 +72,9 @@ def owner(pg_urls):
     from sqlalchemy import create_engine
     e = create_engine(pg_urls[0])      # rem_app has no read grant on the webhook inbox
     def q(sql):
-        with e.connect() as c: return c.execute(text(sql)).scalar()
+        with e.begin() as c:
+            r = c.execute(text(sql))
+            return r.scalar() if r.returns_rows else None
     yield q
     e.dispose()
 
@@ -218,6 +217,175 @@ def test_checkout_customer_and_portal(db, svc):
         with pytest.raises(UnknownPlan): svc.checkout(a, bad, CheckoutUrls("https://app/ok", "https://app/no"))
 
 
+def test_retry_signed_later_keeps_its_original_event_time_and_stays_stale(db, svc, prov, clock, monkeypatch, owner):
+    a = mk(db)
+    h, b = prov.simulate("checkout.completed", a, "weaver", now=clock.t, event_id="evt_A", occurred_at=T0)
+    real = svc._process
+    monkeypatch.setattr(svc, "_process", lambda e: (_ for _ in ()).throw(RuntimeError("boom")))
+    with pytest.raises(RuntimeError): svc.apply_event(prov.parse_webhook(h, b))      # A recorded, not processed
+    monkeypatch.setattr(svc, "_process", real)
+    send(svc, prov, "subscription.canceled", a, "weaver", at=T0 + timedelta(minutes=1))
+    assert sub_of(db, a) == ("weaver", "canceled")
+    clock.advance(minutes=3)
+    h2, b2 = prov.simulate("checkout.completed", a, "weaver", now=clock.t, event_id="evt_A", occurred_at=T0)   # the retry
+    assert prov.parse_webhook(h2, b2).occurred_at == T0
+    svc.apply_event(prov.parse_webhook(h2, b2))
+    assert sub_of(db, a) == ("weaver", "canceled")
+    assert owner(f"SELECT count(*) FROM audit_log WHERE action='billing.event_ignored' AND resource='{a}' "
+                 "AND detail->>'reason'='stale'") == 1
+
+
+def test_event_without_a_provider_time_is_ignored_not_ordered_by_arrival(db, svc, owner):
+    a = mk(db)
+    svc.apply_event(BillingEvent(id="evt_notime", type="checkout.completed", account_id=a, plan_code="weaver",
+                                 status="active", occurred_at=None))
+    assert sub_of(db, a) is None and plan_of(db, a) is None
+    assert owner("SELECT processed_at IS NOT NULL FROM billing_events WHERE event_id='evt_notime'") is True
+
+
+def test_signed_body_without_event_time_is_bad_signature(prov, clock):
+    import hashlib, hmac
+    body = json.dumps({"id": "e", "type": "checkout.completed", "account_id": "x", "plan_code": "weaver",
+                       "status": "active", "period_end": None}).encode()
+    ts = str(int(clock.t.timestamp() * 1000))
+    sig = hmac.new(SECRET, ts.encode() + b"." + body, hashlib.sha256).hexdigest()
+    with pytest.raises(BadSignature):
+        prov.parse_webhook({"x-placeholder-timestamp": ts, "x-placeholder-signature": sig}, body)
+
+
+def test_concurrent_duplicate_is_audited_as_duplicate(db, svc, prov, owner):
+    a = mk(db)
+    h, b = prov.simulate("checkout.completed", a, "weaver", now=T0, event_id="evt_twice")
+    ev = prov.parse_webhook(h, b)
+    svc.apply_event(ev)
+    svc._process(ev)          # a second delivery that raced past the inbox check
+    assert owner(f"SELECT count(*) FROM audit_log WHERE action='billing.event_ignored' AND resource='{a}' "
+                 "AND detail->>'reason'='duplicate'") == 1
+
+
+def test_sweep_waits_for_a_concurrent_reactivation_and_does_not_downgrade(db, svc, prov, clock):
+    import threading, time
+    a = mk(db)
+    send(svc, prov, "checkout.completed", a, "weaver", at=T0)
+    send(svc, prov, "subscription.canceled", a, "weaver", at=T0 + timedelta(minutes=1))
+    clock.t = T0 + timedelta(days=31)             # canceled and the period is over, but not yet swept: plan is still weaver
+    assert plan_of(db, a) == "weaver"
+    res = {}
+    with db.system() as c:                         # a reactivation webhook in flight, holding the person's lock
+        c.execute(text("SELECT * FROM billing_subscription_lock(CAST(:a AS uuid))"), {"a": a}).all()
+        c.execute(text("SELECT billing_apply_subscription(CAST(:a AS uuid), 'weaver', 'active', :pe, NULL, :ts, 'evt_react', NULL)"),
+                  {"a": a, "pe": clock.t + timedelta(days=30), "ts": clock.t})
+        t = threading.Thread(target=lambda: res.update(n=svc.sweep()))
+        t.start()
+        time.sleep(0.7)
+        assert t.is_alive()                        # the sweep is waiting for the lock, not racing past it
+    t.join(10)
+    assert res["n"] == 0 and plan_of(db, a) == "weaver" and sub_of(db, a) == ("weaver", "active")
+
+
+# ---- metered overage (spec 5.3) ----
+NOW = datetime(2026, 10, 15, 12, 0, tzinfo=timezone.utc)
+SALT = b"billing-svc-salt"
+
+
+@pytest.fixture()
+def meter(db, clock):
+    from remediation.accounts.store import AccountStore
+    from remediation.metering.entitlements import Entitlements
+    from remediation.metering.ledger import Ledger
+    led = Ledger(db, SALT)
+    return SimpleNamespace(led=led, ent=Entitlements(db, led, AccountStore(db, SALT), payments_enabled=True))
+
+
+def use_up(led, aid, n):
+    for _ in range(n):
+        j = str(uuid.uuid4()); led.reserve(aid, j, NOW); led.consume(aid, j, NOW)
+
+
+def can(meter, aid):
+    return meter.ent.can(aid, "submit_job", now=NOW)
+
+
+def test_paying_metered_plan_continues_past_allowance_and_reports_overage(db, svc, prov, meter, owner):
+    from remediation.service import Service
+    a = mk(db)
+    send(svc, prov, "checkout.completed", a, "weaver", at=T0)
+    use_up(meter.led, a, 25)
+    d = can(meter, a)
+    assert d.allowed and d.detail == {"overage": True}
+    job = str(uuid.uuid4())
+    meter.led.reserve(a, job, NOW)                        # the ledger now lets it through
+    assert not meter.led.is_overage(a, job)               # a reservation is not yet a consumed use
+    fake = SimpleNamespace(job_account=Service.job_account, ledger=meter.led, billing=BillingService(db, PlaceholderProvider(SECRET, db=db)))
+    Service._consume(fake, {"id": job, "account_id": a})
+    assert meter.led.is_overage(a, job)
+    assert owner(f"SELECT count(*) FROM billing_usage_reports WHERE idempotency_key='job:{job}'") == 1
+    assert owner(f"SELECT overage FROM usage_events WHERE job_id='{job}' AND kind='reserve'") is True
+    Service._consume(fake, {"id": job, "account_id": a})  # idempotent
+    assert owner(f"SELECT count(*) FROM billing_usage_reports WHERE idempotency_key='job:{job}'") == 1
+
+
+def test_use_inside_the_allowance_is_not_overage(db, svc, prov, meter, owner):
+    a = mk(db)
+    send(svc, prov, "checkout.completed", a, "weaver", at=T0)
+    j = str(uuid.uuid4()); meter.led.reserve(a, j, NOW); meter.led.consume(a, j, NOW)
+    assert not meter.led.is_overage(a, j)
+
+
+@pytest.mark.parametrize("mode", ["blocked", "prepaid"])
+def test_blocked_and_prepaid_paid_plans_stop_at_the_allowance(db, svc, prov, meter, owner, mode):
+    from remediation.metering.ledger import QuotaExhausted
+    a = mk(db)
+    send(svc, prov, "checkout.completed", a, "weaver", at=T0)
+    use_up(meter.led, a, 25)
+    owner(f"UPDATE plans SET overage_mode='{mode}' WHERE code='weaver'")
+    try:
+        d = can(meter, a)
+        assert (d.allowed, d.code) == (False, "quota_exhausted")
+        with pytest.raises(QuotaExhausted): meter.led.reserve(a, str(uuid.uuid4()), NOW)
+    finally:
+        owner("UPDATE plans SET overage_mode='metered' WHERE code='weaver'")
+
+
+def test_metered_without_a_subscription_stops_at_the_allowance(db, meter, owner):
+    a = mk(db)
+    owner(f"INSERT INTO account_plans(account_id, plan_code) VALUES ('{a}', 'weaver')")
+    use_up(meter.led, a, 25)
+    assert can(meter, a).code == "quota_exhausted"
+    from remediation.metering.ledger import QuotaExhausted
+    with pytest.raises(QuotaExhausted): meter.led.reserve(a, str(uuid.uuid4()), NOW)
+
+
+def test_past_due_stops_at_the_allowance_and_beyond_grace_is_free_behaviour(db, svc, prov, clock, meter):
+    from remediation.metering.ledger import QuotaExhausted
+    a = mk(db)
+    send(svc, prov, "checkout.completed", a, "weaver", at=T0)
+    send(svc, prov, "payment.failed", a, at=T0 + timedelta(days=1))
+    use_up(meter.led, a, 25)
+    assert can(meter, a).code == "quota_exhausted"           # inside grace: keeps the plan's allowance, no overage
+    clock.t = T0 + timedelta(days=9)
+    assert svc.sweep() == 1 and plan_of(db, a) == "hatchling"
+    assert meter.led.status(a, NOW).allowance == 3 and can(meter, a).code == "quota_exhausted"
+    with pytest.raises(QuotaExhausted): meter.led.reserve(a, str(uuid.uuid4()), NOW)
+
+
+def test_canceled_subscription_gets_no_overage(db, svc, prov, meter):
+    a = mk(db)
+    send(svc, prov, "checkout.completed", a, "weaver", at=T0)
+    send(svc, prov, "subscription.canceled", a, "weaver", at=T0 + timedelta(minutes=1))
+    assert plan_of(db, a) == "weaver"                        # until the period ends
+    use_up(meter.led, a, 25)
+    assert can(meter, a).code == "quota_exhausted"
+
+
+def test_payments_disabled_metered_plan_says_payments_not_enabled(db, svc, prov, meter):
+    a = mk(db)
+    send(svc, prov, "checkout.completed", a, "weaver", at=T0)
+    use_up(meter.led, a, 25)
+    meter.ent.payments_enabled = False
+    assert can(meter, a).code == "payments_not_enabled"
+
+
 # ---- HTTP ----
 @pytest.fixture()
 def client(db, svc, prov):
@@ -257,6 +425,31 @@ def test_webhook_oversize_413(client, prov):
     assert r.status_code == 413
     r = client.post("/webhooks/billing/placeholder", content=iter([b"x" * MAX_WEBHOOK_BYTES, b"y"]))     # no content-length
     assert r.status_code == 413
+
+
+def test_webhook_applies_off_the_event_loop(db, svc, prov, monkeypatch):
+    import asyncio
+    a = mk(db)
+    seen = {}
+    real = svc.apply_event
+    def spy(ev):
+        try: asyncio.get_running_loop(); seen["on_loop"] = True
+        except RuntimeError: seen["on_loop"] = False
+        real(ev)
+    monkeypatch.setattr(svc, "apply_event", spy)
+    app = FastAPI(); app.include_router(billing_router(svc, lambda r: None, "https://api.test"))
+    h, b = prov.simulate("checkout.completed", a, "weaver", now=T0)
+    assert TestClient(app).post("/webhooks/billing/placeholder", content=b, headers=h).status_code == 200
+    assert seen == {"on_loop": False} and plan_of(db, a) == "weaver"
+
+
+def test_rate_limit_is_spent_only_after_the_cheap_rejects(svc):
+    app = FastAPI(); app.include_router(billing_router(svc, lambda r: None, "https://api.test", RateLimiter(rate=1, per=3600)))
+    c = TestClient(app)
+    assert [c.post("/webhooks/billing/placeholder", content=b"x" * (MAX_WEBHOOK_BYTES + 1)).status_code for _ in range(3)] == [413] * 3
+    assert c.post("/webhooks/billing/other", content=b"{}").status_code == 404
+    assert c.post("/webhooks/billing/placeholder", content=b"{}").status_code == 400      # the one token
+    assert c.post("/webhooks/billing/placeholder", content=b"{}").status_code == 429
 
 
 def test_webhook_rate_limited(db, svc, prov):

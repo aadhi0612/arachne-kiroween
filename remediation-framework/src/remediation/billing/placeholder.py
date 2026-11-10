@@ -33,13 +33,15 @@ class PlaceholderProvider:
         return hmac.new(self._secret, ts.encode() + b"." + body, hashlib.sha256).hexdigest()
 
     def simulate(self, event_type: str, account_id: str, plan_code: str | None = None, now: datetime | None = None,
-                 event_id: str | None = None) -> tuple[dict[str, str], bytes]:
-        """Build a signed webhook as the fake gateway would send it: (headers, raw body)."""
+                 event_id: str | None = None, occurred_at: datetime | None = None) -> tuple[dict[str, str], bytes]:
+        """Build a signed webhook as the fake gateway would send it: (headers, raw body). `now` is the signing time;
+        `occurred_at` (default: now) is when the event was created and stays the same on a retry signed later."""
         if event_type not in _STATUS: raise ValueError(f"unknown event type {event_type}")
         now = now or datetime.fromtimestamp(self._clock(), timezone.utc)
+        created = occurred_at or now
         body = json.dumps({"id": event_id or f"evt_{uuid.uuid4().hex}", "type": event_type, "account_id": str(account_id),
-                           "plan_code": plan_code, "status": _STATUS[event_type],
-                           "period_end": (now + timedelta(days=PERIOD_DAYS)).isoformat() if event_type == "checkout.completed" else None,
+                           "plan_code": plan_code, "status": _STATUS[event_type], "occurred_at": created.isoformat(),
+                           "period_end": (created + timedelta(days=PERIOD_DAYS)).isoformat() if event_type == "checkout.completed" else None,
                            }, sort_keys=True).encode()
         ts = str(int(now.timestamp() * 1000))       # milliseconds
         return {TS_HEADER: ts, SIG_HEADER: self._sign(ts, body)}, body
@@ -72,10 +74,14 @@ class PlaceholderProvider:
                 or not (plan is None or isinstance(plan, str)) or not (status is None or isinstance(status, str))
                 or not (pe is None or isinstance(pe, str))):
             raise BadSignature("malformed payload")
+        oa = d["occurred_at"]
+        if not isinstance(oa, str): raise BadSignature("malformed payload")
+        occurred_at = datetime.fromisoformat(oa)
         period_end = datetime.fromisoformat(pe) if pe else None
-        if period_end is not None and period_end.tzinfo is None: raise BadSignature("malformed payload")
+        if occurred_at.tzinfo is None or (period_end is not None and period_end.tzinfo is None):
+            raise BadSignature("malformed payload")
         return BillingEvent(id=eid, type=etype, account_id=acct, plan_code=plan, status=status, period_end=period_end,
-                            occurred_at=datetime.fromtimestamp(int(ts) / 1000, timezone.utc))
+                            occurred_at=occurred_at)
 
     # -- money methods (all fake) -----------------------------------------------------------------------------
     def create_customer(self, account_id: str, email: str) -> str:

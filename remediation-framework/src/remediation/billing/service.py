@@ -81,7 +81,7 @@ class BillingService:
     def apply_event(self, event: BillingEvent) -> None:
         payload = json.dumps({"id": event.id, "type": event.type, "account_id": event.account_id, "plan_code": event.plan_code,
                               "status": event.status, "period_end": event.period_end.isoformat() if event.period_end else None,
-                              "occurred_at": event.occurred_at.isoformat() if event.occurred_at else None})
+                              "occurred_at": event.occurred_at.isoformat() if isinstance(event.occurred_at, datetime) else None})
         prov = self.provider.name
         with self.db.system() as c:
             todo = c.execute(text("SELECT billing_record_event(:p, :e, CAST(:d AS jsonb))"),
@@ -104,7 +104,8 @@ class BillingService:
         except (ValueError, AttributeError, TypeError): return self._ignore(event, "bad_account_id")
         status = event.status
         if status not in _STATUSES: return self._ignore(event, "bad_status")
-        ts = event.occurred_at or self.clock()
+        ts = event.occurred_at          # the provider's own event time, never the arrival time: a retry keeps its original
+        if not isinstance(ts, datetime) or ts.tzinfo is None: return self._ignore(event, "missing_event_time")
         now = self.clock()
         with self.db.system() as c:
             cur = c.execute(text("SELECT * FROM billing_subscription_lock(CAST(:a AS uuid))"), {"a": aid}).mappings().first()
@@ -124,8 +125,17 @@ class BillingService:
             self.db.audit(None, f"billing:{self.provider.name}", "billing.subscription_changed", aid,
                           {"event": event.id, "status": status, "plan": plan, "effective_plan": effective})
         else:
+            reason = "duplicate" if cur and cur["last_event_id"] == event.id else "stale"
             self.db.audit(None, f"billing:{self.provider.name}", "billing.event_ignored", aid,
-                          {"event": event.id, "reason": "stale"})
+                          {"event": event.id, "reason": reason})
+
+    def report_overage(self, account_id: str, job_id: str) -> None:
+        """Tell the provider about one metered overage use (idempotent by job); never raises into the caller."""
+        if not self.enabled: return
+        try:
+            self.provider.report_usage(str(account_id), 1, f"job:{job_id}")
+        except Exception as e:
+            log.error("billing usage report failed for job %s: %s", job_id, type(e).__name__)
 
     def sweep(self, now: datetime | None = None) -> int:
         """Revert people whose grace or paid period has run out to Hatchling. Returns how many changed."""
@@ -134,6 +144,11 @@ class BillingService:
         for aid in ids:
             self.db.audit(None, f"billing:{self.provider.name}", "billing.plan_expired", aid, {"plan": FREE_PLAN})
         return len(ids)
+
+
+def overage_allowed(status: str) -> bool:
+    """Metered overage past the allowance is only for a paying (active/trialing) subscription."""
+    return status in ("active", "trialing")
 
 
 def _entitled(status: str, period_end, grace, now: datetime) -> bool:

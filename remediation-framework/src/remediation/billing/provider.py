@@ -1,6 +1,6 @@
 """Provider-neutral billing contract. No payment processor is named outside the placeholder module."""
 from __future__ import annotations
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Mapping, Protocol
 
@@ -31,7 +31,8 @@ class BillingEvent:
     plan_code: str | None = None
     status: str | None = None
     period_end: datetime | None = None
-    occurred_at: datetime | None = None     # when the provider says it happened: the subscription ordering key
+    # when the provider created the event (inside the signed payload; a retry keeps the original): the ordering key
+    occurred_at: datetime = field(kw_only=True)
 
 
 class BillingProvider(Protocol):
