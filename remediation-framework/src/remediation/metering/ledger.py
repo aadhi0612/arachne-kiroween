@@ -47,11 +47,14 @@ class Ledger:
         """(email_key, identity_key) for this account: the only place keys are computed."""
         aid = str(account_id)
         with self.db.account(aid) as c:
-            email_norm = c.execute(text("SELECT email_norm FROM accounts WHERE id = :a"), {"a": aid}).scalar()
-            ident = c.execute(text("SELECT provider, subject FROM identities WHERE account_id = :a ORDER BY ctid LIMIT 1"),
-                              {"a": aid}).first()
-        if email_norm is None:
+            row = c.execute(text("SELECT email_norm, deleted_at FROM accounts WHERE id = :a"), {"a": aid}).first()
+            # identities carries no timestamp, so "earliest" is not available; (provider, subject) order is the
+            # deterministic stand-in (heap order would shift after UPDATE/vacuum). email_key binds the person anyway.
+            ident = c.execute(text("SELECT provider, subject FROM identities WHERE account_id = :a "
+                                   "ORDER BY provider, subject LIMIT 1"), {"a": aid}).first()
+        if row is None or row.deleted_at is not None:
             raise LookupError("account not found")
+        email_norm = row.email_norm
         email_key = identity_key_hash("email", "", email_norm, self.salt)
         if ident:
             return email_key, identity_key_hash(ident[0], ident[1], "", self.salt)
@@ -82,7 +85,7 @@ class Ledger:
             obs.log(LOG, logging.WARNING, "consume after reservation was released", job_id=str(job_id))
         return bool(ok)
 
-    def release(self, account_id, job_id, reason, now=None) -> None:
+    def release(self, account_id, job_id, reason) -> None:
         with self.db.account(account_id) as c:
             c.execute(text("SELECT usage_release(:a, :j, :r)"), {"a": str(account_id), "j": str(job_id), "r": reason})
 

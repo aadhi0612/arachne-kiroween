@@ -143,6 +143,13 @@ def test_reservation_metrics(acc, led):
     assert obs.USAGE_RESERVATIONS.labels("exhausted")._value.get() == ex0 + 1
 
 
+def _release_reason(db, aid, job):
+    with db.account(aid) as c:
+        rows = c.execute(text("SELECT reason FROM usage_events WHERE job_id = :j AND kind = 'release'"),
+                         {"j": job}).all()
+    return rows[0][0] if rows else None
+
+
 def test_reap_releases_stale_but_respects_keep_and_hold(acc, led):
     aid = _mk(acc)
     old = NOW - dt.timedelta(hours=2)
@@ -150,13 +157,16 @@ def test_reap_releases_stale_but_respects_keep_and_hold(acc, led):
     for j in (stale, kept, held):
         led.reserve(aid, j, old)
     led.mark_awaiting(aid, held)
-    assert led.reap(NOW, keep=[kept]) >= 1  # (global sweep) our stale one; kept and held are spared
+    led.reap(NOW, keep=[kept])  # global sweep on a shared DB, so assert on our own rows only
+    assert _release_reason(acc.db, aid, stale) == "reaped"
+    assert _release_reason(acc.db, aid, kept) is None and _release_reason(acc.db, aid, held) is None
     assert led.status(aid, NOW).reserved == 2
     assert led.consume(aid, stale, NOW) is False
     assert led.consume(aid, kept, NOW) is True
     assert led.status(aid, NOW).reserved == 1  # only the held one remains
     # past the hold age (7 days after the reserve) the awaiting reservation is reaped too
-    assert led.reap(old + dt.timedelta(days=7, minutes=1)) >= 1
+    led.reap(old + dt.timedelta(days=7, minutes=1))
+    assert _release_reason(acc.db, aid, held) == "reaped"
     assert led.status(aid, NOW).reserved == 0
 
 
@@ -168,3 +178,41 @@ def test_request_and_grant(acc, led):
     led.grant(rid, 5, "admin@x", NOW)
     assert led.status(aid, NOW).allowance == 8
     led.reserve(aid, _job(), NOW)
+
+
+def _link(db, aid, provider, subject):
+    with db.account(aid) as c:
+        c.execute(text("INSERT INTO identities(provider, subject, account_id) VALUES (:p, :s, :a)"),
+                  {"p": provider, "s": subject, "a": aid})
+
+
+def test_keys_stable_after_linking_later_sorting_identity(acc, led):
+    """With identities ("github", x), linking ("gitlab", y) (sorts after) leaves both keys unchanged and repeated
+    calls agree."""
+    aid = _mk(acc, provider="github")
+    k = led.keys_for(aid)
+    assert led.keys_for(aid) == k
+    _link(acc.db, aid, "gitlab", "42")
+    assert led.keys_for(aid) == k == led.keys_for(aid)
+
+
+def test_linking_earlier_sorting_identity_changes_only_identity_key(acc, led):
+    """Documented limit: identities have no timestamp, so the key follows (provider, subject) order. Linking
+    ("aaa", ...) which sorts before the first identity may change identity_key, but email_key stays fixed and
+    still binds the person, so used allowance is not lost."""
+    aid = _mk(acc, provider="github")
+    j = _job()
+    led.reserve(aid, j, NOW)
+    led.consume(aid, j, NOW)
+    ek, _ = led.keys_for(aid)
+    _link(acc.db, aid, "aaa", "1")
+    assert led.keys_for(aid)[0] == ek
+    assert led.status(aid, NOW).consumed == 1
+
+
+def test_keys_for_soft_deleted_account_raises(acc, led):
+    aid = _mk(acc)
+    led.keys_for(aid)
+    acc.delete_account(aid)
+    with pytest.raises(LookupError):
+        led.keys_for(aid)
