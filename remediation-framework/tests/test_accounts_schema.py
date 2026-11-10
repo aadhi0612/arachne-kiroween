@@ -13,6 +13,11 @@ def _mk_account(db, email):
     return aid
 
 
+def _join(db, t, a, role="member"):
+    with db.tenant(t) as c:
+        c.execute(text("INSERT INTO memberships(tenant_id,account_id,role) VALUES (:t,:a,:r)"), {"t": t, "a": a, "r": role})
+
+
 def test_account_rls_isolates_people(db):
     a, b = _mk_account(db, f"a-{uuid.uuid4()}@x.io"), _mk_account(db, f"b-{uuid.uuid4()}@x.io")
     with db.account(a) as c:
@@ -27,8 +32,7 @@ def test_account_rls_isolates_people(db):
 def test_membership_visible_under_tenant_or_account_scope(db):
     a, b = _mk_account(db, f"a-{uuid.uuid4()}@x.io"), _mk_account(db, f"b-{uuid.uuid4()}@x.io")
     t = db.create_tenant(f"t-{uuid.uuid4()}")
-    with db.tenant(t) as c:
-        c.execute(text("INSERT INTO memberships(tenant_id,account_id,role) VALUES (:t,:a,'owner')"), {"t": t, "a": a})
+    _join(db, t, a)
     with db.account(a) as c:
         assert c.execute(text("SELECT count(*) FROM memberships")).scalar() == 1
     with db.account(b) as c:
@@ -41,8 +45,32 @@ def test_membership_role_check(db):
     a = _mk_account(db, f"a-{uuid.uuid4()}@x.io")
     t = db.create_tenant(f"t-{uuid.uuid4()}")
     with pytest.raises(DBAPIError):
-        with db.account(a) as c:
+        with db.tenant(t) as c:
             c.execute(text("INSERT INTO memberships(tenant_id,account_id,role) VALUES (:t,:a,'root')"), {"t": t, "a": a})
+
+
+def test_person_cannot_self_insert_membership_via_account_scope(db):
+    a = _mk_account(db, f"a-{uuid.uuid4()}@x.io")
+    t = db.create_tenant(f"t-{uuid.uuid4()}")
+    with pytest.raises(DBAPIError, match="row-level security"):
+        with db.account(a) as c:
+            c.execute(text("INSERT INTO memberships(tenant_id,account_id,role) VALUES (:t,:a,'owner')"), {"t": t, "a": a})
+
+
+def test_member_cannot_promote_self_via_account_scope(db):
+    a = _mk_account(db, f"a-{uuid.uuid4()}@x.io")
+    t = db.create_tenant(f"t-{uuid.uuid4()}")
+    _join(db, t, a)
+    try:
+        with db.account(a) as c:
+            n = c.execute(text("UPDATE memberships SET role='owner' WHERE account_id=:a"), {"a": a}).rowcount
+    except DBAPIError:
+        n = 0
+    assert n == 0
+    with db.tenant(t) as c:
+        assert c.execute(text("SELECT role FROM memberships WHERE account_id=:a"), {"a": a}).scalar() == "member"
+    with db.account(a) as c:  # but a person can leave
+        assert c.execute(text("DELETE FROM memberships WHERE account_id=:a"), {"a": a}).rowcount == 1
 
 
 def test_sessions_only_visible_to_owner(db):
@@ -64,8 +92,10 @@ def test_migration_down_up(pg_urls, db):
     cfg.set_main_option("script_location", str(MIGRATIONS))
     cfg.set_main_option("sqlalchemy.url", pg_urls[0].replace("%", "%%"))
     command.downgrade(cfg, "0002")
-    with db.system() as c:
-        assert c.execute(text("SELECT to_regclass('public.accounts')")).scalar() is None
-    command.upgrade(cfg, "head")
+    try:
+        with db.system() as c:
+            assert c.execute(text("SELECT to_regclass('public.accounts')")).scalar() is None
+    finally:
+        command.upgrade(cfg, "head")
     with db.system() as c:
         assert c.execute(text("SELECT to_regclass('public.accounts')")).scalar() is not None

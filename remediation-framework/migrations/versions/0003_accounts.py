@@ -45,8 +45,11 @@ def upgrade():
     op.execute(f"CREATE POLICY account_self ON accounts USING (id = {ACCT}) WITH CHECK (id = {ACCT})")
     for t in ("identities", "sessions"):
         op.execute(f"CREATE POLICY account_self ON {t} USING (account_id = {ACCT}) WITH CHECK (account_id = {ACCT})")
-    op.execute(f"CREATE POLICY membership_scope ON memberships USING (tenant_id = {TEN} OR account_id = {ACCT}) "
-               f"WITH CHECK (tenant_id = {TEN} OR account_id = {ACCT})")
+    # reads: tenant or person; writes: tenant scope only (a person cannot self-grant/promote); leaving allowed to the person
+    op.execute(f"CREATE POLICY membership_select ON memberships FOR SELECT USING (tenant_id = {TEN} OR account_id = {ACCT})")
+    op.execute(f"CREATE POLICY membership_insert ON memberships FOR INSERT WITH CHECK (tenant_id = {TEN})")
+    op.execute(f"CREATE POLICY membership_update ON memberships FOR UPDATE USING (tenant_id = {TEN}) WITH CHECK (tenant_id = {TEN})")
+    op.execute(f"CREATE POLICY membership_delete ON memberships FOR DELETE USING (tenant_id = {TEN} OR account_id = {ACCT})")
     op.execute(f"CREATE POLICY tenant_isolation ON invitations USING (tenant_id = {TEN}) WITH CHECK (tenant_id = {TEN})")
     # tombstones hold only salted hashes (no account link): globally readable/insertable so signup can check re-registration
     op.execute("CREATE POLICY tombstone_read ON identity_tombstones FOR SELECT USING (true)")
