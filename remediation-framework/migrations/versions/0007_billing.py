@@ -9,14 +9,16 @@ SQL = """
 CREATE TABLE billing_customers (
   account_id uuid PRIMARY KEY REFERENCES accounts(id) ON DELETE CASCADE,
   provider text NOT NULL, provider_customer_id text NOT NULL, created_at timestamptz NOT NULL DEFAULT now());
--- one subscription per person; provider_event_ts is the monotonic ordering key: an event older than the stored one is ignored
+-- one subscription per person; (provider_event_ts, last_event_id) is the monotonic ordering key, compared lexicographically so two events in the
+-- same instant still order deterministically: an event not strictly after the stored one is ignored
 CREATE TABLE subscriptions (
   id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
   account_id uuid NOT NULL UNIQUE REFERENCES accounts(id) ON DELETE CASCADE,
   plan_code text NOT NULL REFERENCES plans(code),
   status text NOT NULL CHECK (status IN ('trialing','active','past_due','canceled')),
   current_period_end timestamptz, grace_until timestamptz, provider_subscription_id text,
-  provider_event_ts timestamptz NOT NULL, updated_at timestamptz NOT NULL DEFAULT now());
+  provider_event_ts timestamptz NOT NULL, last_event_id text NOT NULL,
+  updated_at timestamptz NOT NULL DEFAULT now());
 -- mirror only: the provider stays the source of truth
 CREATE TABLE invoices (
   id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
@@ -41,19 +43,20 @@ LANGUAGE plpgsql SECURITY DEFINER SET search_path = public, pg_temp AS $$ BEGIN
   INSERT INTO billing_customers(account_id, provider, provider_customer_id) VALUES (p_account, p_provider, p_customer_id)
     ON CONFLICT (account_id) DO UPDATE SET provider = excluded.provider, provider_customer_id = excluded.provider_customer_id;
   END $$;
--- true when applied; false when p_event_ts is not newer than the stored subscription (out-of-order / replayed event)
+-- true when applied; false when (p_event_ts, p_event_id) is not strictly after the stored pair (out-of-order / replay)
 CREATE FUNCTION billing_apply_subscription(p_account uuid, p_plan text, p_status text, p_period_end timestamptz,
-  p_provider_sub text, p_event_ts timestamptz, p_grace_until timestamptz) RETURNS boolean
+  p_provider_sub text, p_event_ts timestamptz, p_event_id text, p_grace_until timestamptz) RETURNS boolean
 LANGUAGE plpgsql SECURITY DEFINER SET search_path = public, pg_temp AS $$ BEGIN
   PERFORM usage_assert_system();
-  IF p_event_ts IS NULL THEN RAISE EXCEPTION 'event time required' USING ERRCODE = '22004'; END IF;
-  INSERT INTO subscriptions(account_id, plan_code, status, current_period_end, grace_until, provider_subscription_id, provider_event_ts)
-    VALUES (p_account, p_plan, p_status, p_period_end, p_grace_until, p_provider_sub, p_event_ts)
+  IF p_event_ts IS NULL OR coalesce(p_event_id, '') = '' THEN
+    RAISE EXCEPTION 'event time and id required' USING ERRCODE = '22004'; END IF;
+  INSERT INTO subscriptions(account_id, plan_code, status, current_period_end, grace_until, provider_subscription_id, provider_event_ts, last_event_id)
+    VALUES (p_account, p_plan, p_status, p_period_end, p_grace_until, p_provider_sub, p_event_ts, p_event_id)
     ON CONFLICT (account_id) DO UPDATE SET plan_code = excluded.plan_code, status = excluded.status,
       current_period_end = excluded.current_period_end, grace_until = excluded.grace_until,
       provider_subscription_id = excluded.provider_subscription_id, provider_event_ts = excluded.provider_event_ts,
-      updated_at = now()
-    WHERE subscriptions.provider_event_ts < excluded.provider_event_ts;
+      last_event_id = excluded.last_event_id, updated_at = now()
+    WHERE (subscriptions.provider_event_ts, subscriptions.last_event_id) < (excluded.provider_event_ts, excluded.last_event_id);
   RETURN FOUND; END $$;
 CREATE FUNCTION billing_record_invoice(p_account uuid, p_provider_invoice text, p_amount_minor bigint, p_currency text,
   p_status text, p_url text) RETURNS void
@@ -64,13 +67,16 @@ LANGUAGE plpgsql SECURITY DEFINER SET search_path = public, pg_temp AS $$ BEGIN
     ON CONFLICT (provider_invoice_id) DO UPDATE SET amount_minor = excluded.amount_minor, currency = excluded.currency,
       status = excluded.status, url = excluded.url WHERE invoices.account_id = excluded.account_id;
   END $$;
--- true if the event is new, false if (provider, event_id) was already recorded
+-- true if the event should be processed: it is new, or was recorded but never marked processed (a crash between
+-- record and process must not lose it when the provider retries); false only once it is already processed
 CREATE FUNCTION billing_record_event(p_provider text, p_event_id text, p_payload jsonb) RETURNS boolean
 LANGUAGE plpgsql SECURITY DEFINER SET search_path = public, pg_temp AS $$ BEGIN
   PERFORM usage_assert_system();
   INSERT INTO billing_events(provider, event_id, payload) VALUES (p_provider, p_event_id, p_payload)
     ON CONFLICT (provider, event_id) DO NOTHING;
-  RETURN FOUND; END $$;
+  IF FOUND THEN RETURN true; END IF;
+  RETURN EXISTS (SELECT 1 FROM billing_events WHERE provider = p_provider AND event_id = p_event_id AND processed_at IS NULL);
+  END $$;
 CREATE FUNCTION billing_mark_event_processed(p_provider text, p_event_id text) RETURNS void
 LANGUAGE plpgsql SECURITY DEFINER SET search_path = public, pg_temp AS $$ BEGIN
   PERFORM usage_assert_system();
@@ -85,7 +91,7 @@ LANGUAGE plpgsql SECURITY DEFINER SET search_path = public, pg_temp AS $$ BEGIN
   RETURN FOUND; END $$;
 """
 SIGS = ["billing_upsert_customer(uuid, text, text)",
-        "billing_apply_subscription(uuid, text, text, timestamptz, text, timestamptz, timestamptz)",
+        "billing_apply_subscription(uuid, text, text, timestamptz, text, timestamptz, text, timestamptz)",
         "billing_record_invoice(uuid, text, bigint, text, text, text)", "billing_record_event(text, text, jsonb)",
         "billing_mark_event_processed(text, text)", "billing_usage_report(text, uuid, int)"]
 ACCT = "nullif(current_setting('app.account_id', true), '')::uuid"

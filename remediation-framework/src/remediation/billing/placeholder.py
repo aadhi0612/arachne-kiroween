@@ -4,6 +4,7 @@ from __future__ import annotations
 import hashlib
 import hmac
 import json
+import re
 import time
 import uuid
 from datetime import datetime, timedelta, timezone
@@ -13,6 +14,7 @@ from .provider import BadSignature, BillingEvent, CheckoutSession
 SIG_HEADER = "x-placeholder-signature"
 TS_HEADER = "x-placeholder-timestamp"
 MAX_SKEW_SECONDS = 300
+_SIG_RE = re.compile(r"[0-9a-f]{64}", re.ASCII)
 PERIOD_DAYS = 30
 _BASE = "https://billing.placeholder.invalid"
 _STATUS = {"checkout.completed": "active", "payment.failed": "past_due", "subscription.canceled": "canceled"}
@@ -24,7 +26,7 @@ class PlaceholderProvider:
     def __init__(self, secret: bytes, db=None, clock: Callable[[], float] = time.time):
         if not secret: raise ValueError("secret required")
         self._secret, self._db, self._clock = secret, db, clock
-        self._reported: set[str] = set()      # used when no db is given
+        self._reported: dict[str, int] = {}      # used when no db is given: key -> qty of the first report
 
     # -- signing ------------------------------------------------------------------------------------------------
     def _sign(self, ts: str, body: bytes) -> str:
@@ -39,26 +41,40 @@ class PlaceholderProvider:
                            "plan_code": plan_code, "status": _STATUS[event_type],
                            "period_end": (now + timedelta(days=PERIOD_DAYS)).isoformat() if event_type == "checkout.completed" else None,
                            }, sort_keys=True).encode()
-        ts = str(int(now.timestamp()))
+        ts = str(int(now.timestamp() * 1000))       # milliseconds
         return {TS_HEADER: ts, SIG_HEADER: self._sign(ts, body)}, body
 
     def parse_webhook(self, headers: Mapping[str, str], body: bytes) -> BillingEvent:
-        h = {k.lower(): v for k, v in headers.items()}
+        """Authenticate and decode. Raises BadSignature and nothing else for any malformed or unauthentic input."""
+        try:
+            return self._parse(headers, body)
+        except BadSignature:
+            raise
+        except (ValueError, TypeError, KeyError, AttributeError, UnicodeError):   # incl. JSON errors; never echo input
+            raise BadSignature("malformed webhook") from None
+
+    def _parse(self, headers, body) -> BillingEvent:
+        h = {str(k).lower(): v for k, v in headers.items()}
         ts, sig = h.get(TS_HEADER), h.get(SIG_HEADER)
-        if not ts or not sig: raise BadSignature("missing signature headers")
-        try:
-            skew = abs(self._clock() - int(ts))
-        except ValueError:
-            raise BadSignature("bad timestamp")
-        if skew > MAX_SKEW_SECONDS: raise BadSignature("timestamp outside tolerance")
-        if not hmac.compare_digest(self._sign(ts, body), sig): raise BadSignature("signature mismatch")
-        try:
-            d = json.loads(body)
-            pe = d.get("period_end")
-            return BillingEvent(id=d["id"], type=d["type"], account_id=d["account_id"], plan_code=d.get("plan_code"),
-                                status=d.get("status"), period_end=datetime.fromisoformat(pe) if pe else None)
-        except (ValueError, KeyError, TypeError, AttributeError):
+        if not isinstance(ts, str) or not isinstance(sig, str) or not isinstance(body, (bytes, bytearray)):
+            raise BadSignature("missing or malformed signature headers")
+        if not _SIG_RE.fullmatch(sig) or not (ts.isascii() and ts.isdigit()):
+            raise BadSignature("malformed signature headers")
+        if abs(self._clock() * 1000 - int(ts)) > MAX_SKEW_SECONDS * 1000:
+            raise BadSignature("timestamp outside tolerance")
+        if not hmac.compare_digest(self._sign(ts, bytes(body)).encode(), sig.encode()):
+            raise BadSignature("signature mismatch")
+        d = json.loads(bytes(body).decode("utf-8"))
+        if not isinstance(d, dict): raise BadSignature("malformed payload")
+        eid, etype, acct = d["id"], d["type"], d["account_id"]
+        plan, status, pe = d.get("plan_code"), d.get("status"), d.get("period_end")
+        if (not isinstance(eid, str) or etype not in _STATUS or not isinstance(acct, str)
+                or not (plan is None or isinstance(plan, str)) or not (status is None or isinstance(status, str))
+                or not (pe is None or isinstance(pe, str))):
             raise BadSignature("malformed payload")
+        period_end = datetime.fromisoformat(pe) if pe else None
+        if period_end is not None and period_end.tzinfo is None: raise BadSignature("malformed payload")
+        return BillingEvent(id=eid, type=etype, account_id=acct, plan_code=plan, status=status, period_end=period_end)
 
     # -- money methods (all fake) -----------------------------------------------------------------------------
     def create_customer(self, account_id: str, email: str) -> str:
@@ -73,7 +89,7 @@ class PlaceholderProvider:
 
     def report_usage(self, account_id: str, qty: int, idempotency_key: str) -> None:
         if self._db is None:
-            self._reported.add(idempotency_key); return
+            self._reported.setdefault(idempotency_key, qty); return
         from sqlalchemy import text
         with self._db.system() as c:
             c.execute(text("SELECT billing_usage_report(:k, :a, :q)"), {"k": idempotency_key, "a": account_id, "q": qty})

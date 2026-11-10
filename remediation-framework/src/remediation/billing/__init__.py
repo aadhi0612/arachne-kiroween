@@ -17,6 +17,12 @@ def build_provider(settings=None, secrets=None, db=None) -> BillingProvider:
     if kind == "placeholder":
         if is_prod(settings): raise ConfigError("BILLING_PROVIDER=placeholder is not allowed when PROFILE=prod")
         from .placeholder import PlaceholderProvider
-        secret = secrets.get(settings.get("BILLING_WEBHOOK_SECRET_NAME", "billing_webhook_secret"))
-        return PlaceholderProvider(secret.encode(), db=db)
+        name = settings.get("BILLING_WEBHOOK_SECRET_NAME", "billing_webhook_secret")
+        try:
+            secret = secrets.get(name)
+        except Exception as e:      # no secret store, or the secret is absent
+            raise ConfigError(f"billing webhook secret {name!r} is unavailable") from e
+        if not isinstance(secret, str) or not secret.strip():
+            raise ConfigError(f"billing webhook secret {name!r} is empty")
+        return PlaceholderProvider(secret.strip().encode(), db=db)
     raise ConfigError(f"unknown BILLING_PROVIDER {kind!r}")
