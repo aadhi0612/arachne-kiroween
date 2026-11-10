@@ -4,7 +4,7 @@ from pathlib import Path
 import pytest
 from sqlalchemy import text
 from sqlalchemy.exc import DBAPIError
-from billing_contract import run_contract
+from billing_contract import ContractHooks, run_contract
 from remediation.billing import (BadSignature, ConfigError, NullProvider, PaymentsNotEnabled, build_provider)
 from remediation.billing.placeholder import PlaceholderProvider
 from remediation.secrets import SecretNotFound
@@ -21,17 +21,76 @@ class _Secrets:
 
 
 def test_contract_in_memory():
-    run_contract(lambda: PlaceholderProvider(SECRET))
+    run_contract(lambda: PlaceholderProvider(SECRET),
+                 ContractHooks(usage_count=lambda p, k: int(k in p._reported)))
+
+
+class _BodyOnlyMac(PlaceholderProvider):
+    """Broken: the MAC does not cover the timestamp."""
+    def _sign(self, ts, body):
+        return super()._sign("", body)
+
+
+class _AcceptsAnySignature(PlaceholderProvider):
+    """Broken: signature is never checked."""
+    def parse_webhook(self, headers, body):
+        h = {k.lower(): v for k, v in headers.items()}
+        if "x-placeholder-timestamp" in h: h["x-placeholder-signature"] = self._sign(h["x-placeholder-timestamp"], body)
+        return super().parse_webhook(h, body)
+
+
+class _RaisesOnNonAscii(PlaceholderProvider):
+    """Broken: leaks TypeError on a non-ASCII signature."""
+    def parse_webhook(self, headers, body):
+        import hmac
+        hmac.compare_digest(headers.get("x-placeholder-signature", ""), "x")
+        return super().parse_webhook(headers, body)
+
+
+class _CountsEveryReport(PlaceholderProvider):
+    def report_usage(self, account_id, qty, idempotency_key):
+        self._n = getattr(self, "_n", {}); self._n[idempotency_key] = self._n.get(idempotency_key, 0) + 1
+
+
+@pytest.mark.parametrize("broken", [_BodyOnlyMac, _AcceptsAnySignature, _RaisesOnNonAscii])
+def test_contract_fails_for_broken_providers(broken):
+    with pytest.raises(AssertionError):
+        run_contract(lambda: broken(SECRET))
+
+
+def test_contract_fails_for_non_idempotent_usage():
+    with pytest.raises(AssertionError, match="idempotent"):
+        run_contract(lambda: _CountsEveryReport(SECRET), ContractHooks(usage_count=lambda p, k: p._n.get(k, 0)))
+
+
+def test_validly_signed_but_malformed_payloads_raise_only_bad_signature():
+    import json
+    from datetime import datetime
+    p = PlaceholderProvider(SECRET)
+    good = {"id": "e1", "type": "payment.failed", "account_id": "a", "plan_code": None, "status": "past_due", "period_end": None}
+    bodies = [b"not json", b"\xff\xfe", b"[]", b"null", json.dumps({**good, "id": 5}).encode(),
+              json.dumps({**good, "type": "nope"}).encode(), json.dumps({k: v for k, v in good.items() if k != "id"}).encode(),
+              json.dumps({**good, "period_end": "2026-01-01T00:00:00"}).encode(),     # naive
+              json.dumps({**good, "period_end": "garbage"}).encode(), json.dumps({**good, "plan_code": 3}).encode()]
+    now = datetime.now()
+    for b in bodies:
+        ts = str(int(now.timestamp() * 1000))
+        with pytest.raises(BadSignature):
+            p.parse_webhook({"X-Placeholder-Timestamp": ts, "X-Placeholder-Signature": p._sign(ts, b)}, b)
 
 
 def test_contract_db_backed_usage_idempotent(db, pg_urls):
-    run_contract(lambda: PlaceholderProvider(SECRET, db=db))
-    p, k = PlaceholderProvider(SECRET, db=db), f"k-{uuid.uuid4()}"
-    a = _mk(db)
-    p.report_usage(a, 2, k); p.report_usage(a, 2, k)
     from sqlalchemy import create_engine
-    with create_engine(pg_urls[0]).connect() as c:      # owner: rem_app has no read grant on this table
-        assert c.execute(text("SELECT count(*) FROM billing_usage_reports WHERE idempotency_key=:k"), {"k": k}).scalar() == 1
+    owner = create_engine(pg_urls[0])      # rem_app has no read grant on the reports table
+
+    def count(p, k):
+        with owner.connect() as c:
+            return c.execute(text("SELECT count(*) FROM billing_usage_reports WHERE idempotency_key=:k"), {"k": k}).scalar()
+    try:
+        # the table has an FK-free account_id, but the contract's random account id is fine
+        run_contract(lambda: PlaceholderProvider(SECRET, db=db), ContractHooks(usage_count=count))
+    finally:
+        owner.dispose()
 
 
 def test_wrong_secret_rejected():
@@ -61,6 +120,18 @@ def test_build_provider_selection():
         build_provider({"BILLING_PROVIDER": "placeholder"}, _Secrets())
     with pytest.raises(ConfigError):
         build_provider({"BILLING_PROVIDER": "bogus", "PROFILE": "dev"}, _Secrets())
+    dev = {"BILLING_PROVIDER": "placeholder", "PROFILE": "dev"}
+
+    class Blank:
+        def __init__(self, v): self.v = v
+        def get(self, name): return self.v
+    with pytest.raises(ConfigError):
+        build_provider(dev, None)
+    for v in ("", "   \n"):
+        with pytest.raises(ConfigError):
+            build_provider(dev, Blank(v))
+    with pytest.raises(ConfigError):
+        build_provider({**dev, "BILLING_WEBHOOK_SECRET_NAME": "missing"}, _Secrets())
 
 
 def test_no_processor_named_outside_placeholder():
@@ -80,10 +151,21 @@ def _mk(db):
     return aid
 
 
-def _apply(db, a, ts, status="active", plan="weaver"):
+def _apply(db, a, ts, status="active", plan="weaver", eid="e0"):
     with db.system() as c:
-        return c.execute(text("SELECT billing_apply_subscription(:a,:p,:s,now(),'sub_1',:t,NULL)"),
-                         {"a": a, "p": plan, "s": status, "t": ts}).scalar()
+        return c.execute(text("SELECT billing_apply_subscription(:a,:p,:s,now(),'sub_1',:t,:e,NULL)"),
+                         {"a": a, "p": plan, "s": status, "t": ts, "e": eid}).scalar()
+
+
+def test_same_instant_events_order_by_event_id(db):
+    a = _mk(db)
+    t = "2026-01-02T00:00:00.123Z"
+    assert _apply(db, a, t, "active", eid="e1") is True
+    assert _apply(db, a, t, "past_due", eid="e2") is True       # same instant, later id: applies
+    assert _apply(db, a, t, "active", eid="e1") is False        # replay of the older: ignored
+    assert _apply(db, a, t, "past_due", eid="e2") is False      # exact replay: ignored
+    with db.account(a) as c:
+        assert c.execute(text("SELECT status FROM subscriptions")).scalar() == "past_due"
 
 
 def test_subscription_rls_and_ordering(db):
@@ -123,8 +205,10 @@ def test_event_inbox_idempotent_and_closed(db):
     eid = f"evt_{uuid.uuid4()}"
     with db.system() as c:
         assert c.execute(text("SELECT billing_record_event('placeholder',:e,CAST(:p AS jsonb))"), {"e": eid, "p": '{"a": 1}'}).scalar() is True
-        assert c.execute(text("SELECT billing_record_event('placeholder',:e,CAST(:p AS jsonb))"), {"e": eid, "p": '{"a": 2}'}).scalar() is False
+        # recorded but not processed (e.g. a crash before processing): a provider retry must be handed the event again
+        assert c.execute(text("SELECT billing_record_event('placeholder',:e,CAST(:p AS jsonb))"), {"e": eid, "p": '{"a": 2}'}).scalar() is True
         c.execute(text("SELECT billing_mark_event_processed('placeholder',:e)"), {"e": eid})
+        assert c.execute(text("SELECT billing_record_event('placeholder',:e,CAST(:p AS jsonb))"), {"e": eid, "p": '{"a": 3}'}).scalar() is False
     for sql in ("SELECT count(*) FROM billing_events",
                 "INSERT INTO billing_events(provider,event_id,payload) VALUES ('p','e','{}')"):
         with pytest.raises(DBAPIError, match="permission denied"):
@@ -136,13 +220,13 @@ def test_definers_refuse_person_scope_and_rem_app_cannot_write(db):
     a = _mk(db)
     calls = ["billing_upsert_customer(:a,'p','c')", "billing_record_event('p','e1','{}')", "billing_mark_event_processed('p','e1')",
              "billing_record_invoice(:a,'i1',1,'USD','paid',NULL)", "billing_usage_report('k1',:a,1)",
-             "billing_apply_subscription(:a,'weaver','active',now(),'s',now(),NULL)"]
+             "billing_apply_subscription(:a,'weaver','active',now(),'s',now(),'e',NULL)"]
     for call in calls:
         with pytest.raises(DBAPIError, match="system scope required"):
             with db.account(a) as c:
                 c.execute(text(f"SELECT {call}"), {"a": a})
     for sql in ("INSERT INTO billing_customers(account_id,provider,provider_customer_id) VALUES (:a,'p','c')",
-                "INSERT INTO subscriptions(account_id,plan_code,status,provider_event_ts) VALUES (:a,'king','active',now())",
+                "INSERT INTO subscriptions(account_id,plan_code,status,provider_event_ts,last_event_id) VALUES (:a,'king','active',now(),'e')",
                 "INSERT INTO invoices(account_id,provider_invoice_id,amount_minor,currency,status) VALUES (:a,'i',1,'USD','paid')",
                 "INSERT INTO billing_usage_reports(idempotency_key,account_id,qty) VALUES ('k',:a,1)"):
         with pytest.raises(DBAPIError, match="permission denied"):
