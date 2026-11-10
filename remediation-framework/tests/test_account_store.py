@@ -47,11 +47,30 @@ def test_same_email_two_providers_one_account(acc, db):
     assert len(_memberships(db, a.id)) == 1  # linking does not create a second personal org
 
 
-def test_gmail_variants_link_to_one_account(acc):
+def test_linking_uses_exact_email_case_insensitive(acc):
     local = f"jo{uuid.uuid4().hex[:8]}"
     a = acc.sign_in("github", _sub(), f"{local}@gmail.com", True, "J")
-    b = acc.sign_in("google", _sub(), f"{local[0].upper()}.{local[1:]}+x@googlemail.com", True, "J")
-    assert a.id == b.id
+    assert acc.sign_in("google", _sub(), f" {local.upper()}@Gmail.com ", True, "J").id == a.id
+    # dedup variants are different mailboxes for linking purposes
+    assert acc.sign_in("google", _sub(), f"{local[0]}.{local[1:]}@gmail.com", True, "J").id != a.id
+    assert acc.sign_in("gitlab", _sub(), f"{local}+x@googlemail.com", True, "J").id != a.id
+
+
+def test_plus_tag_does_not_link_or_accept_but_shares_allowance_key(acc, db):
+    base = f"bob{uuid.uuid4().hex[:8]}"
+    bob = acc.sign_in("github", _sub(), f"{base}@corp.com", True, "Bob")
+    tagged = acc.sign_in("google", _sub(), f"{base}+x@corp.com", True, "Bob")
+    assert tagged.id != bob.id
+    assert tagged.email_norm == bob.email_norm  # same dedup key
+    owner = acc.sign_in("github", _sub(), _email(), True, "O")
+    tok = acc.invite(owner.personal_tenant_id, owner.id, f"{base}@corp.com", "member")
+    with pytest.raises(InviteInvalid):
+        acc.accept_invite(tagged.id, tok)
+    assert _role(db, owner.personal_tenant_id, tagged.id) is None
+    assert acc.accept_invite(bob.id, tok) == owner.personal_tenant_id
+    # deleting bob@ tombstones the dedup email key, which blocks a fresh bob+y@ sign-up this month
+    acc.delete_account(bob.id)
+    assert acc.sign_in("gitlab", _sub(), f"{base}+y@corp.com", True, "Bob").reset_blocked_until is not None
 
 
 def test_same_identity_signs_in_to_same_account(acc):
@@ -112,12 +131,16 @@ def test_create_org_owner_membership(acc, db):
     assert len(_memberships(db, a.id)) == 2
 
 
-def test_create_org_name_taken(acc):
+def test_org_names_are_per_owner_labels(acc, db):
     a = acc.sign_in("github", _sub(), _email(), True, "A")
-    n = f"org-{uuid.uuid4()}"
-    acc.create_org(a.id, n)
-    with pytest.raises(AccountError):
-        acc.create_org(a.id, n)
+    b = acc.sign_in("github", _sub(), _email(), True, "B")
+    ta, tb = acc.create_org(a.id, "Acme"), acc.create_org(b.id, "Acme")
+    assert ta != tb
+    assert acc.create_org(a.id, "Acme") != ta  # the same owner may reuse a label too
+    assert tb not in _memberships(db, a.id) and ta not in _memberships(db, b.id)
+    with db.tenant(ta) as c:
+        assert [str(r[0]) for r in c.execute(text("SELECT id FROM tenants"))] == [ta]
+        assert {str(r[0]) for r in c.execute(text("SELECT account_id FROM memberships"))} == {a.id}
 
 
 def _org_with(acc, roles):
@@ -312,16 +335,16 @@ def test_stale_tombstone_refreshed_on_new_deletion(acc, db):
 # ---- SECURITY DEFINER functions: cross-tenant safety
 
 def test_lookup_functions_return_only_live_ids(acc, db):
-    s, e = _sub(), _email()
+    s, e = _sub(), _email()  # _email() is already lower-case, i.e. the exact form
     a = acc.sign_in("github", s, e, True, "A")
     with db.system() as c:
         assert str(c.execute(text("SELECT account_by_identity('github', :s)"), {"s": s}).scalar()) == a.id
-        assert str(c.execute(text("SELECT account_by_email_norm(:e)"), {"e": e}).scalar()) == a.id
+        assert str(c.execute(text("SELECT account_by_email(:e)"), {"e": e}).scalar()) == a.id
         assert c.execute(text("SELECT account_by_identity('github', 'nope')")).scalar() is None
-        assert c.execute(text("SELECT account_by_email_norm('nobody@x.io')")).scalar() is None
+        assert c.execute(text("SELECT account_by_email('nobody@x.io')")).scalar() is None
     acc.delete_account(a.id)
     with db.system() as c:
-        assert c.execute(text("SELECT account_by_email_norm(:e)"), {"e": e}).scalar() is None
+        assert c.execute(text("SELECT account_by_email(:e)"), {"e": e}).scalar() is None
         assert c.execute(text("SELECT count(*) FROM accounts")).scalar() == 0  # RLS still hides tables
 
 
@@ -358,3 +381,38 @@ def test_purge_function_cannot_delete_current_month(db):
         c.execute(text("INSERT INTO identity_tombstones(key_hash, period) VALUES (:k, :p)"), {"k": k, "p": today})
         c.execute(text("SELECT purge_identity_tombstones(date '2999-01-01')"))
         assert c.execute(text("SELECT count(*) FROM identity_tombstones WHERE key_hash=:k"), {"k": k}).scalar() == 1
+
+
+def test_accept_invitation_refused_for_frozen_org(acc, db):
+    owner = acc.sign_in("github", _sub(), _email(), True, "O")
+    t = acc.create_org(owner.id, f"org-{uuid.uuid4()}")
+    e = _email("frz")
+    tok = acc.invite(t, owner.id, e, "admin")
+    joiner = acc.sign_in("github", _sub(), e, True, "J")
+    acc.delete_account(owner.id)
+    assert acc.is_frozen(t)
+    with pytest.raises(InviteInvalid):
+        acc.accept_invite(joiner.id, tok)
+    assert _role(db, t, joiner.id) is None
+
+
+def test_link_racing_delete_re_resolves(acc, db, monkeypatch):
+    e = _email("race")
+    victim = acc.sign_in("github", _sub(), e, True, "V")
+    real_link, calls = AccountStore._link, []
+
+    def link_after_delete(self, aid, provider, subject):  # the account is deleted between lookup and link
+        if not calls:
+            acc.delete_account(aid)
+        calls.append(aid)
+        return real_link(self, aid, provider, subject)
+
+    monkeypatch.setattr(AccountStore, "_link", link_after_delete)
+    s = _sub()
+    fresh = acc.sign_in("google", s, e, True, "V")
+    assert calls == [victim.id]  # link refused once, then a new account was created rather than resurrecting
+    assert fresh.id != victim.id and fresh.reset_blocked_until is not None
+    with db.account(victim.id) as c:
+        assert c.execute(text("SELECT count(*) FROM identities")).scalar() == 0
+    with db.account(fresh.id) as c:
+        assert [r[0] for r in c.execute(text("SELECT subject FROM identities"))] == [s]
