@@ -7,12 +7,12 @@ from fastapi.responses import HTMLResponse, JSONResponse
 from pydantic import BaseModel
 from sqlalchemy import text
 from .. import obs, webhooks, evidence
-from ..auth import AuthError, TokenValidator, bearer_from_header, protected_resource_metadata, Principal
+from ..auth import AuthError, TokenValidator, bearer_from_header, protected_resource_metadata, Principal, SCOPES
 from ..service import Service, NotApproved, NotFound
+from .auth_routes import BrowserAuth, auth_router
 from ..secrets import tenant_secret_name, SecretNotFound
 
 log = logging.getLogger("remediation.api")
-SCOPES = ["findings:read", "projects:read", "projects:write", "jobs:read", "jobs:submit", "approvals:decide", "pr:open"]
 UI = (Path(__file__).parent / "ui.html")
 
 
@@ -35,7 +35,8 @@ class DecisionIn(BaseModel):
     note: str = ""
 
 
-def create_app(svc: Service, validator: TokenValidator, resource: str, secrets, issuer_public: str = "") -> FastAPI:
+def create_app(svc: Service, validator: TokenValidator, resource: str, secrets, issuer_public: str = "",
+               browser_auth: BrowserAuth | None = None) -> FastAPI:
     app = FastAPI(title="Remediation Workbench", docs_url=None, redoc_url=None, openapi_url=None)
 
     @app.middleware("http")
@@ -55,11 +56,22 @@ def create_app(svc: Service, validator: TokenValidator, resource: str, secrets, 
         h = {"WWW-Authenticate": f'Bearer error="{e.error}", resource_metadata="{resource}/.well-known/oauth-protected-resource"'} if e.status == 401 else {}
         return JSONResponse({"error": e.error, "detail": str(e)}, e.status, headers=h)
 
+    def authenticate(request: Request) -> Principal:
+        """A bearer token when an Authorization header is present (CSRF-exempt, unchanged); otherwise the browser
+        session cookie, whose mutating requests must carry the session's x-csrf-token."""
+        authz = request.headers.get("authorization")
+        if browser_auth is not None and not authz and browser_auth.has_session_cookie(request):
+            return browser_auth.principal(request)
+        return validator.validate(bearer_from_header(authz))
+
     def need(*scopes):
         def dep(request: Request) -> Principal:
-            p = validator.validate(bearer_from_header(request.headers.get("authorization")))
+            p = authenticate(request)
             p.require(*scopes); obs.tenant_ctx.set(p.tenant); return p
         return Depends(dep)
+
+    if browser_auth is not None:
+        app.include_router(auth_router(browser_auth))
 
     # ---- public: health, metadata, UI shell (no data)
     @app.get("/healthz")

@@ -46,12 +46,36 @@ def build_validator(env=os.environ) -> TokenValidator:
     return TokenValidator(env["OIDC_ISSUER"], env["OAUTH_AUDIENCE"], jwks_uri=env["OIDC_JWKS_URI"], tenant_claim=env.get("OIDC_TENANT_CLAIM", "tenant_id"))
 
 
+def build_browser_auth(db, secrets, env=os.environ):
+    """Browser login (OIDC code flow + sessions), enabled only when OIDC_CLIENT_ID is set. The login-state cookie key
+    and the identity-hash salt come from the secret store by name; the client secret is optional (public client)."""
+    if not env.get("OIDC_CLIENT_ID"):
+        return None
+    import hashlib
+    import httpx
+    from .accounts.sessions import SessionStore, DEFAULT_TTL_SECONDS
+    from .accounts.store import AccountStore
+    from .api.auth_routes import BrowserAuth, OIDCClient, cookie_secure_from_env
+    issuer = env["OIDC_ISSUER"]
+    secret_name = env.get("OIDC_CLIENT_SECRET_NAME")
+    oidc = OIDCClient(issuer=issuer, client_id=env["OIDC_CLIENT_ID"], authorize_url=env["OIDC_AUTHORIZE_URL"],
+                      token_url=env["OIDC_TOKEN_URL"],
+                      redirect_uri=env.get("OIDC_REDIRECT_URI", env["PUBLIC_URL"].rstrip("/") + "/auth/callback"),
+                      http=httpx.Client(timeout=10), jwks_uri=env["OIDC_JWKS_URI"],
+                      client_secret=secrets.get(secret_name) if secret_name else None)
+    state_key = hashlib.sha256(secrets.get(env.get("SESSION_STATE_KEY_SECRET", "session_state_key")).encode()).digest()
+    salt = secrets.get(env.get("ACCOUNT_SALT_SECRET", "account_identity_salt")).encode()
+    return BrowserAuth(oidc=oidc, sessions=SessionStore(db, int(env.get("SESSION_TTL_SECONDS", DEFAULT_TTL_SECONDS))),
+                       accounts=AccountStore(db, salt), state_key=state_key, cookie_secure=cookie_secure_from_env(env))
+
+
 def api_app():
     from .api.app import create_app
     from .obs import setup_logging
     setup_logging(os.environ.get("LOG_LEVEL", "INFO"))
     svc, secrets = build_service()
-    return create_app(svc, build_validator(), os.environ["PUBLIC_URL"], secrets)
+    return create_app(svc, build_validator(), os.environ["PUBLIC_URL"], secrets,
+                      browser_auth=build_browser_auth(svc.db, secrets))
 
 
 def mcp_app():
