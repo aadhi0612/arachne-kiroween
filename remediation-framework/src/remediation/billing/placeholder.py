@@ -1,0 +1,82 @@
+"""Placeholder billing provider for development and tests: a fake gateway that signs and verifies its own webhooks
+(HMAC-SHA256 over `<timestamp>.<raw body>`). Never selectable in production (see build_provider)."""
+from __future__ import annotations
+import hashlib
+import hmac
+import json
+import time
+import uuid
+from datetime import datetime, timedelta, timezone
+from typing import Callable, Mapping
+from .provider import BadSignature, BillingEvent, CheckoutSession
+
+SIG_HEADER = "x-placeholder-signature"
+TS_HEADER = "x-placeholder-timestamp"
+MAX_SKEW_SECONDS = 300
+PERIOD_DAYS = 30
+_BASE = "https://billing.placeholder.invalid"
+_STATUS = {"checkout.completed": "active", "payment.failed": "past_due", "subscription.canceled": "canceled"}
+
+
+class PlaceholderProvider:
+    name = "placeholder"
+
+    def __init__(self, secret: bytes, db=None, clock: Callable[[], float] = time.time):
+        if not secret: raise ValueError("secret required")
+        self._secret, self._db, self._clock = secret, db, clock
+        self._reported: set[str] = set()      # used when no db is given
+
+    # -- signing ------------------------------------------------------------------------------------------------
+    def _sign(self, ts: str, body: bytes) -> str:
+        return hmac.new(self._secret, ts.encode() + b"." + body, hashlib.sha256).hexdigest()
+
+    def simulate(self, event_type: str, account_id: str, plan_code: str | None = None, now: datetime | None = None,
+                 event_id: str | None = None) -> tuple[dict[str, str], bytes]:
+        """Build a signed webhook as the fake gateway would send it: (headers, raw body)."""
+        if event_type not in _STATUS: raise ValueError(f"unknown event type {event_type}")
+        now = now or datetime.fromtimestamp(self._clock(), timezone.utc)
+        body = json.dumps({"id": event_id or f"evt_{uuid.uuid4().hex}", "type": event_type, "account_id": str(account_id),
+                           "plan_code": plan_code, "status": _STATUS[event_type],
+                           "period_end": (now + timedelta(days=PERIOD_DAYS)).isoformat() if event_type == "checkout.completed" else None,
+                           }, sort_keys=True).encode()
+        ts = str(int(now.timestamp()))
+        return {TS_HEADER: ts, SIG_HEADER: self._sign(ts, body)}, body
+
+    def parse_webhook(self, headers: Mapping[str, str], body: bytes) -> BillingEvent:
+        h = {k.lower(): v for k, v in headers.items()}
+        ts, sig = h.get(TS_HEADER), h.get(SIG_HEADER)
+        if not ts or not sig: raise BadSignature("missing signature headers")
+        try:
+            skew = abs(self._clock() - int(ts))
+        except ValueError:
+            raise BadSignature("bad timestamp")
+        if skew > MAX_SKEW_SECONDS: raise BadSignature("timestamp outside tolerance")
+        if not hmac.compare_digest(self._sign(ts, body), sig): raise BadSignature("signature mismatch")
+        try:
+            d = json.loads(body)
+            pe = d.get("period_end")
+            return BillingEvent(id=d["id"], type=d["type"], account_id=d["account_id"], plan_code=d.get("plan_code"),
+                                status=d.get("status"), period_end=datetime.fromisoformat(pe) if pe else None)
+        except (ValueError, KeyError, TypeError, AttributeError):
+            raise BadSignature("malformed payload")
+
+    # -- money methods (all fake) -----------------------------------------------------------------------------
+    def create_customer(self, account_id: str, email: str) -> str:
+        return f"plc_{account_id}"
+
+    def start_checkout(self, account_id: str, plan_code: str, success_url: str, cancel_url: str) -> CheckoutSession:
+        sid = f"cs_{uuid.uuid4().hex}"
+        return CheckoutSession(url=f"{_BASE}/checkout/{sid}?plan={plan_code}", id=sid)
+
+    def portal_url(self, account_id: str, return_url: str) -> str:
+        return f"{_BASE}/portal/{account_id}"
+
+    def report_usage(self, account_id: str, qty: int, idempotency_key: str) -> None:
+        if self._db is None:
+            self._reported.add(idempotency_key); return
+        from sqlalchemy import text
+        with self._db.system() as c:
+            c.execute(text("SELECT billing_usage_report(:k, :a, :q)"), {"k": idempotency_key, "a": account_id, "q": qty})
+
+    def cancel(self, account_id: str) -> None:
+        return None     # the cancellation itself arrives as a subscription.canceled webhook (simulate)
