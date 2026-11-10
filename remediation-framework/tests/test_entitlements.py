@@ -107,15 +107,83 @@ def test_repos_in_orgs_owned_by_others_do_not_count(ent, acc, db):
     assert ent.can(guest.id, "connect_repo", tenant_id=guest.personal_tenant_id).allowed
 
 
-def test_seat_limit_hatchling_and_warden(ent, acc, pg_urls):
-    a, g = _mk(acc), _mk(acc)
+def _email():
+    return f"i{uuid.uuid4().hex[:10]}@example.com"
+
+
+def _owner_sql(pg_urls, sql, **kw):
+    e = create_engine(pg_urls[0])
+    with e.begin() as c:
+        c.execute(text(sql), kw)
+    e.dispose()
+
+
+def test_solo_hatchling_owner_cannot_invite(ent, acc):
+    a = _mk(acc)
+    d = ent.can(a.id, "invite_member", tenant_id=a.personal_tenant_id)
+    assert (d.allowed, d.code) == (False, "seat_limit") and d.detail["used"] == 1 and d.detail["limit"] == 1
+
+
+def test_warden_allows_invites_until_its_limit(ent, acc, pg_urls, db):
+    a = _mk(acc)
+    _set_plan(pg_urls, a.id, "warden")
+    with db.system() as c:
+        limit = c.execute(text("SELECT seat_limit FROM plans WHERE code='warden'")).scalar()
     t = a.personal_tenant_id
-    assert ent.can(a.id, "invite_member", tenant_id=t).allowed
-    acc.accept_invite(g.id, acc.invite(t, a.id, g.email, "member"))
+    for _ in range(limit - 1):  # the owner already holds one seat
+        assert ent.can(a.id, "invite_member", tenant_id=t).allowed
+        acc.invite(t, a.id, _email(), "member")
     d = ent.can(a.id, "invite_member", tenant_id=t)
     assert (d.allowed, d.code) == (False, "seat_limit")
-    _set_plan(pg_urls, a.id, "warden")
-    assert ent.can(a.id, "invite_member", tenant_id=t).allowed
+
+
+def test_pending_invite_counts_and_accepted_not_double_counted(ent, acc, pg_urls):
+    a, g = _mk(acc), _mk(acc)
+    _set_plan(pg_urls, a.id, "weaver")
+    _owner_sql(pg_urls, "UPDATE plans SET seat_limit = 3 WHERE code = 'weaver'")
+    try:
+        t = a.personal_tenant_id
+        tok = acc.invite(t, a.id, g.email, "member")
+        assert ent.can(a.id, "invite_member", tenant_id=t).allowed  # owner + pending = 2 < 3
+        acc.accept_invite(g.id, tok)  # pending became a member: still 2 seats
+        assert ent.can(a.id, "invite_member", tenant_id=t).allowed
+        acc.invite(t, a.id, _email(), "member")
+        assert ent.can(a.id, "invite_member", tenant_id=t).code == "seat_limit"  # 3
+    finally:
+        _owner_sql(pg_urls, "UPDATE plans SET seat_limit = 1 WHERE code = 'weaver'")
+
+
+def test_expired_invite_not_counted(ent, acc, pg_urls):
+    a = _mk(acc)
+    _set_plan(pg_urls, a.id, "weaver")
+    t = a.personal_tenant_id
+    acc.invite(t, a.id, _email(), "member")
+    assert ent.can(a.id, "invite_member", tenant_id=t).code == "seat_limit"  # weaver limit 1: owner + pending
+    _owner_sql(pg_urls, "UPDATE invitations SET expires_at = now() - interval '1 day' WHERE tenant_id = :t", t=t)
+    _owner_sql(pg_urls, "UPDATE plans SET seat_limit = 2 WHERE code = 'weaver'")
+    try:
+        assert ent.can(a.id, "invite_member", tenant_id=t).allowed  # 1 seat used, expired invite ignored
+    finally:
+        _owner_sql(pg_urls, "UPDATE plans SET seat_limit = 1 WHERE code = 'weaver'")
+
+
+def test_person_in_two_owned_orgs_and_repeat_invites_count_once(ent, acc, pg_urls):
+    a, g = _mk(acc), _mk(acc)
+    _set_plan(pg_urls, a.id, "weaver")
+    _owner_sql(pg_urls, "UPDATE plans SET seat_limit = 3 WHERE code = 'weaver'")
+    try:
+        org = acc.create_org(a.id, "second")
+        for t in (a.personal_tenant_id, org):
+            acc.accept_invite(g.id, acc.invite(t, a.id, g.email, "member"))
+        dup = _email()
+        acc.invite(a.personal_tenant_id, a.id, dup, "member")
+        acc.invite(org, a.id, dup, "member")
+        acc.invite(org, a.id, g.email, "viewer")  # member also invited again: not a new seat
+        # owner + g (in both orgs) + dup (invited twice) = 3
+        d = ent.can(a.id, "invite_member", tenant_id=org)
+        assert (d.code, d.detail["used"]) == ("seat_limit", 3)
+    finally:
+        _owner_sql(pg_urls, "UPDATE plans SET seat_limit = 1 WHERE code = 'weaver'")
 
 
 def test_set_mode_auto_locked_on_hatchling_allowed_on_warden(ent, acc, pg_urls):
