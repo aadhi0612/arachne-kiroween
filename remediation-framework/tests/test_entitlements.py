@@ -220,3 +220,12 @@ def test_allowance_shared_across_email_variants(ent, led, acc):
 def test_unknown_action_rejected(ent, acc):
     with pytest.raises(ValueError):
         ent.can(_mk(acc).id, "nope")
+
+
+def test_metered_plan_at_allowance_is_plain_quota_exhausted_once_payments_are_enabled(ent, led, acc, pg_urls):
+    a = _mk(acc)
+    _set_plan(pg_urls, a.id, "weaver")
+    for _ in range(25):
+        j = str(uuid.uuid4()); led.reserve(a.id, j, NOW); led.consume(a.id, j, NOW)
+    ent.payments_enabled = True
+    assert ent.can(a.id, "submit_job", now=NOW).code == "quota_exhausted"

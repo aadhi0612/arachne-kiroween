@@ -74,7 +74,8 @@ class PlaceholderProvider:
             raise BadSignature("malformed payload")
         period_end = datetime.fromisoformat(pe) if pe else None
         if period_end is not None and period_end.tzinfo is None: raise BadSignature("malformed payload")
-        return BillingEvent(id=eid, type=etype, account_id=acct, plan_code=plan, status=status, period_end=period_end)
+        return BillingEvent(id=eid, type=etype, account_id=acct, plan_code=plan, status=status, period_end=period_end,
+                            occurred_at=datetime.fromtimestamp(int(ts) / 1000, timezone.utc))
 
     # -- money methods (all fake) -----------------------------------------------------------------------------
     def create_customer(self, account_id: str, email: str) -> str:

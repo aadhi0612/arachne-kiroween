@@ -259,5 +259,5 @@ def test_migration_0007_down_up(pg_urls, db):
     finally:
         command.upgrade(cfg, "head")
     with db.system() as c:
-        assert c.execute(text(q)).scalar() == 6
+        assert c.execute(text(q)).scalar() == 9      # six from 0007 plus three plan-sync functions from 0008
         assert c.execute(text("SELECT to_regclass('public.billing_events')")).scalar() is not None

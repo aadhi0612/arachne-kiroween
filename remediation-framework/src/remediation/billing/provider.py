@@ -31,6 +31,7 @@ class BillingEvent:
     plan_code: str | None = None
     status: str | None = None
     period_end: datetime | None = None
+    occurred_at: datetime | None = None     # when the provider says it happened: the subscription ordering key
 
 
 class BillingProvider(Protocol):

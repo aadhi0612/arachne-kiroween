@@ -1,0 +1,314 @@
+"""Billing service + webhook endpoint against real Postgres, with the placeholder provider as the fake gateway."""
+import json
+import logging
+import uuid
+from datetime import datetime, timedelta, timezone
+from types import SimpleNamespace
+
+import pytest
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
+from sqlalchemy import text
+
+from remediation.api.app import create_app
+from remediation.api.auth_routes import RateLimiter
+from remediation.api.billing_routes import MAX_WEBHOOK_BYTES, billing_router
+from remediation.billing import BadSignature, BillingEvent, NullProvider
+from remediation.billing.placeholder import PlaceholderProvider
+from remediation.billing.service import BillingService, CheckoutUrls
+
+SECRET = b"svc-test-secret"
+T0 = datetime(2026, 11, 10, 12, 0, tzinfo=timezone.utc)
+UTC = timezone.utc
+
+
+class Clock:
+    def __init__(self, t): self.t = t
+    def __call__(self): return self.t
+    def advance(self, **kw): self.t += timedelta(**kw)
+
+
+@pytest.fixture()
+def clock():
+    return Clock(T0)
+
+
+@pytest.fixture()
+def prov():
+    pc = Clock(T0)         # the gateway's own clock: `send` sets it to the moment the event was signed
+    p = PlaceholderProvider(SECRET, clock=lambda: pc.t.timestamp())
+    p.pc = pc
+    return p
+
+
+@pytest.fixture()
+def svc(db, prov, clock):
+    return BillingService(db, prov, clock=clock)
+
+
+def mk(db):
+    aid = str(uuid.uuid4())
+    with db.account(aid) as c:
+        c.execute(text("INSERT INTO accounts(id,email,email_norm,display_name) VALUES (:i,:e,:e,'x')"), {"i": aid, "e": f"{aid}@x.io"})
+    return aid
+
+
+def plan_of(db, aid):
+    with db.account(aid) as c:
+        return c.execute(text("SELECT plan_code FROM account_plans")).scalar()
+
+
+def sub_of(db, aid):
+    with db.account(aid) as c:
+        r = c.execute(text("SELECT plan_code, status FROM subscriptions")).first()
+    return tuple(r) if r else None
+
+
+def send(svc, prov, kind, aid, plan="weaver", at=None, eid=None):
+    prov.pc.t = at or svc.clock()
+    h, b = prov.simulate(kind, aid, plan, now=at, event_id=eid)
+    svc.apply_event(prov.parse_webhook(h, b))
+
+
+@pytest.fixture()
+def owner(pg_urls):
+    from sqlalchemy import create_engine
+    e = create_engine(pg_urls[0])      # rem_app has no read grant on the webhook inbox
+    def q(sql):
+        with e.connect() as c: return c.execute(text(sql)).scalar()
+    yield q
+    e.dispose()
+
+
+def audits(db, aid, action):
+    with db.system() as c:
+        return c.execute(text("SELECT count(*) FROM audit_log WHERE action = :a AND resource = :r"), {"a": action, "r": aid}).scalar()
+
+
+def test_active_sets_plan_and_is_audited(db, svc, prov):
+    a = mk(db)
+    send(svc, prov, "checkout.completed", a, "warden", at=T0)
+    assert plan_of(db, a) == "warden" and sub_of(db, a) == ("warden", "active")
+    assert audits(db, a, "billing.subscription_changed") == 1
+
+
+def test_duplicate_event_applied_once(db, svc, prov, owner):
+    a = mk(db)
+    h, b = prov.simulate("checkout.completed", a, "weaver", now=T0, event_id="evt_dup1")
+    for _ in range(3): svc.apply_event(prov.parse_webhook(h, b))
+    assert audits(db, a, "billing.subscription_changed") == 1
+    assert owner("SELECT count(*) FROM billing_events WHERE event_id='evt_dup1'") == 1
+
+
+def test_out_of_order_canceled_before_older_active_stays_canceled(db, svc, prov, clock):
+    a = mk(db)
+    send(svc, prov, "subscription.canceled", a, "weaver", at=T0 + timedelta(minutes=2), eid="e_cancel")
+    send(svc, prov, "checkout.completed", a, "weaver", at=T0, eid="e_active")        # older, delivered late
+    assert sub_of(db, a) == ("weaver", "canceled")
+    assert plan_of(db, a) in (None, "hatchling")
+    assert audits(db, a, "billing.event_ignored") == 1
+    clock.advance(days=40)
+    svc.sweep()
+    assert plan_of(db, a) in (None, "hatchling")
+
+
+def test_same_instant_orders_by_event_id(db, svc, prov):
+    a = mk(db)
+    send(svc, prov, "checkout.completed", a, at=T0, eid="e2")
+    send(svc, prov, "subscription.canceled", a, at=T0, eid="e1")      # same instant, lower id: stale
+    assert sub_of(db, a) == ("weaver", "active") and plan_of(db, a) == "weaver"
+
+
+def test_past_due_keeps_plan_for_grace_then_reverts(db, svc, prov, clock):
+    a = mk(db)
+    send(svc, prov, "checkout.completed", a, at=T0)
+    clock.advance(days=1)
+    send(svc, prov, "payment.failed", a, at=clock.t)
+    assert sub_of(db, a) == ("weaver", "past_due") and plan_of(db, a) == "weaver"
+    clock.advance(days=6, hours=23)
+    assert svc.sweep() == 0 and plan_of(db, a) == "weaver"
+    clock.advance(hours=2)                       # 7 days + 1h after the failure
+    assert svc.sweep() >= 1 and plan_of(db, a) == "hatchling"
+    assert audits(db, a, "billing.plan_expired") == 1
+
+
+def test_repeated_payment_failure_does_not_extend_grace(db, svc, prov, clock):
+    a = mk(db)
+    send(svc, prov, "checkout.completed", a, at=T0)
+    send(svc, prov, "payment.failed", a, at=T0 + timedelta(days=1))
+    clock.t = T0 + timedelta(days=5)
+    send(svc, prov, "payment.failed", a, at=clock.t)
+    clock.t = T0 + timedelta(days=8, hours=1)
+    svc.sweep()
+    assert plan_of(db, a) == "hatchling"
+
+
+def test_past_due_event_after_grace_applies_hatchling_at_once(db, svc, prov, clock):
+    a = mk(db)
+    send(svc, prov, "checkout.completed", a, at=T0)
+    clock.t = T0 + timedelta(days=10)
+    send(svc, prov, "payment.failed", a, at=T0 + timedelta(days=1))     # delivered very late
+    assert plan_of(db, a) == "hatchling"
+
+
+def test_canceled_keeps_plan_until_period_end(db, svc, prov, clock):
+    a = mk(db)
+    send(svc, prov, "checkout.completed", a, "king", at=T0)               # period_end = T0 + 30d
+    clock.advance(days=2)
+    send(svc, prov, "subscription.canceled", a, "king", at=clock.t)
+    assert sub_of(db, a) == ("king", "canceled") and plan_of(db, a) == "king"
+    clock.t = T0 + timedelta(days=29)
+    assert svc.sweep() == 0 and plan_of(db, a) == "king"
+    clock.t = T0 + timedelta(days=30, minutes=1)
+    assert svc.sweep() == 1 and plan_of(db, a) == "hatchling"
+
+
+def test_reactivation_after_cancel(db, svc, prov, clock):
+    a = mk(db)
+    send(svc, prov, "subscription.canceled", a, "weaver", at=T0)
+    clock.advance(minutes=5)
+    send(svc, prov, "checkout.completed", a, "warden", at=clock.t)
+    assert plan_of(db, a) == "warden"
+    clock.advance(days=60)
+    assert svc.sweep() == 0 and plan_of(db, a) == "warden"
+
+
+def test_crash_between_record_and_process_is_retried(db, svc, prov, monkeypatch, owner):
+    a = mk(db)
+    h, b = prov.simulate("checkout.completed", a, "weaver", now=T0, event_id="evt_crash")
+    ev = prov.parse_webhook(h, b)
+    real = svc._process
+    monkeypatch.setattr(svc, "_process", lambda e: (_ for _ in ()).throw(RuntimeError("boom")))
+    with pytest.raises(RuntimeError): svc.apply_event(ev)
+    assert plan_of(db, a) is None
+    assert owner("SELECT processed_at FROM billing_events WHERE event_id='evt_crash'") is None
+    monkeypatch.setattr(svc, "_process", real)
+    svc.apply_event(prov.parse_webhook(h, b))             # the provider retries
+    assert plan_of(db, a) == "weaver"
+    assert owner("SELECT processed_at FROM billing_events WHERE event_id='evt_crash'") is not None
+
+
+def test_unknown_account_or_plan_is_ignored_and_marked_processed(db, svc, prov, owner):
+    a = mk(db)
+    send(svc, prov, "checkout.completed", a, "no-such-plan", at=T0, eid="evt_badplan")
+    send(svc, prov, "checkout.completed", str(uuid.uuid4()), "weaver", at=T0, eid="evt_noacct")
+    send(svc, prov, "checkout.completed", "not-a-uuid", "weaver", at=T0, eid="evt_badid")
+    assert plan_of(db, a) is None
+    assert owner("SELECT count(*) FROM billing_events WHERE event_id IN ('evt_badplan','evt_noacct','evt_badid') "
+                 "AND processed_at IS NOT NULL") == 3
+
+
+def test_account_plans_not_writable_by_the_app_role(db):
+    a = mk(db)
+    from sqlalchemy.exc import DBAPIError
+    with pytest.raises(DBAPIError):
+        with db.account(a) as c:
+            c.execute(text("SELECT billing_set_plan(CAST(:a AS uuid), 'king')"), {"a": a})     # person scope is refused
+
+
+def test_checkout_customer_and_portal(db, svc):
+    a = mk(db)
+    s = svc.checkout(a, "weaver", CheckoutUrls("https://app/ok", "https://app/no"))
+    assert s.url.startswith("https://")
+    assert svc.portal(a, "https://app/").startswith("https://")
+    with db.account(a) as c:
+        assert c.execute(text("SELECT count(*) FROM billing_customers")).scalar() == 1
+    from remediation.billing.service import UnknownPlan
+    for bad in ("hatchling", "nope"):
+        with pytest.raises(UnknownPlan): svc.checkout(a, bad, CheckoutUrls("https://app/ok", "https://app/no"))
+
+
+# ---- HTTP ----
+@pytest.fixture()
+def client(db, svc, prov):
+    fake = SimpleNamespace(db=db, ledger=None, billing=svc)
+    app = create_app(fake, SimpleNamespace(issuer="x"), "https://api.test", None)
+    return TestClient(app, base_url="https://api.test", raise_server_exceptions=False)
+
+
+def hook(client, prov, aid, kind="checkout.completed", plan="weaver", at=T0, eid=None):
+    h, b = prov.simulate(kind, aid, plan, now=at, event_id=eid)
+    return client.post("/webhooks/billing/placeholder", content=b, headers=h)
+
+
+def test_webhook_applies_and_duplicate_is_200(db, client, prov):
+    a = mk(db)
+    h, b = prov.simulate("checkout.completed", a, "weaver", now=T0, event_id="evt_http1")
+    assert client.post("/webhooks/billing/placeholder", content=b, headers=h).status_code == 200
+    assert client.post("/webhooks/billing/placeholder", content=b, headers=h).status_code == 200
+    assert plan_of(db, a) == "weaver" and audits(db, a, "billing.subscription_changed") == 1
+
+
+def test_webhook_tampered_or_unsigned_is_400_and_no_state_change(db, client, prov):
+    a = mk(db)
+    h, b = prov.simulate("checkout.completed", a, "weaver", now=T0)
+    for headers, body in ((h, b.replace(b"weaver", b"king")), ({}, b), ({**h, "x-placeholder-signature": "0" * 64}, b), (h, b"")):
+        r = client.post("/webhooks/billing/placeholder", content=body, headers=headers)
+        assert r.status_code == 400 and r.json() == {"error": "bad_signature"}
+    assert plan_of(db, a) is None and sub_of(db, a) is None
+
+
+def test_webhook_unknown_provider_404(db, client, prov):
+    assert client.post("/webhooks/billing/other", content=b"{}").status_code == 404
+
+
+def test_webhook_oversize_413(client, prov):
+    r = client.post("/webhooks/billing/placeholder", content=b"x" * (MAX_WEBHOOK_BYTES + 1))
+    assert r.status_code == 413
+    r = client.post("/webhooks/billing/placeholder", content=iter([b"x" * MAX_WEBHOOK_BYTES, b"y"]))     # no content-length
+    assert r.status_code == 413
+
+
+def test_webhook_rate_limited(db, svc, prov):
+    app = FastAPI(); app.include_router(billing_router(svc, lambda r: None, "https://api.test", RateLimiter(rate=2, per=3600)))
+    c = TestClient(app)
+    codes = [c.post("/webhooks/billing/placeholder", content=b"{}").status_code for _ in range(4)]
+    assert codes == [400, 400, 429, 429]
+
+
+def test_webhook_internal_error_is_generic_500_without_leak(db, svc, prov, monkeypatch, caplog):
+    a = mk(db)
+    monkeypatch.setattr(svc, "_process", lambda e: (_ for _ in ()).throw(RuntimeError("SECRET-DETAIL postgres://u:p@h/db")))
+    app = FastAPI(); app.include_router(billing_router(svc, lambda r: None, "https://api.test"))
+    c = TestClient(app, raise_server_exceptions=False)
+    h, b = prov.simulate("checkout.completed", a, "weaver", now=T0)
+    r = c.post("/webhooks/billing/placeholder", content=b, headers=h)
+    assert r.status_code == 500 and r.json() == {"error": "internal"} and "SECRET" not in r.text
+
+
+def test_webhook_non_badsignature_parse_error_is_500(db, svc):
+    class Boom(PlaceholderProvider):
+        def parse_webhook(self, headers, body): raise KeyError("leaky-internal")
+    s = BillingService(db, Boom(SECRET))
+    app = FastAPI(); app.include_router(billing_router(s, lambda r: None, "https://api.test"))
+    r = TestClient(app, raise_server_exceptions=False).post("/webhooks/billing/placeholder", content=b"{}")
+    assert r.status_code == 500 and "leaky" not in r.text
+
+
+def test_null_provider_endpoints_409_and_webhook_404(db):
+    s = BillingService(db, NullProvider())
+    a = mk(db)
+    app = FastAPI(); app.include_router(billing_router(s, lambda r: SimpleNamespace(account_id=a), "https://api.test"))
+    c = TestClient(app, raise_server_exceptions=False)
+    for r in (c.post("/v1/billing/checkout", json={"plan_code": "weaver"}), c.get("/v1/billing/portal")):
+        assert r.status_code == 409 and r.json() == {"error": "payments_not_enabled"}
+    assert c.post("/webhooks/billing/none", content=b"{}").status_code == 404
+    assert c.post("/webhooks/billing/placeholder", content=b"{}").status_code == 404
+
+
+def test_checkout_and_portal_routes(db, svc):
+    a = mk(db)
+    app = FastAPI(); app.include_router(billing_router(svc, lambda r: SimpleNamespace(account_id=a), "https://api.test"))
+    c = TestClient(app, raise_server_exceptions=False)
+    r = c.post("/v1/billing/checkout", json={"plan_code": "weaver"})
+    assert r.status_code == 200 and r.json()["url"].startswith("https://")
+    assert c.post("/v1/billing/checkout", json={"plan_code": "hatchling"}).status_code == 422
+    assert c.get("/v1/billing/portal").json()["url"].startswith("https://")
+
+
+def test_checkout_requires_a_person(db, svc):
+    app = FastAPI(); app.include_router(billing_router(svc, lambda r: SimpleNamespace(account_id=None), "https://api.test"))
+    from remediation.auth import AuthError
+    @app.exception_handler(AuthError)
+    async def h(request, e): return __import__("fastapi").responses.JSONResponse({"error": e.error}, e.status)
+    assert TestClient(app).post("/v1/billing/checkout", json={"plan_code": "weaver"}).status_code == 403

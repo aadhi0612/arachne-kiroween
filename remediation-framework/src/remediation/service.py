@@ -24,6 +24,7 @@ class Service:
         self.registry_url, self.kb_root, self.llm, self.scm = registry_url, kb_root, llm, scm
         self.workspace_root = workspace_root
         self.ledger, self.entitlements = ledger, entitlements     # metering; both None = unmetered (dev/test only)
+        self.billing = None                                       # BillingService, set by bootstrap
 
     # ---- metering (one use = one PR created; see metering/)
     def require(self, account_id, action, tenant):
@@ -61,6 +62,9 @@ class Service:
 
     def reap_usage(self, now=None) -> int:
         """Release stale reservations, never one whose job is still queued or holds a live lease."""
+        if self.billing is not None:                           # plan reversions after grace / period end
+            try: self.billing.sweep()
+            except Exception as e: obs.log(log, logging.ERROR, "billing sweep failed", error=str(e))
         if not self.ledger: return 0
         return self.ledger.reap(now=now, keep=self.q.live_ids())
 
