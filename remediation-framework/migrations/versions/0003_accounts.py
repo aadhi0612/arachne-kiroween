@@ -84,10 +84,21 @@ DECLARE n int; BEGIN
   DELETE FROM identity_tombstones
    WHERE period < least(p_before, date_trunc('month', now() AT TIME ZONE 'UTC')::date);
   GET DIAGNOSTICS n = ROW_COUNT; RETURN n; END $$;
+-- browser sessions are looked up by the SHA-256 of the cookie value before the person is known: only a live,
+-- unrevoked, unexpired session of a live account matches; revocation needs only the hash (the cookie holder)
+CREATE FUNCTION session_lookup(p_id_hash text) RETURNS TABLE(account_id uuid, csrf_token text)
+LANGUAGE sql STABLE SECURITY DEFINER SET search_path = public, pg_temp AS $$
+  SELECT s.account_id, s.csrf_token FROM sessions s JOIN accounts a ON a.id = s.account_id
+   WHERE s.id_hash = p_id_hash AND s.revoked_at IS NULL AND s.expires_at > now() AND a.deleted_at IS NULL $$;
+CREATE FUNCTION session_revoke(p_id_hash text) RETURNS boolean
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = public, pg_temp AS $$ BEGIN
+  UPDATE sessions SET revoked_at = now() WHERE id_hash = p_id_hash AND revoked_at IS NULL;
+  RETURN FOUND; END $$;
 """
 FUNCTION_SIGS = ["account_by_identity(text, text)", "account_by_email(text)",
                  "create_account_with_personal_org(uuid, uuid, text, text, text, text, text, text)",
-                 "accept_invitation(uuid, text)", "purge_identity_tombstones(date)"]
+                 "accept_invitation(uuid, text)", "purge_identity_tombstones(date)", "session_lookup(text)",
+                 "session_revoke(text)"]
 
 ACCT = "nullif(current_setting('app.account_id', true), '')::uuid"
 TEN = "nullif(current_setting('app.tenant_id', true), '')::uuid"
@@ -118,7 +129,7 @@ def upgrade():
       GRANT SELECT, INSERT, UPDATE, DELETE ON accounts, identities, memberships, invitations, sessions TO rem_app;
       GRANT SELECT, INSERT ON identity_tombstones TO rem_app;
       GRANT EXECUTE ON FUNCTION account_by_identity, account_by_email, create_account_with_personal_org,
-        accept_invitation, purge_identity_tombstones TO rem_app;
+        accept_invitation, purge_identity_tombstones, session_lookup, session_revoke TO rem_app;
     END IF; END $$;""")
 
 

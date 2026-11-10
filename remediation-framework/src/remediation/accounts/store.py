@@ -138,6 +138,10 @@ class AccountStore:
         self.db.audit(tid, _actor(aid), "account.created", aid, {"provider": provider, "personal_tenant": tid})
         return aid
 
+    def get(self, account_id: str) -> Account:
+        """A live account (raises AccountError when missing or deleted)."""
+        return self._load(account_id)
+
     def _load(self, aid: str) -> Account:
         with self.db.account(aid) as c:
             r = c.execute(text("SELECT id, email, email_norm, display_name, personal_tenant_id FROM accounts "

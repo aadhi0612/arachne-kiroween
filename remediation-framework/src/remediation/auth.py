@@ -11,6 +11,11 @@ import jwt
 from jwt import PyJWKClient, PyJWKSet
 
 ALGS = ["RS256", "RS384", "RS512", "ES256", "ES384", "PS256"]
+SCOPES = ["findings:read", "projects:read", "projects:write", "jobs:read", "jobs:submit", "approvals:decide", "pr:open"]
+_READ = frozenset({"findings:read", "projects:read", "jobs:read"})
+# the one place organisation roles map to API scopes (browser sessions)
+ROLE_SCOPES = {"owner": frozenset(SCOPES), "admin": frozenset(SCOPES),
+               "member": _READ | {"jobs:submit"}, "viewer": _READ}
 
 
 class AuthError(Exception):
@@ -23,6 +28,7 @@ class Principal:
     tenant: str
     scopes: frozenset
     raw_claims: dict
+    account_id: str | None = None      # set for browser-session principals
 
     def require(self, *scopes):
         missing = [s for s in scopes if s not in self.scopes]
@@ -35,6 +41,10 @@ class TokenValidator:
         self.issuer, self.audience, self.tenant_claim, self.leeway = issuer, audience, tenant_claim, leeway
         self._static = PyJWKSet.from_dict(jwks) if jwks else None
         self._client = PyJWKClient(jwks_uri, cache_keys=True, lifespan=jwks_ttl) if jwks_uri and not jwks else None
+
+    def signing_key(self, token):
+        """Verification key for `token` from the issuer's JWKS (by kid); also used for OIDC ID tokens."""
+        return self._key(token)
 
     def _key(self, token):
         if self._static:
