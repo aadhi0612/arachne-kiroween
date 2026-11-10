@@ -7,13 +7,24 @@ log = logging.getLogger("remediation.worker")
 
 
 class Worker:
-    def __init__(self, service, worker_id=None, lease_seconds=300, poll=2.0):
+    def __init__(self, service, worker_id=None, lease_seconds=300, poll=2.0, usage_reap_every=60.0):
         self.svc, self.q = service, service.q
         self.id = worker_id or f"{socket.gethostname()}-{os.getpid()}"
         self.lease, self.poll = lease_seconds, poll
+        self.usage_reap_every, self._last_usage_reap = usage_reap_every, None
+
+    def maybe_reap_usage(self) -> int | None:
+        """Release stale usage reservations at most every `usage_reap_every` seconds (jobs with a live lease are kept)."""
+        now = time.monotonic()
+        if self._last_usage_reap is not None and now - self._last_usage_reap < self.usage_reap_every: return None
+        self._last_usage_reap = now
+        try: return self.svc.reap_usage()
+        except Exception as e:
+            obs.log(log, logging.ERROR, "usage reap crashed", error=str(e)); return None
 
     def run_once(self) -> bool:
         self.q.reap()
+        self.maybe_reap_usage()
         job = self.q.claim(self.id, self.lease)
         if not job: return False
         tenant, jid = str(job["tenant_id"]), str(job["id"])
@@ -29,6 +40,9 @@ class Worker:
         except Exception as e:     # infrastructure failure => retry w/ backoff; domain failures are outcomes, not exceptions
             r = self.q.fail(tenant, jid, self.id, f"{type(e).__name__}: {e}")
             obs.log(log, logging.ERROR, "job crashed", job=jid, action=r, error=str(e))
+            if r == "dead":                # retries exhausted: the use goes back
+                try: self.svc.release_usage(job, "dead")
+                except Exception as e2: obs.log(log, logging.ERROR, "usage release failed", job=jid, error=str(e2))
         finally:
             stop.set()
         return True

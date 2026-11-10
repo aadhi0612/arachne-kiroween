@@ -12,6 +12,7 @@ from fastapi.responses import JSONResponse, Response
 from .. import obs
 from ..auth import AuthError, TokenValidator, bearer_from_header, protected_resource_metadata
 from ..service import Service, NotApproved, NotFound
+from ..metering.entitlements import Denied
 
 log = logging.getLogger("remediation.mcp")
 PROTOCOL = "2025-06-18"
@@ -71,7 +72,13 @@ def create_app(svc: Service, validator: TokenValidator, resource: str) -> FastAP
                 return err(mid, -32001, f"insufficient_scope: {t['scope']}", 403)
             svc.db.audit(p.tenant, p.sub, "mcp.call", name, {"args": {k: v for k, v in args.items() if k != "token"}})
             try: out = _dispatch(svc, p, name, args)
+            except Denied as e:
+                obs.MCP_CALLS.labels(name, "denied").inc()
+                return JSONResponse({"jsonrpc": "2.0", "id": mid, "result": {"isError": True, "content": [{"type": "text", "text": json.dumps(_denied(e))}]}})
             except NotApproved as e: obs.MCP_CALLS.labels(name, "not_approved").inc(); return JSONResponse({"jsonrpc": "2.0", "id": mid, "result": {"isError": True, "content": [{"type": "text", "text": f"not approved: {e}"}]}})
+            except PermissionError:
+                obs.MCP_CALLS.labels(name, "denied").inc()
+                return JSONResponse({"jsonrpc": "2.0", "id": mid, "result": {"isError": True, "content": [{"type": "text", "text": json.dumps({"error": "account_required"})}]}})
             except (NotFound, KeyError) as e: return JSONResponse({"jsonrpc": "2.0", "id": mid, "result": {"isError": True, "content": [{"type": "text", "text": f"not found: {e}"}]}})
             except Exception:
                 log.exception("tool failed"); obs.MCP_CALLS.labels(name, "error").inc()
@@ -83,6 +90,14 @@ def create_app(svc: Service, validator: TokenValidator, resource: str) -> FastAP
     return app
 
 
+def _denied(e: Denied) -> dict:
+    d = e.decision
+    out = {"error": d.code}
+    if "resets_at" in d.detail: out["resets_at"] = d.detail["resets_at"].isoformat()
+    if "options" in d.detail: out["options"] = list(d.detail["options"])
+    return out
+
+
 def _dispatch(svc: Service, p, name, a):
     if name == "find_affected": return svc.find_affected(p.tenant, a["project_id"])
     if name == "propose_version": return svc.propose_version(p.tenant, a["project_id"], a["package"])
@@ -92,8 +107,8 @@ def _dispatch(svc: Service, p, name, a):
             if not j: raise NotFound(a["job_id"])
             r = j["result"] or {}
             return {"status": j["status"], "outcome": j["outcome"], "evidence": {k: v for k, v in r.items() if k != "changed_files"}}
-        jid, created = svc.submit(p.tenant, a["project_id"], p.sub, a["idempotency_key"], "resolver_agent")
+        jid, created = svc.submit(p.tenant, a["project_id"], p.sub, a["idempotency_key"], "resolver_agent", account_id=p.account_id)
         return {"job_id": jid, "created": created}
     if name == "open_pr":
-        pr = svc.open_pr(p.tenant, a["job_id"], p.sub)      # approval + verified-only enforced inside
+        pr = svc.open_pr(p.tenant, a["job_id"], p.sub, account_id=p.account_id)      # approval + verified-only enforced inside
         return {"url": pr.url, "created": pr.created}

@@ -392,5 +392,5 @@ def test_migration_down_up_removes_metering(pg_urls, db):
     finally:
         command.upgrade(cfg, "head")
     with db.system() as c:
-        assert c.execute(text(q)).scalar() == 14
+        assert c.execute(text(q)).scalar() == 16      # 14 from 0004 + usage_request_list/decline from 0006
     assert Person(db).reserve()[0] == "ok"

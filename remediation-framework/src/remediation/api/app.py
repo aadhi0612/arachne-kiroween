@@ -10,6 +10,8 @@ from .. import obs, webhooks, evidence
 from ..auth import AuthError, TokenValidator, bearer_from_header, protected_resource_metadata, Principal, SCOPES
 from ..service import Service, NotApproved, NotFound
 from .auth_routes import BrowserAuth, auth_router
+from .usage_routes import denied_response, usage_router
+from ..metering.entitlements import Denied
 from ..secrets import tenant_secret_name, SecretNotFound
 
 log = logging.getLogger("remediation.api")
@@ -56,6 +58,10 @@ def create_app(svc: Service, validator: TokenValidator, resource: str, secrets, 
         h = {"WWW-Authenticate": f'Bearer error="{e.error}", resource_metadata="{resource}/.well-known/oauth-protected-resource"'} if e.status == 401 else {}
         return JSONResponse({"error": e.error, "detail": str(e)}, e.status, headers=h)
 
+    @app.exception_handler(Denied)
+    async def denied(request, e: Denied):
+        return denied_response(e.decision)
+
     def authenticate(request: Request) -> Principal:
         """A bearer token when an Authorization header is present (CSRF-exempt, unchanged); otherwise the browser
         session cookie, whose mutating requests must carry the session's x-csrf-token."""
@@ -72,6 +78,7 @@ def create_app(svc: Service, validator: TokenValidator, resource: str, secrets, 
 
     if browser_auth is not None:
         app.include_router(auth_router(browser_auth))
+    app.include_router(usage_router(svc, authenticate))
 
     # ---- public: health, metadata, UI shell (no data)
     @app.get("/healthz")
@@ -101,6 +108,7 @@ def create_app(svc: Service, validator: TokenValidator, resource: str, secrets, 
 
     @app.post("/api/projects", status_code=201)
     def add_project(body: ProjectIn, p: Principal = need("projects:write")):
+        svc.require(p.account_id, "connect_repo", p.tenant)
         pid = svc.db.add_project(p.tenant, body.name, body.repo, body.local_path, body.params)
         svc.db.audit(p.tenant, p.sub, "project.upsert", pid, {"repo": body.repo}); return {"id": pid}
 
@@ -119,7 +127,10 @@ def create_app(svc: Service, validator: TokenValidator, resource: str, secrets, 
     @app.post("/api/jobs", status_code=202)
     def submit(body: JobIn, p: Principal = need("jobs:submit")):
         if body.strategy not in ("plain_bump", "resolver", "resolver_agent"): raise HTTPException(422, "bad strategy")
-        try: jid, created = svc.submit(p.tenant, body.project_id, p.sub, body.idempotency_key, body.strategy, body.use_pack)
+        try: jid, created = svc.submit(p.tenant, body.project_id, p.sub, body.idempotency_key, body.strategy, body.use_pack,
+                                       account_id=p.account_id)
+        except Denied: raise
+        except PermissionError: return JSONResponse({"error": "account_required"}, 403)
         except Exception as e:
             if "foreign key" in str(e).lower() or "violates" in str(e).lower(): raise HTTPException(404, "project not found")
             raise
@@ -156,7 +167,7 @@ def create_app(svc: Service, validator: TokenValidator, resource: str, secrets, 
 
     @app.post("/api/jobs/{jid}/open-pr")
     def open_pr(jid: str, p: Principal = need("pr:open")):
-        try: pr = svc.open_pr(p.tenant, jid, p.sub)
+        try: pr = svc.open_pr(p.tenant, jid, p.sub, account_id=p.account_id)
         except NotApproved as e: raise HTTPException(409, str(e))
         except NotFound: raise HTTPException(404, "job not found")
         return {"url": pr.url, "number": pr.number, "created": pr.created}
@@ -179,7 +190,10 @@ def create_app(svc: Service, validator: TokenValidator, resource: str, secrets, 
             with svc.db.tenant(tenant_id) as c:
                 pid = c.execute(text("SELECT id FROM projects WHERE repo=:r"), {"r": repo}).scalar()
             if pid:
-                jid, created = svc.submit(tenant_id, str(pid), f"webhook:{event}", f"webhook:{delivery}")
+                # webhook jobs carry no person: allowed unmetered outside prod, refused (not crashed) in prod
+                try: jid, created = svc.submit(tenant_id, str(pid), f"webhook:{event}", f"webhook:{delivery}")
+                except PermissionError as e:
+                    return {"status": "refused", "reason": e.decision.code if isinstance(e, Denied) else "account_required"}
                 return {"status": "queued", "job_id": jid}
         return {"status": "ignored", "event": event}
 

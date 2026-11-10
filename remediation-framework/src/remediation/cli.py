@@ -1,4 +1,5 @@
-"""`python -m remediation sync --source osv|ghsa|kev|epss|all`  (secrets only from the secret store)."""
+"""`python -m remediation sync --source osv|ghsa|kev|epss|all`  (secrets only from the secret store).
+`python -m remediation reap-usage` releases stale usage reservations once and prints how many."""
 from __future__ import annotations
 import argparse, json, os, sys
 from pathlib import Path
@@ -24,8 +25,10 @@ def main(argv=None) -> int:
     t.add_argument("--sandbox", choices=["local", "docker"], default="local", help="docker = per-ecosystem toolchain image on the egress-limited network (scripts/sandbox_net.sh up)")
     t.add_argument("--report-dir", default=".work/testbed")
     t.add_argument("--kb", default=str(Path(__file__).resolve().parents[3] / "enterprise-security-kb"))
+    sub.add_parser("reap-usage", help="release stale usage reservations once (jobs with a live lease are kept)")
     a = ap.parse_args(argv)
     if a.cmd == "testbed": return _testbed(a)
+    if a.cmd == "reap-usage": return _reap_usage()
     try: secrets = provider_from_env()
     except Exception: secrets = None
     record = None
@@ -42,6 +45,15 @@ def main(argv=None) -> int:
 
 if __name__ == "__main__":
     sys.exit(main())
+
+
+def _reap_usage() -> int:
+    from . import bootstrap
+    svc, _ = bootstrap.build_service()
+    if svc.ledger is None:
+        print("metering is not configured", file=sys.stderr); return 2
+    print(svc.reap_usage())
+    return 0
 
 
 def _testbed(a) -> int:

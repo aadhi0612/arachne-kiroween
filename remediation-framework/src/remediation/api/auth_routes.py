@@ -175,6 +175,7 @@ class BrowserAuth:
     limiter: RateLimiter = field(default_factory=RateLimiter)
     provider: str | None = None       # identity provider name for AccountStore; defaults to the issuer
     after_login: str = "/app"
+    ledger: object | None = None      # metering Ledger: fills /auth/me "usage" when configured
 
     def __post_init__(self):
         if len(self.state_key) != 32:
@@ -284,6 +285,7 @@ def auth_router(b: BrowserAuth) -> APIRouter:
             raise AuthError("no valid session")
         response.headers["x-csrf-token"] = s.csrf_token
         return {"account": {"id": acct.id, "email": acct.email, "display_name": acct.display_name},
-                "memberships": b.sessions.memberships(acct.id), "usage": None}
+                "memberships": b.sessions.memberships(acct.id),
+                "usage": b.ledger.status(acct.id).to_dict() if b.ledger is not None else None}
 
     return r

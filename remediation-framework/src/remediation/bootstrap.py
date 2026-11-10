@@ -13,6 +13,8 @@ from .agents.llm import MockLLM, AnthropicLLM, BedrockLLM
 from .scm.github import GitHubAdapter
 from .scm.local import LocalSCM
 from .auth import TokenValidator
+from .metering import is_prod
+from .secrets import SecretNotFound
 
 ROOT = Path(__file__).resolve().parents[3]
 
@@ -37,16 +39,33 @@ def build_service(env=os.environ):
         scm = GitHubAdapter(lambda: secrets.get("github_token"), guard)
     else:
         scm = LocalSCM(Path(env.get("LOCAL_SCM_DIR") or (Path(tempfile.gettempdir()) / "local-scm")))
+    ledger, entitlements = build_metering(db, secrets, env)
     svc = Service(db, Queue(db), store, MirrorMetaClient(reg_url), reg_url, kb, llm, scm,
-                  workspace_root=env.get("WORKSPACE_ROOT"))
+                  workspace_root=env.get("WORKSPACE_ROOT"), ledger=ledger, entitlements=entitlements)
     return svc, secrets
 
 
+def build_metering(db, secrets, env=os.environ):
+    """Ledger + Entitlements keyed by the identity salt from the secret store. Outside prod a missing salt means
+    "unmetered"; in prod it is a startup error."""
+    from .accounts.store import AccountStore
+    from .metering.entitlements import Entitlements
+    from .metering.ledger import Ledger
+    try:
+        salt = secrets.get(env.get("ACCOUNT_SALT_SECRET", "account_identity_salt")).encode()
+    except SecretNotFound:
+        if is_prod(env): raise
+        return None, None
+    ledger = Ledger(db, salt)
+    return ledger, Entitlements(db, ledger, AccountStore(db, salt))
+
+
 def build_validator(env=os.environ) -> TokenValidator:
-    return TokenValidator(env["OIDC_ISSUER"], env["OAUTH_AUDIENCE"], jwks_uri=env["OIDC_JWKS_URI"], tenant_claim=env.get("OIDC_TENANT_CLAIM", "tenant_id"))
+    return TokenValidator(env["OIDC_ISSUER"], env["OAUTH_AUDIENCE"], jwks_uri=env["OIDC_JWKS_URI"], tenant_claim=env.get("OIDC_TENANT_CLAIM", "tenant_id"),
+                          account_claim=env.get("OIDC_ACCOUNT_CLAIM", "account_id"))
 
 
-def build_browser_auth(db, secrets, env=os.environ):
+def build_browser_auth(db, secrets, env=os.environ, ledger=None):
     """Browser login (OIDC code flow + sessions), enabled only when OIDC_CLIENT_ID is set. The login-state cookie key
     and the identity-hash salt come from the secret store by name; the client secret is optional (public client)."""
     if not env.get("OIDC_CLIENT_ID"):
@@ -66,7 +85,8 @@ def build_browser_auth(db, secrets, env=os.environ):
     state_key = hashlib.sha256(secrets.get(env.get("SESSION_STATE_KEY_SECRET", "session_state_key")).encode()).digest()
     salt = secrets.get(env.get("ACCOUNT_SALT_SECRET", "account_identity_salt")).encode()
     return BrowserAuth(oidc=oidc, sessions=SessionStore(db, int(env.get("SESSION_TTL_SECONDS", DEFAULT_TTL_SECONDS))),
-                       accounts=AccountStore(db, salt), state_key=state_key, cookie_secure=cookie_secure_from_env(env))
+                       accounts=AccountStore(db, salt), state_key=state_key, cookie_secure=cookie_secure_from_env(env),
+                       ledger=ledger)
 
 
 def api_app():
@@ -75,7 +95,7 @@ def api_app():
     setup_logging(os.environ.get("LOG_LEVEL", "INFO"))
     svc, secrets = build_service()
     return create_app(svc, build_validator(), os.environ["PUBLIC_URL"], secrets,
-                      browser_auth=build_browser_auth(svc.db, secrets))
+                      browser_auth=build_browser_auth(svc.db, secrets, ledger=svc.ledger))
 
 
 def mcp_app():
@@ -83,7 +103,8 @@ def mcp_app():
     from .obs import setup_logging
     setup_logging(os.environ.get("LOG_LEVEL", "INFO"))
     svc, _ = build_service()
-    v = TokenValidator(os.environ["OIDC_ISSUER"], os.environ["MCP_AUDIENCE"], jwks_uri=os.environ["OIDC_JWKS_URI"])
+    v = TokenValidator(os.environ["OIDC_ISSUER"], os.environ["MCP_AUDIENCE"], jwks_uri=os.environ["OIDC_JWKS_URI"],
+                       account_claim=os.environ.get("OIDC_ACCOUNT_CLAIM", "account_id"))
     return create_app(svc, v, os.environ["MCP_PUBLIC_URL"])
 
 

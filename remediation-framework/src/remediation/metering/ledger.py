@@ -34,6 +34,18 @@ class UsageStatus:
     resets_at: dt.datetime
     plan: str
 
+    def to_dict(self) -> dict:
+        return {"allowance": self.allowance, "consumed": self.consumed, "reserved": self.reserved,
+                "remaining": self.remaining, "resets_at": self.resets_at.isoformat(), "plan": self.plan}
+
+
+class RequestPending(Exception):
+    """The person already has a pending "request more uses"."""
+
+
+class NoPendingRequest(LookupError):
+    """The usage request does not exist or was already decided."""
+
 
 def _now(now):
     return now or dt.datetime.now(dt.timezone.utc)
@@ -109,11 +121,37 @@ class Ledger:
 
     def request_more(self, account_id, message) -> str:
         ek, ik = self.keys_for(account_id)
-        with self.db.account(account_id) as c:
-            return str(c.execute(text("SELECT usage_request_create(:a, :ek, :ik, :m)"),
-                                 {"a": str(account_id), "ek": ek, "ik": ik, "m": message}).scalar())
+        try:
+            with self.db.account(account_id) as c:
+                return str(c.execute(text("SELECT usage_request_create(:a, :ek, :ik, :m)"),
+                                     {"a": str(account_id), "ek": ek, "ik": ik, "m": message}).scalar())
+        except DBAPIError as e:
+            if "already pending" in str(e.orig):
+                raise RequestPending() from e
+            raise
+
+    def list_requests(self, status="pending") -> list[dict]:
+        with self.db.system() as c:
+            rows = c.execute(text("SELECT * FROM usage_request_list(:s)"), {"s": status}).mappings().all()
+        return [{**dict(r), "id": str(r["id"]), "account_id": str(r["account_id"]), "created_at": r["created_at"].isoformat()}
+                for r in rows]
 
     def grant(self, request_id, qty, admin, now=None) -> None:
-        with self.db.system() as c:
-            c.execute(text("SELECT usage_grant(CAST(:r AS uuid), :q, :ad, :n)"),
-                      {"r": str(request_id), "q": qty, "ad": admin, "n": _now(now)})
+        try:
+            with self.db.system() as c:
+                c.execute(text("SELECT usage_grant(CAST(:r AS uuid), :q, :ad, :n)"),
+                          {"r": str(request_id), "q": qty, "ad": admin, "n": _now(now)})
+        except DBAPIError as e:
+            if "no pending request" in str(e.orig):
+                raise NoPendingRequest(str(request_id)) from e
+            raise
+
+    def decline(self, request_id, admin) -> None:
+        try:
+            with self.db.system() as c:
+                c.execute(text("SELECT usage_request_decline(CAST(:r AS uuid), :ad)"), {"r": str(request_id), "ad": admin})
+        except DBAPIError as e:
+            if "no pending request" in str(e.orig):
+                raise NoPendingRequest(str(request_id)) from e
+            raise
+
