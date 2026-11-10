@@ -37,9 +37,9 @@ CREATE INDEX usage_events_identity_period_idx ON usage_events (identity_key, per
 CREATE INDEX usage_events_account_idx ON usage_events (account_id);
 CREATE TABLE usage_requests (
   id uuid PRIMARY KEY DEFAULT gen_random_uuid(), account_id uuid NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
-  message text NOT NULL CHECK (length(message) <= 2000),
+  email_key text NOT NULL, identity_key text NOT NULL, message text NOT NULL CHECK (length(message) <= 2000),
   status text NOT NULL DEFAULT 'pending' CHECK (status IN ('pending','granted','declined')),
-  decided_by uuid, granted_qty int CHECK (granted_qty > 0), created_at timestamptz NOT NULL DEFAULT now());
+  decided_by text, granted_qty int CHECK (granted_qty > 0), created_at timestamptz NOT NULL DEFAULT now());
 CREATE INDEX usage_requests_account_idx ON usage_requests (account_id);
 """
 
@@ -49,6 +49,17 @@ CREATE FUNCTION usage_assert_scope(p_account uuid) RETURNS void
 LANGUAGE plpgsql SET search_path = public, pg_temp AS $$ BEGIN
   IF p_account IS NULL OR p_account IS DISTINCT FROM nullif(current_setting('app.account_id', true), '')::uuid THEN
     RAISE EXCEPTION 'account scope mismatch' USING ERRCODE = '42501'; END IF; END $$;
+-- system-only paths (reaper, admin grants) refuse any connection carrying a person scope
+CREATE FUNCTION usage_assert_system() RETURNS void
+LANGUAGE plpgsql SET search_path = public, pg_temp AS $$ BEGIN
+  IF coalesce(current_setting('app.account_id', true), '') <> '' THEN
+    RAISE EXCEPTION 'system scope required' USING ERRCODE = '42501'; END IF; END $$;
+-- callers inject the clock (tests use past times) but may not reach into the future to skip ahead a period
+CREATE FUNCTION usage_assert_not_future(p_now timestamptz) RETURNS void
+LANGUAGE plpgsql SET search_path = public, pg_temp AS $$ BEGIN
+  IF p_now IS NULL THEN RAISE EXCEPTION 'time required' USING ERRCODE = '22004'; END IF;
+  IF p_now > now() + interval '5 minutes' THEN
+    RAISE EXCEPTION 'p_now is in the future' USING ERRCODE = '22008'; END IF; END $$;
 -- one lock per person: both keys, taken in a fixed order (no deadlock between overlapping people); the two-int
 -- form keeps these locks apart from the single-bigint constants used by 0001 and the worker
 CREATE FUNCTION usage_lock(p_email_key text, p_identity_key text) RETURNS void
@@ -74,8 +85,8 @@ LANGUAGE sql STABLE SET search_path = public, pg_temp AS $$
                     WHERE ap.account_id = p_account),
                   (SELECT included_uses FROM plans WHERE code = 'hatchling')) $$;
 """
-HELPER_SIGS = ["usage_assert_scope(uuid)", "usage_lock(text, text)", "usage_tally(text, text, date)",
-               "usage_plan_uses(uuid)"]
+HELPER_SIGS = ["usage_assert_scope(uuid)", "usage_assert_system()", "usage_assert_not_future(timestamptz)",
+               "usage_lock(text, text)", "usage_tally(text, text, date)", "usage_plan_uses(uuid)"]
 
 # The only write path to usage_events. Person-facing functions require p_account = app.account_id; the period is
 # the UTC calendar month of p_now at reserve time and consume/release reuse the reserve row's period and keys.
@@ -85,8 +96,9 @@ CREATE FUNCTION usage_reserve(p_account uuid, p_email_key text, p_identity_key t
 LANGUAGE plpgsql SECURITY DEFINER SET search_path = public, pg_temp AS $$
 DECLARE v_period date := date_trunc('month', p_now AT TIME ZONE 'UTC')::date; t record; BEGIN
   PERFORM usage_assert_scope(p_account);
+  PERFORM usage_assert_not_future(p_now);
   PERFORM usage_lock(p_email_key, p_identity_key);
-  IF p_job IS NULL OR p_now IS NULL THEN RAISE EXCEPTION 'job and time required' USING ERRCODE = '22004'; END IF;
+  IF p_job IS NULL THEN RAISE EXCEPTION 'job required' USING ERRCODE = '22004'; END IF;
   IF EXISTS (SELECT 1 FROM usage_events WHERE job_id = p_job AND kind = 'reserve') THEN
     -- a retried reserve of this person's still-live reservation is idempotent; anything else is a caller bug
     IF EXISTS (SELECT 1 FROM usage_events r WHERE r.job_id = p_job AND r.kind = 'reserve' AND r.account_id = p_account
@@ -99,8 +111,10 @@ DECLARE v_period date := date_trunc('month', p_now AT TIME ZONE 'UTC')::date; t 
   INSERT INTO usage_events(account_id, email_key, identity_key, job_id, kind, period, created_at)
     VALUES (p_account, p_email_key, p_identity_key, p_job, 'reserve', v_period, p_now);
   RETURN 'ok'; END $$;
--- idempotent: a second consume, or a consume after release, hits the one-terminal-row index and does nothing
-CREATE FUNCTION usage_consume(p_account uuid, p_job uuid, p_now timestamptz) RETURNS void
+-- idempotent: a second consume, or a consume after release, hits the one-terminal-row index and does nothing.
+-- Returns true when the use is counted (now or already), false when the reservation was already released
+-- (e.g. reaped) so the caller can alert on a PR that went uncounted.
+CREATE FUNCTION usage_consume(p_account uuid, p_job uuid, p_now timestamptz) RETURNS boolean
 LANGUAGE plpgsql SECURITY DEFINER SET search_path = public, pg_temp AS $$
 DECLARE r usage_events%ROWTYPE; BEGIN
   PERFORM usage_assert_scope(p_account);
@@ -109,7 +123,8 @@ DECLARE r usage_events%ROWTYPE; BEGIN
   PERFORM usage_lock(r.email_key, r.identity_key);
   INSERT INTO usage_events(account_id, email_key, identity_key, job_id, kind, period, qty, created_at)
     VALUES (r.account_id, r.email_key, r.identity_key, p_job, 'consume', r.period, r.qty, coalesce(p_now, now()))
-    ON CONFLICT (job_id) WHERE kind IN ('consume','release') DO NOTHING; END $$;
+    ON CONFLICT (job_id) WHERE kind IN ('consume','release') DO NOTHING;
+  RETURN EXISTS (SELECT 1 FROM usage_events WHERE job_id = p_job AND kind = 'consume'); END $$;
 -- idempotent; a no-op after consume or when the job never got a reservation (e.g. it was refused)
 CREATE FUNCTION usage_release(p_account uuid, p_job uuid, p_reason text) RETURNS void
 LANGUAGE plpgsql SECURITY DEFINER SET search_path = public, pg_temp AS $$
@@ -132,13 +147,15 @@ DECLARE r usage_events%ROWTYPE; BEGIN
   UPDATE usage_events SET awaiting_approval = true
    WHERE id = r.id AND NOT EXISTS (SELECT 1 FROM usage_events x WHERE x.job_id = p_job AND x.kind IN ('consume','release'));
   END $$;
--- system path (worker reaper, no person scope). Takes no per-person lock: it only adds release rows, the
--- one-terminal-row index settles a race with consume, and a concurrent reserve can only see a higher count.
+-- system path only (worker reaper; refused under a person scope). Takes no per-person lock: it only adds release
+-- rows, the one-terminal-row index settles a race with consume, and a concurrent reserve can only see a higher count.
 CREATE FUNCTION usage_reap(p_now timestamptz, p_max_age interval, p_hold_age interval, p_keep uuid[]) RETURNS int
 LANGUAGE plpgsql SECURITY DEFINER SET search_path = public, pg_temp AS $$
 DECLARE n int; BEGIN
-  IF p_now IS NULL OR p_max_age IS NULL OR p_hold_age IS NULL THEN
-    RAISE EXCEPTION 'time and ages required' USING ERRCODE = '22004'; END IF;
+  PERFORM usage_assert_system();
+  PERFORM usage_assert_not_future(p_now);
+  IF p_max_age IS NULL OR p_hold_age IS NULL THEN
+    RAISE EXCEPTION 'ages required' USING ERRCODE = '22004'; END IF;
   INSERT INTO usage_events(account_id, email_key, identity_key, job_id, kind, period, qty, reason, created_at)
   SELECT r.account_id, r.email_key, r.identity_key, r.job_id, 'release', r.period, r.qty, 'reaped', p_now
     FROM usage_events r
@@ -158,24 +175,43 @@ DECLARE v_period date := date_trunc('month', p_now AT TIME ZONE 'UTC')::date; t 
   v_allow := usage_plan_uses(p_account) + t.t_granted;
   RETURN QUERY SELECT v_allow, t.t_consumed, t.t_reserved, greatest(v_allow - t.t_consumed - t.t_reserved, 0),
     ((v_period + interval '1 month')::timestamp AT TIME ZONE 'UTC'); END $$;
--- extra uses for one period (admin "Request more uses" grants and manual credits); admin scope only
-CREATE FUNCTION usage_grant(p_account uuid, p_email_key text, p_identity_key text, p_qty int, p_now timestamptz,
-  p_reason text) RETURNS void
-LANGUAGE plpgsql SECURITY DEFINER SET search_path = public, pg_temp AS $$ BEGIN
-  IF current_setting('app.admin', true) IS DISTINCT FROM 'on' THEN
-    RAISE EXCEPTION 'admin only' USING ERRCODE = '42501'; END IF;
-  IF p_account IS NULL OR p_now IS NULL OR coalesce(p_qty, 0) <= 0 THEN
-    RAISE EXCEPTION 'account, time and a positive quantity required' USING ERRCODE = '22023'; END IF;
+-- "Request more uses": the person files a request carrying their own keys; at most one pending per person
+CREATE FUNCTION usage_request_create(p_account uuid, p_email_key text, p_identity_key text, p_message text)
+  RETURNS uuid
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = public, pg_temp AS $$
+DECLARE v_id uuid; BEGIN
+  PERFORM usage_assert_scope(p_account);
   PERFORM usage_lock(p_email_key, p_identity_key);
+  IF EXISTS (SELECT 1 FROM usage_requests WHERE status = 'pending'
+               AND (email_key = p_email_key OR identity_key = p_identity_key)) THEN
+    RAISE EXCEPTION 'a request is already pending' USING ERRCODE = '23505'; END IF;
+  INSERT INTO usage_requests(account_id, email_key, identity_key, message)
+    VALUES (p_account, p_email_key, p_identity_key, p_message) RETURNING id INTO v_id;
+  RETURN v_id; END $$;
+-- extra uses, minted only against a recorded pending request (system scope: the admin path), for the
+-- requester's period of p_now; the request is marked granted in the same transaction
+CREATE FUNCTION usage_grant(p_request_id uuid, p_qty int, p_admin text, p_now timestamptz) RETURNS void
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = public, pg_temp AS $$
+DECLARE q usage_requests%ROWTYPE; BEGIN
+  PERFORM usage_assert_system();
+  PERFORM usage_assert_not_future(p_now);
+  IF coalesce(p_qty, 0) <= 0 OR coalesce(p_admin, '') = '' THEN
+    RAISE EXCEPTION 'a positive quantity and the deciding admin are required' USING ERRCODE = '22023'; END IF;
+  SELECT * INTO q FROM usage_requests WHERE id = p_request_id;
+  IF NOT FOUND THEN RAISE EXCEPTION 'no pending request' USING ERRCODE = 'P0002'; END IF;
+  PERFORM usage_lock(q.email_key, q.identity_key);
+  UPDATE usage_requests SET status = 'granted', granted_qty = p_qty, decided_by = p_admin
+   WHERE id = p_request_id AND status = 'pending';
+  IF NOT FOUND THEN RAISE EXCEPTION 'no pending request' USING ERRCODE = 'P0002'; END IF;
   INSERT INTO usage_events(account_id, email_key, identity_key, kind, period, qty, reason, created_at)
-    VALUES (p_account, p_email_key, p_identity_key, 'grant', date_trunc('month', p_now AT TIME ZONE 'UTC')::date,
-            p_qty, p_reason, p_now); END $$;
+    VALUES (q.account_id, q.email_key, q.identity_key, 'grant', date_trunc('month', p_now AT TIME ZONE 'UTC')::date,
+            p_qty, 'request ' || p_request_id::text, p_now); END $$;
 """
 FUNCTION_SIGS = ["usage_reserve(uuid, text, text, uuid, timestamptz)", "usage_consume(uuid, uuid, timestamptz)",
                  "usage_release(uuid, uuid, text)", "usage_mark_awaiting(uuid, uuid)",
                  "usage_reap(timestamptz, interval, interval, uuid[])",
                  "usage_status(uuid, text, text, timestamptz)",
-                 "usage_grant(uuid, text, text, int, timestamptz, text)"]
+                 "usage_request_create(uuid, text, text, text)", "usage_grant(uuid, int, text, timestamptz)"]
 
 ACCT = "nullif(current_setting('app.account_id', true), '')::uuid"
 TABLES = ["plans", "account_plans", "usage_events", "usage_requests"]
@@ -193,14 +229,11 @@ def upgrade():
     op.execute("CREATE POLICY plans_read ON plans FOR SELECT USING (true)")
     for t in ("account_plans", "usage_events", "usage_requests"):
         op.execute(f"CREATE POLICY account_self_read ON {t} FOR SELECT USING (account_id = {ACCT})")
-    # a person can file a request for themselves; deciding it is an admin action (not granted to rem_app here)
-    op.execute(f"""CREATE POLICY account_self_request ON usage_requests FOR INSERT WITH CHECK (
-      account_id = {ACCT} AND status = 'pending' AND decided_by IS NULL AND granted_qty IS NULL)""")
+    # requests are filed (usage_request_create) and decided (usage_grant) only through the functions
     op.execute("""DO $$ BEGIN IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname='rem_app') THEN
-      GRANT SELECT ON plans, account_plans, usage_events TO rem_app;
-      GRANT SELECT, INSERT ON usage_requests TO rem_app;
+      GRANT SELECT ON plans, account_plans, usage_events, usage_requests TO rem_app;
       GRANT EXECUTE ON FUNCTION usage_reserve, usage_consume, usage_release, usage_mark_awaiting, usage_reap,
-        usage_status, usage_grant TO rem_app;
+        usage_status, usage_request_create, usage_grant TO rem_app;
     END IF; END $$;""")
 
 
