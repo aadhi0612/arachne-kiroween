@@ -35,6 +35,8 @@ GATES = Counter("gate_results_total", "Gate results", ["gate", "status"], regist
 GITHUB_RL = Counter("github_rate_limit_waits_total", "GitHub rate-limit backoffs", registry=REGISTRY)
 GITHUB_304 = Counter("github_conditional_hits_total", "GitHub 304 responses served from cache", registry=REGISTRY)
 MCP_CALLS = Counter("mcp_tool_calls_total", "MCP tool calls", ["tool", "result"], registry=REGISTRY)
+USAGE_RESERVATIONS = Counter("usage_reservations_total", "Usage reservations", ["result"], registry=REGISTRY)
+USAGE_LOST_CONSUME = Counter("usage_lost_consume_total", "Consumes that found their reservation already released", registry=REGISTRY)
 
 
 def metrics_text() -> bytes: return generate_latest(REGISTRY)
