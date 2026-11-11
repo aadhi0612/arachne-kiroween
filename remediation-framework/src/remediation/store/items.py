@@ -11,11 +11,16 @@ Consistency contract (adapters must honour it; the in-memory store can model it 
   - `query(index=...)` is EVENTUALLY consistent and cannot be made otherwise. A GSI is for discovery only: callers
     needing read-your-writes use the base table, and act on a GSI hit only through a conditional base-table write that
     re-reads the item.
-  - A page may hold fewer than `limit` items (or be cut by the 1 MB page cap) and still carry `next`; callers page until
+  - A page may hold fewer than `limit` items (or be cut by the 1 MB page cap) and still carry `next`; `next` is set
+    whenever `limit` is reached, even if nothing is left (the following page is then empty). Callers page until
     `next is None`. `count_only` counts per page, so sum `Page.count` across pages.
 
+Filtering: DynamoDB FilterExpression is deliberately OUT of this port. Callers filter in Python after `query`, and so
+must page (a filter applied to a limited page can leave it short); `count_only` counts unfiltered items. GSIs must be
+created with ProjectionType=ALL: index queries return whole items.
+
 Number contract: numbers are stored and returned as `decimal.Decimal` (ints are accepted and normalised); `float` is
-rejected with TypeError, as boto3 does. Compare and add on Decimal.
+rejected with TypeError, as boto3 does. NaN, Infinity and more than 38 significant digits (also via Add) are ValueError. Compare and add on Decimal.
 """
 from __future__ import annotations
 

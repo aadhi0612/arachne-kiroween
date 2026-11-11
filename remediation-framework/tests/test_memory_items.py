@@ -252,3 +252,21 @@ def test_crash_after_transact_applies_then_raises_and_token_retry_is_safe():
 def test_fail_next_rejects_unknown_operation():
     with pytest.raises(ValueError):
         make().fail_next("frobnicate", Boom())
+
+
+def test_tuples_and_nan_in_values_rejected():
+    s = make()
+    with pytest.raises(TypeError):
+        s.write(Put(K("A"), {"t": (1, 2)}))
+    with pytest.raises(ValueError):
+        s.write(Put(K("A"), {"n": Decimal("NaN")}))
+    s.write(Put(K("A"), {"ttl": 5}))
+    s.purge_expired(10)  # no NaN can have been stored to break the comparison
+    assert s.get(K("A")) is None
+
+
+def test_failed_validation_in_transaction_applies_nothing():
+    s = make()
+    with pytest.raises(TypeError):
+        s.transact([Put(K("A"), {}), Update(K("B"), [Set("x", 1)], Eq("n", 1.5))])
+    assert s.get(K("A")) is None
