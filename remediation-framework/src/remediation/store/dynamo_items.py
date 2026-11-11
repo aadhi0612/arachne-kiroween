@@ -6,14 +6,20 @@ the data says. Condition and update nodes become expression strings with `#nN` n
 reserved words and attribute names containing `.`, `#` or `:` are always safe. Errors map to the port's:
 ConditionalCheckFailedException -> ConditionFailed, TransactionCanceledException -> TransactionConflict(reasons),
 IdempotentParameterMismatchException -> IdempotentParameterMismatch, ValidationException -> ValueError.
+Throttling (ProvisionedThroughputExceededException, RequestLimitExceeded, ThrottlingException, or a transaction cancelled
+only for throttling) is retried in the adapter with capped exponential backoff and full jitter, `max_attempts` calls in
+all, then raised as the port's retryable `Throttled` (a `Busy`). Every throttled request was not applied, so the retry
+is safe; a transaction retry reuses its ClientRequestToken.
 """
 from __future__ import annotations
 
+import random
+import time
 from decimal import Decimal
 
 from botocore.exceptions import ClientError
 
-from remediation.store.errors import ConditionFailed, IdempotentParameterMismatch, TransactionConflict
+from remediation.store.errors import ConditionFailed, IdempotentParameterMismatch, Throttled, TransactionConflict
 from remediation.store.items import (
     MAX_TRANSACT_ACTIONS,
     Add,
@@ -45,6 +51,9 @@ from remediation.store.items import (
 from remediation.store.schema import TABLES, gsi_attrs, table_name
 
 _COMPARE = {Eq: "=", Ne: "<>", Lt: "<", Le: "<=", Gt: ">", Ge: ">="}
+_THROTTLE_CODES = frozenset({"ProvisionedThroughputExceededException", "RequestLimitExceeded", "ThrottlingException"})
+_THROTTLE_REASONS = frozenset({"ThrottlingError", "ProvisionedThroughputExceeded"})
+_ACTIONS = (Put, Update, Delete, Check)
 
 
 def _av(v) -> dict:
@@ -165,6 +174,16 @@ def _error_code(e: ClientError) -> str:
     return e.response.get("Error", {}).get("Code", "")
 
 
+def _throttled(e: ClientError) -> bool:
+    code = _error_code(e)
+    if code in _THROTTLE_CODES:
+        return True
+    if code == "TransactionCanceledException":
+        reasons = {r.get("Code") for r in e.response.get("CancellationReasons", [])} - {None, "None"}
+        return bool(reasons) and reasons <= _THROTTLE_REASONS
+    return False
+
+
 def _translate(e: ClientError) -> Exception:
     code = _error_code(e)
     if code == "ConditionalCheckFailedException":
@@ -182,11 +201,28 @@ def _translate(e: ClientError) -> Exception:
 
 
 class DynamoItemStore:
-    """ItemStore on DynamoDB. `client` is a low-level boto3 DynamoDB client; `env` selects `arachne-<env>-*` tables."""
+    """ItemStore on DynamoDB. `client` is a low-level boto3 DynamoDB client; `env` selects `arachne-<env>-*` tables.
+    `max_attempts` bounds the calls made for one throttled request; backoff before retry n (1-based) is uniform in
+    [0, min(backoff_cap_s, backoff_base_s * 2**n)]. `sleep` is injectable for tests."""
 
-    def __init__(self, client, env: str):
+    def __init__(
+        self,
+        client,
+        env: str,
+        *,
+        max_attempts: int = 4,
+        backoff_base_s: float = 0.05,
+        backoff_cap_s: float = 1.0,
+        sleep=time.sleep,
+    ):
+        if max_attempts < 1:
+            raise ValueError("max_attempts must be at least 1")
         self._c = client
         self._env = env
+        self._max_attempts = max_attempts
+        self._backoff = (backoff_base_s, backoff_cap_s)
+        self._sleep = sleep
+        self._rng = random.SystemRandom()
 
     def _table(self, logical: str) -> str:
         return table_name(self._env, logical)
@@ -197,13 +233,21 @@ class DynamoItemStore:
         validate_action(a, [gsi_attrs(g) for g in TABLES[a.key.table].gsis])
 
     def _call(self, fn, **req):
-        try:
-            return fn(**req)
-        except ClientError as e:
-            err = _translate(e)
-            if err is e:
-                raise
-            raise err from None
+        for attempt in range(1, self._max_attempts + 1):
+            try:
+                return fn(**req)
+            except ClientError as e:
+                if _throttled(e):
+                    if attempt == self._max_attempts:
+                        raise Throttled(1) from None
+                    base, cap = self._backoff
+                    self._sleep(self._rng.uniform(0, min(cap, base * 2**attempt)))
+                    continue
+                err = _translate(e)
+                if err is e:
+                    raise
+                raise err from None
+        raise AssertionError("unreachable")  # pragma: no cover
 
     # request builders -------------------------------------------------------------------------------------------
     def _request(self, a) -> tuple[str, dict]:
@@ -308,6 +352,8 @@ class DynamoItemStore:
         self._call(fn, **req)
 
     def transact(self, actions: list, token: str | None = None) -> None:
+        if any(not isinstance(a, _ACTIONS) for a in actions):
+            raise ValueError("a transaction takes only Put, Update, Delete and Check actions")
         if not actions:
             raise ValueError("a transaction needs at least one action")
         if len(actions) > MAX_TRANSACT_ACTIONS:

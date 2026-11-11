@@ -514,6 +514,39 @@ def tables_are_separate_keyspaces(store):
     assert store.query("ledger", "A").items[0]["t"] == "ledger"
 
 
+def indexes_are_per_table(store):
+    """Each table has only the GSIs schema.TABLES gives it: ledger has GSI1 only, audit none."""
+    store.query("ledger", "A", index="GSI1")
+    for table, index in (("ledger", "GSI2"), ("ledger", "GSI3"), ("audit", "GSI1"), ("billing", "GSI2")):
+        with pytest.raises(ValueError):
+            store.query(table, "A", index=index)
+    # GSI2PK is a key attribute on main (must be a non-empty string) but an ordinary attribute on ledger
+    store.write(Put(ItemKey("ledger", "A", "S"), {"GSI2PK": 5}))
+    assert store.get(ItemKey("ledger", "A", "S"))["GSI2PK"] == 5
+    with pytest.raises(ValueError):
+        store.write(Put(K("A"), {"GSI2PK": 5}))
+    with pytest.raises(ValueError):
+        store.get(ItemKey("nope", "A", "S"))
+    with pytest.raises(ValueError):
+        store.query("nope", "A")
+
+
+def trailing_zeros_are_not_significant_digits(store):
+    """DynamoDB counts significant digits: 10**38 has one, so it fits the 38-digit limit."""
+    for n in (10**38, Decimal("1E+38"), 12 * 10**50, Decimal("-4" + "0" * 60)):
+        store.write(Put(K("Z"), {"n": n}))
+        assert store.get(K("Z"))["n"] == Decimal(n)
+    with pytest.raises(ValueError):
+        store.write(Put(K("Z2"), {"n": Decimal("1" * 39 + "000")}))  # 39 significant digits
+
+
+def transact_rejects_non_actions(store):
+    for bad in (["nope"], [Put(K("A"), {}), object()], [ItemKey("main", "A", "S")]):
+        with pytest.raises(ValueError):
+            store.transact(bad)
+    assert store.get(K("A")) is None
+
+
 CASES: dict[str, Callable[[ItemStore], None]] = {
     name: fn for name, fn in globals().items() if callable(fn) and fn.__module__ == __name__ and not name.startswith("_") and name != "K" and name != "run_conformance"
 }

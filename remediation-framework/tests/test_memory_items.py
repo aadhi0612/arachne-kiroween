@@ -7,17 +7,16 @@ from remediation.store.errors import ConditionFailed, IdempotentParameterMismatc
 from remediation.store.items import Check, Delete, Eq, ItemStore, In, NotExists, Page, Put, Set, Update
 from remediation.store.memory_items import MemoryItemStore
 
-INDEXES = {"GSI1": ["GSI1PK", "GSI1SK"]}
 
 
 def make() -> MemoryItemStore:
-    return MemoryItemStore(INDEXES)
+    return MemoryItemStore()
 
 
 MODES = {
     "default": make,
-    "gsi_lag": lambda: MemoryItemStore(INDEXES, gsi_lag=True),
-    "short_pages": lambda: MemoryItemStore(INDEXES, max_page_items=2),
+    "gsi_lag": lambda: MemoryItemStore(gsi_lag=True),
+    "short_pages": lambda: MemoryItemStore(max_page_items=2),
 }
 
 
@@ -80,7 +79,7 @@ def test_transact_token_is_idempotent_and_detects_mismatch():
 
 def test_transact_token_expires_after_ten_minutes():
     now = [0.0]
-    s = MemoryItemStore(INDEXES, clock=lambda: now[0])
+    s = MemoryItemStore(clock=lambda: now[0])
     acts = [Put(K("A"), {"n": 1}, NotExists("PK"))]
     s.transact(acts, token="t")
     now[0] = 601
@@ -107,7 +106,7 @@ def test_condition_failed_message_does_not_leak_item_values():
 
 # GSI eventual consistency ----------------------------------------------------------------------------------------
 def test_gsi_lag_hides_writes_until_flush_but_base_table_is_immediate():
-    s = MemoryItemStore(INDEXES, gsi_lag=True)
+    s = MemoryItemStore(gsi_lag=True)
     s.write(Put(K("A", "1"), {"GSI1PK": "Q", "GSI1SK": "a"}))
     assert s.query("main", "Q", index="GSI1").items == []
     assert len(s.query("main", "A").items) == 1  # base table: read-your-writes
@@ -120,7 +119,7 @@ def test_gsi_lag_hides_writes_until_flush_but_base_table_is_immediate():
 
 
 def test_gsi_lag_returns_stale_item_bodies_so_callers_must_reread_the_base_item():
-    s = MemoryItemStore(INDEXES, gsi_lag=True)
+    s = MemoryItemStore(gsi_lag=True)
     s.write(Put(K("A"), {"GSI1PK": "Q", "GSI1SK": "a", "state": "queued"}))
     s.flush_indexes()
     s.write(Update(K("A"), [Set("state", "claimed")]))
@@ -134,7 +133,7 @@ def test_flush_indexes_without_lag_is_a_harmless_noop():
 
 # paging ------------------------------------------------------------------------------------------------------------
 def test_short_pages_return_next_even_below_limit():
-    s = MemoryItemStore(INDEXES, max_page_items=2)
+    s = MemoryItemStore(max_page_items=2)
     for n in range(5):
         s.write(Put(K("A", f"E#{n}"), {}))
     p = s.query("main", "A", limit=10)
@@ -201,7 +200,7 @@ def test_purge_expired_custom_attribute_and_boundary():
 
 
 def test_purge_then_gsi_lag_still_shows_item_until_flush():
-    s = MemoryItemStore(INDEXES, gsi_lag=True)
+    s = MemoryItemStore(gsi_lag=True)
     s.write(Put(K("a"), {"ttl": 1, "GSI1PK": "Q", "GSI1SK": "x"}))
     s.flush_indexes()
     s.purge_expired(10)

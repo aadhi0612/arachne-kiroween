@@ -30,6 +30,10 @@ class Busy(StoreError):
         self.retry_after_s = retry_after_s
 
 
+class Throttled(Busy):
+    """The backend kept throttling the request after the adapter's own bounded retries; safe to retry later."""
+
+
 class Unsupported(StoreError):
     """The backend does not implement this operation."""
 

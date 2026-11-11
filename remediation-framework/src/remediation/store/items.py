@@ -224,6 +224,16 @@ class ItemStore(Protocol):
 
 
 # Request validation shared by every backend ------------------------------------------------------------------------
+def _significant_digits(v: Decimal) -> int:
+    """Digits of the coefficient without trailing zeros (10**38 has one significant digit). Not `normalize()`: that
+    rounds to the context precision (28 by default)."""
+    digits = v.as_tuple().digits
+    n = len(digits)
+    while n and digits[n - 1] == 0:
+        n -= 1
+    return n
+
+
 def normalise_value(v):
     """The stored form of a value: ints -> Decimal; float rejected (TypeError, as boto3); NaN/Infinity, over 38 digits,
     out-of-range magnitudes and empty sets rejected (ValueError, as DynamoDB). Recurses into lists, maps and sets."""
@@ -234,7 +244,7 @@ def normalise_value(v):
     if isinstance(v, Decimal):
         if not v.is_finite():
             raise ValueError("NaN and Infinity are not valid numbers")
-        if len(v.as_tuple().digits) > MAX_NUMBER_DIGITS:
+        if _significant_digits(v) > MAX_NUMBER_DIGITS:
             raise ValueError(f"numbers carry at most {MAX_NUMBER_DIGITS} significant digits")
         if v and not MIN_NUMBER_EXPONENT <= v.adjusted() <= MAX_NUMBER_EXPONENT:
             raise ValueError("number magnitude outside 1E-130 .. 9.99E+125")
