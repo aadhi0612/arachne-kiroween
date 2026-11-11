@@ -32,3 +32,7 @@ class Busy(StoreError):
 
 class Unsupported(StoreError):
     """The backend does not implement this operation."""
+
+
+class IdempotentParameterMismatch(StoreError):
+    """A transaction token was reused, within its validity window, with different actions."""
