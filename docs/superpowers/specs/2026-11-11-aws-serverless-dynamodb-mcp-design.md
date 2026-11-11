@@ -932,3 +932,8 @@ Spikes need owner approval for any AWS call; everything else is local.
 | webhook (GitHub) dedupe | Put `WHD#id` cond | main | system (tenant from path) |
 | `VulnStore.lookup/enrich`, MCP advisories | Query `PKG#`, GetItem `ALIAS#`, `CVE#`, Query GSI1 `FEED#` | advisories | any authenticated (read-only) |
 | advisory fan-out | Query GSI1 `DEP#eco#name`, Update findings | main | system |
+
+## Appendix C: Owner decisions (2026-11-11)
+- S3 is allowed for large objects (evidence bundles, diffs, raw advisory feeds); DynamoDB holds all records and metadata and references blobs by key.
+- Fix jobs run in CodeBuild per job; AgentCore Runtime hosts only the LLM agents. Code Interpreter is not used as the gate sandbox (cannot restrict package registries).
+- Login: Cognito with email and Google. GitHub is a repo connection (GitHub App) only, not a login method.
