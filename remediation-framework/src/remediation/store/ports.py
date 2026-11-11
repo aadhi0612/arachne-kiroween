@@ -14,6 +14,8 @@ from ..metering.ledger import UsageStatus
 
 
 class AccountRepo(Protocol):
+    """Scope rules: store.scopes.check_account_call (identical on every backend)."""
+
     # AccountStore's public methods
     def sign_in(self, provider: str, subject: str, email: str, email_verified: bool, name: str | None) -> Account: ...
     def get(self, account_id: str) -> Account: ...
