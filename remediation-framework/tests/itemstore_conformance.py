@@ -8,6 +8,7 @@ until `next` is None (a backend may or may not emit a final empty continuation) 
 from __future__ import annotations
 
 from collections.abc import Callable
+from decimal import Decimal
 
 import pytest
 
@@ -40,6 +41,24 @@ from remediation.store.items import (
 
 def K(pk: str, sk: str = "S") -> ItemKey:
     return ItemKey("main", pk, sk)
+
+
+def _settle(store: ItemStore) -> None:
+    """GSIs are eventually consistent: a backend that models lag exposes flush_indexes(); others are synchronous."""
+    flush = getattr(store, "flush_indexes", None)
+    if flush is not None:
+        flush()
+
+
+def _count(store: ItemStore, pk: str, **kw) -> int:
+    """Select=COUNT is per page on DynamoDB, so a caller must sum across pages."""
+    total, start = 0, None
+    while True:
+        page = store.query("main", pk, start=start, count_only=True, **kw)
+        total += page.count
+        if page.next is None:
+            return total
+        start = page.next
 
 
 def _all(store: ItemStore, pk: str, **kw) -> list[dict]:
@@ -181,7 +200,6 @@ def condition_operators(store):
     ok = [
         Eq("n", 5),
         Ne("n", 6),
-        Ne("missing", 1),
         Lt("n", 6),
         Le("n", 5),
         Gt("n", 4),
@@ -216,20 +234,32 @@ def condition_operators(store):
     assert store.get(K("A"))["hit"] == 1
 
 
+def condition_ne_on_absent_attribute(store):
+    """VERIFY ON DYNAMODB LOCAL (Task 27): `<>` against an absent attribute is true (spec 2.4 `plan_code <> hatchling`
+    relies on it, with an absent plan item meaning Hatchling). Believed correct for DynamoDB, not yet verified."""
+    store.write(Put(K("A"), {"n": 1}))
+    store.write(Update(K("A"), [Set("hit", 1)], Ne("missing", 1)))
+    store.write(Update(K("A"), [Set("hit", 2)], NotExists("missing")))
+    assert store.get(K("A"))["hit"] == 2
+
+
 def gsi_sparse_only_items_with_attr(store):
     store.write(Put(K("A", "1"), {"GSI1PK": "Q", "GSI1SK": "b"}))
     store.write(Put(K("A", "2"), {"GSI1PK": "Q", "GSI1SK": "a"}))
     store.write(Put(K("A", "3"), {"other": 1}))
     store.write(Put(K("A", "4"), {"GSI1PK": "Q"}))  # PK without SK: not indexed
+    _settle(store)
     got = _all(store, "Q", index="GSI1")
     assert [i["SK"] for i in got] == ["2", "1"]  # ordered by GSI1SK
     store.write(Update(K("A", "1"), [Remove("GSI1PK")]))
+    _settle(store)
     assert [i["SK"] for i in _all(store, "Q", index="GSI1")] == ["2"]
 
 
 def gsi_sk_prefix_and_desc(store):
     for n, sk in enumerate(["EXP#1", "EXP#2", "OTHER#1"]):
         store.write(Put(K("A", str(n)), {"GSI1PK": "P", "GSI1SK": sk}))
+    _settle(store)
     got = _all(store, "P", index="GSI1", sk_prefix="EXP#", forward=False)
     assert [i["GSI1SK"] for i in got] == ["EXP#2", "EXP#1"]
 
@@ -286,13 +316,15 @@ def query_limit_one_returns_first(store):
 def count_only(store):
     for n in range(4):
         store.write(Put(K("A", f"E#{n}"), {}))
-    page = store.query("main", "A", count_only=True)
-    assert page.items == [] and page.count == 4
-    assert store.query("main", "A", sk_prefix="E#1", count_only=True).count == 1
-    assert store.query("main", "nobody", count_only=True).count == 0
+    assert _count(store, "A") == 4
+    assert store.query("main", "A", count_only=True).items == []
+    assert _count(store, "A", sk_prefix="E#1") == 1
+    assert _count(store, "nobody") == 0
 
 
 def ttl_item_still_returned_after_expiry(store):
+    """An expired item is still readable until the backend's TTL sweep runs (DynamoDB deletes lazily, so readers must
+    compare timestamps themselves). On a backend with TTL enabled this is only deterministic right after the write."""
     store.write(Put(K("S1"), {"ttl": 1}))  # epoch second 1: long expired
     assert store.get(K("S1"))["ttl"] == 1
     assert len(_all(store, "S1")) == 1
@@ -307,6 +339,81 @@ def item_over_400kb_is_rejected(store):
     with pytest.raises(ValueError):
         store.write(Update(K("BIG"), [Set("more", "y" * 150_000)]))
     assert "more" not in store.get(K("BIG"))
+
+
+def base_table_query_reads_own_writes(store):
+    """Callers needing read-your-writes must use the base table (strongly consistent), never a GSI."""
+    store.write(Put(K("A", "1"), {"GSI1PK": "Q", "GSI1SK": "x"}))
+    assert [i["SK"] for i in _all(store, "A")] == ["1"]
+    assert store.get(K("A", "1"))["GSI1PK"] == "Q"
+    assert store.transact_get([K("A", "1")])[0] is not None
+
+
+def numbers_are_decimal(store):
+    """Contract: numbers come back as Decimal (ints accepted and normalised); floats are rejected like boto3."""
+    store.write(Put(K("A"), {"n": 5, "d": Decimal("1.5"), "flag": True, "nested": {"x": [1, 2]}}))
+    item = store.get(K("A"))
+    assert isinstance(item["n"], Decimal) and item["n"] == 5
+    assert item["d"] == Decimal("1.5")
+    assert item["flag"] is True
+    assert all(isinstance(v, Decimal) for v in item["nested"]["x"])
+    store.write(Update(K("A"), [Add("n", 2), Add("d", Decimal("0.25"))], Eq("n", 5)))
+    item = store.get(K("A"))
+    assert item["n"] == 7 and item["d"] == Decimal("1.75") and isinstance(item["n"], Decimal)
+    store.write(Update(K("A"), [Set("n", 9)], And(Gt("n", Decimal("6.5")), Lt("n", 8))))
+    with pytest.raises(TypeError):
+        store.write(Put(K("F"), {"n": 1.5}))
+    with pytest.raises(TypeError):
+        store.write(Update(K("A"), [Add("n", 0.5)]))
+    with pytest.raises(TypeError):
+        store.write(Update(K("A"), [Set("n", 0.5)]))
+    with pytest.raises(TypeError):
+        store.write(Put(K("F"), {"x": [1.5]}))
+    assert store.get(K("F")) is None
+
+
+def update_rejects_overlapping_paths(store):
+    store.write(Put(K("A"), {"v": 1}))
+    for ops in ([Add("v", 1), Set("v", 5)], [Set("v", 1), Set("v", 2)], [Set("v", 1), Remove("v")]):
+        with pytest.raises(ValueError):
+            store.write(Update(K("A"), ops))
+    assert store.get(K("A"))["v"] == 1
+
+
+def rejects_invalid_keys_and_gsi_attributes(store):
+    with pytest.raises(ValueError):
+        store.write(Put(ItemKey("main", "", "S"), {}))
+    with pytest.raises(ValueError):
+        store.write(Put(ItemKey("main", "A", ""), {}))
+    with pytest.raises(ValueError):
+        store.write(Put(K("A"), {"GSI1PK": "", "GSI1SK": "x"}))
+    with pytest.raises(ValueError):
+        store.write(Put(K("A"), {"GSI1PK": "Q", "GSI1SK": 5}))
+    with pytest.raises(ValueError):
+        store.write(Update(K("U"), [Set("GSI1SK", "")]))
+    assert store.get(K("A")) is None and store.get(K("U")) is None
+
+
+def rejects_empty_sets(store):
+    with pytest.raises(ValueError):
+        store.write(Put(K("A"), {"s": set()}))
+    with pytest.raises(ValueError):
+        store.write(Put(K("A"), {"nested": {"s": frozenset()}}))
+    store.write(Put(K("A"), {"s": {"a"}}))
+
+
+def query_rejects_reversed_between(store):
+    with pytest.raises(ValueError):
+        store.query("main", "A", sk_between=("z", "a"))
+
+
+def transact_over_4mb_is_rejected(store):
+    blob = "x" * 350_000
+    with pytest.raises(ValueError):
+        store.transact([Put(K(f"B{i}"), {"blob": blob}) for i in range(12)])  # ~4.2 MB in total
+    assert store.get(K("B0")) is None
+    store.transact([Put(K(f"B{i}"), {"blob": blob}) for i in range(10)])  # ~3.5 MB
+    assert store.get(K("B9")) is not None
 
 
 def tables_are_separate_keyspaces(store):

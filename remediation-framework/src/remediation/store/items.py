@@ -3,15 +3,29 @@
 Semantics are DynamoDB's: conditions are evaluated against the stored item (an absent item behaves as an empty one),
 `Update` creates a missing item, `Put` replaces the whole item, transactions are all-or-nothing, and an item may not
 exceed 400 KB. Backends raise `ValueError` for requests DynamoDB would reject as invalid (over 100 transaction actions,
-two actions on one item, oversized items, bad key use).
+two actions on one item, oversized items or transactions, bad key use, overlapping update paths, empty sets).
+
+Consistency contract (adapters must honour it; the in-memory store can model it with `gsi_lag=True`):
+  - `get(consistent=True)`, `transact_get` and base-table `query` are strongly consistent (a DynamoDB adapter must pass
+    ConsistentRead=True on base-table queries, whose default is eventual). `get(consistent=False)` may be stale.
+  - `query(index=...)` is EVENTUALLY consistent and cannot be made otherwise. A GSI is for discovery only: callers
+    needing read-your-writes use the base table, and act on a GSI hit only through a conditional base-table write that
+    re-reads the item.
+  - A page may hold fewer than `limit` items (or be cut by the 1 MB page cap) and still carry `next`; callers page until
+    `next is None`. `count_only` counts per page, so sum `Page.count` across pages.
+
+Number contract: numbers are stored and returned as `decimal.Decimal` (ints are accepted and normalised); `float` is
+rejected with TypeError, as boto3 does. Compare and add on Decimal.
 """
 from __future__ import annotations
 
 from dataclasses import dataclass
+from decimal import Decimal
 from typing import Any, Protocol
 
 MAX_TRANSACT_ACTIONS = 100
 MAX_ITEM_BYTES = 400 * 1024
+MAX_TRANSACT_BYTES = 4 * 1024 * 1024
 
 
 @dataclass(frozen=True)
@@ -118,7 +132,7 @@ class Add:
     """Numeric add (a missing attribute counts as 0); negative `n` subtracts."""
 
     attr: str
-    n: int | float
+    n: int | Decimal
 
 
 @dataclass(frozen=True)
