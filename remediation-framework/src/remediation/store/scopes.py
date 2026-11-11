@@ -56,11 +56,16 @@ def require_person(scope: Scope, account_id: str, *, tenant_id: str | None = Non
     raise _violation()
 
 
-def require_tenant(scope: Scope, tenant_id: str, actor_id: str | None = None, *, system: bool = False) -> None:
-    """The scope is `tenant_id`'s TenantScope; when it names a person, that person is `actor_id`."""
+def require_tenant(scope: Scope, tenant_id: str, actor_id: str | None = None, *, system: bool = False,
+                   bound_actor: bool = False) -> None:
+    """The scope is `tenant_id`'s TenantScope; when it names a person, that person is `actor_id`. With
+    `bound_actor=True` it must name a person, and that person must be `actor_id`: an action taken *as* a member
+    (invite, set_role) never trusts a caller-supplied actor id."""
     if system and isinstance(scope, SystemScope):
         return
     if not isinstance(scope, TenantScope) or scope.tenant_id != str(tenant_id):
+        raise _violation()
+    if bound_actor and (scope.account_id is None or actor_id is None):
         raise _violation()
     if actor_id is not None and scope.account_id is not None and scope.account_id != str(actor_id):
         raise _violation()
@@ -85,8 +90,9 @@ def check_account_call(scope: Scope, method: str, *ids: str) -> None:
       - create_org, accept_invite, delete_account, owned_tenants, count_owned, seats (account_id): that person only.
       - is_member(account_id, tenant_id): that person, that tenant, or system.
       - is_frozen(tenant_id): that tenant, or system.
-      - invite / set_role (tenant_id, actor_id): that tenant's scope, acting as the actor when it names a person.
-      - purge_expired_tombstones: system only."""
+      - invite / set_role (tenant_id, actor_id): that tenant's scope, which must name the actor (a tenant scope with
+        no person attached is refused: the actor is the verified principal, never an argument alone).
+      - purge_expired_tombstones, finish_deletions: system only."""
     for i in ids:
         if not isinstance(i, str) or not i or "#" in i:
             raise _violation()
@@ -101,8 +107,8 @@ def check_account_call(scope: Scope, method: str, *ids: str) -> None:
     elif method == "is_frozen":
         require_tenant(scope, ids[0], system=True)
     elif method in ("invite", "set_role"):
-        require_tenant(scope, ids[0], ids[1])
-    elif method == "purge_expired_tombstones":
+        require_tenant(scope, ids[0], ids[1], bound_actor=True)
+    elif method in ("purge_expired_tombstones", "finish_deletions"):
         require_system(scope)
     else:
         raise _violation()

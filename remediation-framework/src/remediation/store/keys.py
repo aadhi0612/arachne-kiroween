@@ -26,24 +26,43 @@ def _main(pk: str, sk: str) -> ItemKey:
 
 
 # main ---------------------------------------------------------------------------------------------------------------
+# Partitions and SK prefixes that repositories query (`query("main", tenant_partition(t), sk_prefix=SK_MEMBERSHIP)`).
+SK_MEMBERSHIP = "MEM#"
+SK_IDENTITY = "IDENT#"
+SK_SESSION = "SESS#"
+SK_INVITE = "INVITE#"
+SK_PROJECT = "PROJ#"
+SK_RATE_LIMIT = "RL#"
+
+
+def account_partition(a: str) -> str:
+    """The person partition `A#a` (profile, identities, memberships, sessions, limits, rate-limit buckets)."""
+    return f"A#{a}"
+
+
+def tenant_partition(t: str) -> str:
+    """The organisation partition `T#t` (meta, memberships, invitations, projects, ...)."""
+    return f"T#{t}"
+
+
 def tenant_meta_key(t: str) -> ItemKey:
-    return _main(f"T#{t}", "META")
+    return _main(tenant_partition(t), "META")
 
 
 def membership_tenant_key(t: str, a: str) -> ItemKey:
-    return _main(f"T#{t}", f"MEM#{a}")
+    return _main(tenant_partition(t), f"{SK_MEMBERSHIP}{a}")
 
 
 def membership_person_key(a: str, t: str) -> ItemKey:
-    return _main(f"A#{a}", f"MEM#{t}")
+    return _main(account_partition(a), f"{SK_MEMBERSHIP}{t}")
 
 
 def account_profile_key(a: str) -> ItemKey:
-    return _main(f"A#{a}", "PROFILE")
+    return _main(account_partition(a), "PROFILE")
 
 
 def identity_person_key(a: str, provider: str, subject: str) -> ItemKey:
-    return _main(f"A#{a}", f"IDENT#{provider}#{subject}")
+    return _main(account_partition(a), f"{SK_IDENTITY}{provider}#{subject}")
 
 
 def email_sentinel_key(email_exact: str) -> ItemKey:
@@ -59,7 +78,7 @@ def tombstone_key(key_hash: str, period: str) -> ItemKey:
 
 
 def invitation_key(t: str, invite_id: str) -> ItemKey:
-    return _main(f"T#{t}", f"INVITE#{invite_id}")
+    return _main(tenant_partition(t), f"{SK_INVITE}{invite_id}")
 
 
 def invite_token_key(token_sha256: str) -> ItemKey:
@@ -71,35 +90,35 @@ def session_key(cookie_sha256: str) -> ItemKey:
 
 
 def session_person_key(a: str, cookie_sha256: str) -> ItemKey:
-    return _main(f"A#{a}", f"SESS#{cookie_sha256}")
+    return _main(account_partition(a), f"{SK_SESSION}{cookie_sha256}")
 
 
 def project_key(t: str, p: str) -> ItemKey:
-    return _main(f"T#{t}", f"PROJ#{p}")
+    return _main(tenant_partition(t), f"{SK_PROJECT}{p}")
 
 
 def repo_unique_key(t: str, repo: str) -> ItemKey:
-    return _main(f"T#{t}", f"REPO#{repo}")
+    return _main(tenant_partition(t), f"REPO#{repo}")
 
 
 def connection_key(t: str, c: str) -> ItemKey:
-    return _main(f"T#{t}", f"CONN#{c}")
+    return _main(tenant_partition(t), f"CONN#{c}")
 
 
 def finding_key(t: str, p: str, pkg: str, ver: str, advisory: str) -> ItemKey:
-    return _main(f"T#{t}", f"FIND#{p}#{pkg}#{ver}#{advisory}")
+    return _main(tenant_partition(t), f"FIND#{p}#{pkg}#{ver}#{advisory}")
 
 
 def dependency_key(t: str, p: str, eco: str, name: str) -> ItemKey:
-    return _main(f"T#{t}", f"DEP#{p}#{eco}#{name}")
+    return _main(tenant_partition(t), f"DEP#{p}#{eco}#{name}")
 
 
 def job_key(t: str, j: str) -> ItemKey:
-    return _main(f"T#{t}", f"JOB#{j}")
+    return _main(tenant_partition(t), f"JOB#{j}")
 
 
 def job_idempotency_key(t: str, key: str) -> ItemKey:
-    return _main(f"T#{t}", f"IDEMP#{key}")
+    return _main(tenant_partition(t), f"IDEMP#{key}")
 
 
 def job_event_key(t: str, j: str, ts: str, seq: int) -> ItemKey:
@@ -107,11 +126,11 @@ def job_event_key(t: str, j: str, ts: str, seq: int) -> ItemKey:
 
 
 def approval_key(t: str, j: str, kind: str) -> ItemKey:
-    return _main(f"T#{t}", f"APPR#{j}#{kind}")
+    return _main(tenant_partition(t), f"APPR#{j}#{kind}")
 
 
 def webhook_delivery_key(t: str, delivery_id: str) -> ItemKey:
-    return _main(f"T#{t}", f"WHD#{delivery_id}")
+    return _main(tenant_partition(t), f"WHD#{delivery_id}")
 
 
 def sync_run_key(source: str, finished_at: str, run_id: str) -> ItemKey:
@@ -120,11 +139,11 @@ def sync_run_key(source: str, finished_at: str, run_id: str) -> ItemKey:
 
 def limits_key(a: str) -> ItemKey:
     """Per-person serialisation point for seat and repo limits (spec 2.5): its `v` is bumped by invite / connect."""
-    return _main(f"A#{a}", "LIMITS")
+    return _main(account_partition(a), "LIMITS")
 
 
 def rate_limit_key(a: str, bucket: str) -> ItemKey:
-    return _main(f"A#{a}", f"RL#{bucket}")
+    return _main(account_partition(a), f"{SK_RATE_LIMIT}{bucket}")
 
 
 # ledger -------------------------------------------------------------------------------------------------------------
@@ -168,19 +187,19 @@ def plan_key(code: str) -> ItemKey:
 
 
 def account_plan_key(a: str) -> ItemKey:
-    return ItemKey("billing", f"A#{a}", "PLAN")
+    return ItemKey("billing", account_partition(a), "PLAN")
 
 
 def billing_customer_key(a: str) -> ItemKey:
-    return ItemKey("billing", f"A#{a}", "CUSTOMER")
+    return ItemKey("billing", account_partition(a), "CUSTOMER")
 
 
 def subscription_key(a: str) -> ItemKey:
-    return ItemKey("billing", f"A#{a}", "SUB")
+    return ItemKey("billing", account_partition(a), "SUB")
 
 
 def invoice_key(a: str, provider_invoice_id: str) -> ItemKey:
-    return ItemKey("billing", f"A#{a}", f"INVOICE#{provider_invoice_id}")
+    return ItemKey("billing", account_partition(a), f"INVOICE#{provider_invoice_id}")
 
 
 def invoice_sentinel_key(provider_invoice_id: str) -> ItemKey:

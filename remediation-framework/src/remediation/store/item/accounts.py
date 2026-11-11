@@ -2,7 +2,8 @@
 and tombstones as `main` items, with the Postgres guarantees reproduced by conditional transactions.
 
 Items (all keys from store/keys.py):
-  A#a/PROFILE          email, email_exact, email_norm, display_name, personal_tenant_id, deleted_at, v
+  A#a/PROFILE          email, email_exact, email_norm, display_name, personal_tenant_id, deleted_at, v; while a
+                       deletion's cleanup is pending also GSI1 `ACCTDEL`/a, del_identities, del_owned
   A#a/IDENT#p#s        provider, subject (byte order of the SK is the identity order, spec 1.3)
   A#a/MEM#t, T#t/MEM#a role (both sides change together)
   A#a/LIMITS           v, bumped by every invite (spec 2.5 serialisation point)
@@ -13,9 +14,18 @@ Items (all keys from store/keys.py):
 
 Concurrency: every multi-item change is one transaction whose conditions re-check what the pre-read decided. The
 profile's `v` is bumped (with condition "live") by every change that adds person-side items (link, create_org,
-accept), and account deletion conditions on the `v` it read, so a link or join racing a deletion either lands first
-(and is deleted with the rest) or fails and re-resolves. Role changes and deletions bump `T#t/META.v`; set_role
+accept), and the deletion core conditions on the `v` it read, so a link racing a deletion either lands first (and is
+deleted with the rest) or fails and re-resolves. Role changes and membership removals bump `T#t/META.v`; set_role
 conditions on it. A cancelled transaction is re-read and retried up to TX_ATTEMPTS times, then Busy.
+
+Deletion is two-phase (no ceiling on memberships or sessions): an atomic core transaction (profile scrub and
+soft-delete, email and identity sentinels, identity items, tombstones; bounded by the identity count) and then an
+idempotent cleanup of memberships and sessions in transactions of at most 100 actions, re-read from the person
+partition after the core committed. Nothing can be added behind it: every writer of person-side items requires the
+profile to be live. A crash between the phases leaves no sentinel or identity pointing at the deleted account; the
+profile carries the GSI1 marker `ACCTDEL` until the cleanup finishes, and `delete_account` (again) or the system
+sweep `finish_deletions` resumes it. Until then the dead person's memberships still exist: set_role counts only
+live owners, and is_frozen / invite / accept see the old owner_count (the window closes when the cleanup runs).
 Timestamps are fixed-width ISO-8601 UTC strings (`2026-11-12T08:00:00.000000Z`), compared as strings.
 """
 from __future__ import annotations
@@ -45,7 +55,7 @@ from remediation.accounts.store import (
     _usable_email_norm,
 )
 from remediation.store import keys
-from remediation.store.errors import Busy, StoreError, TransactionConflict
+from remediation.store.errors import Busy, ConditionFailed, StoreError, TransactionConflict
 from remediation.store.items import (
     MAX_TRANSACT_ACTIONS,
     Add,
@@ -68,6 +78,7 @@ from remediation.store.scopes import Scope, check_account_call
 
 TX_ATTEMPTS = 25
 RESOLVE_ATTEMPTS = 3
+DELETION_MARKER = "ACCTDEL"  # GSI1PK of a deleted profile whose cleanup has not finished
 PERSONAL_ORG_NAME = "Personal"
 INVTOK_TTL_AFTER_EXPIRY = dt.timedelta(days=30)
 _LIVE = And(Exists("PK"), NotExists("deleted_at"))
@@ -335,19 +346,23 @@ class ItemAccountRepo:
             raise AccountError(f"role must be one of {ROLES}")
 
         def attempt():
-            rows = {m["account_id"]: m["role"] for m in self._all(f"T#{tenant_id}", "MEM#")}
+            rows = {m["account_id"]: m["role"]
+                    for m in self._all(keys.tenant_partition(tenant_id), keys.SK_MEMBERSHIP)}
             meta = self.items.get(keys.tenant_meta_key(tenant_id))
+            # a deleted owner keeps its rows until the deletion cleanup runs: count live owners only
+            owners = [a for a, r in rows.items() if r == "owner" and self._profile(a) is not None]
             actor, current = rows.get(actor_id), rows.get(target_id)
-            owners = sum(1 for r in rows.values() if r == "owner")
-            if owners == 0 or meta is None:
+            if not owners or meta is None:
                 raise Forbidden("organisation is frozen")
             if actor not in ("owner", "admin"):
                 raise Forbidden("only owners and admins can change roles")
-            if current is None:
+            if current is None or self._profile(target_id) is None:
                 raise AccountError("not a member of this organisation")
             if actor != "owner" and "owner" in (current, role):
                 raise Forbidden("only owners can grant or remove ownership")
-            if current == "owner" and role != "owner" and owners == 1:
+            others = [a for a in owners if a != target_id]
+            demoting = current == "owner" and role != "owner"
+            if demoting and not others:
                 raise Forbidden("the last owner cannot be demoted")
             if current == role:
                 return None
@@ -361,6 +376,9 @@ class ItemAccountRepo:
             ]
             if actor_id != target_id:
                 acts.append(Check(keys.membership_tenant_key(tenant_id, actor_id), Eq("role", actor)))
+            if demoting:  # an owner who stays must still be live when this commits (a deletion core does not touch META)
+                stays = actor_id if actor_id in others else others[0]
+                acts.append(Check(keys.account_profile_key(stays), _LIVE))
             self.items.transact(acts)
             return current
 
@@ -370,54 +388,114 @@ class ItemAccountRepo:
 
     # ---- deletion ----------------------------------------------------------------------------------------------------
     def delete_account(self, account_id: str) -> None:
-        """One transaction: scrub and soft-delete the profile, drop the email and identity sentinels and identities,
-        tombstone the identities and the dedup email for this month, leave every membership (an organisation it
-        solely owned is left ownerless, i.e. frozen) and drop its sessions. Raises StoreError when that exceeds the
-        100-action transaction limit."""
+        """Scrub and soft-delete the profile, drop the email and identity sentinels and identities, tombstone the
+        identities and the dedup email for this month (one transaction), then leave every membership (an organisation
+        it solely owned is left ownerless, i.e. frozen) and drop its sessions (the cleanup). Deleting an already
+        deleted account raises AccountError, after finishing a cleanup a crash interrupted."""
         check_account_call(self.scope, "delete_account", account_id)
+        if not _retrying(lambda: self._delete_core(account_id)):
+            self._finish_deletion(account_id)
+            raise AccountError("account not found")
+        self._finish_deletion(account_id)
 
-        def attempt():
-            prof = self.items.get(keys.account_profile_key(account_id))
-            if prof is None or "deleted_at" in prof:
-                raise AccountError("account not found")
-            now = self.clock()
-            rows = self._all(f"A#{account_id}")
-            idents = [(i["provider"], i["subject"]) for i in rows if i["SK"].startswith("IDENT#")]
-            mems = [(i["tenant_id"], i["role"]) for i in rows if i["SK"].startswith("MEM#")]
-            sessions = [i["SK"].removeprefix("SESS#") for i in rows if i["SK"].startswith("SESS#")]
-            mine = Or(NotExists("PK"), Eq("account_id", account_id))
-            acts: list = [
-                Update(keys.account_profile_key(account_id),
-                       [Set("email", ""), Set("email_exact", ""), Set("email_norm", f"deleted:{account_id}"),
-                        Remove("display_name"), Set("deleted_at", iso(now)), Add("v", 1)],
-                       And(Eq("v", prof["v"]), NotExists("deleted_at"))),
-                Delete(keys.email_sentinel_key(prof["email_exact"]), mine),
-            ]
-            for p, s in idents:
-                acts += [Delete(keys.identity_sentinel_key(p, s), mine), Delete(keys.identity_person_key(account_id, p, s))]
-            hashes = [identity_key_hash(p, s, "", self.salt) for p, s in idents]
-            hashes.append(identity_key_hash("email", "", prof["email_norm"], self.salt))
-            period, ttl = keys.period_of(now), _tombstone_ttl(now)
-            acts += [Put(keys.tombstone_key(k, period), {"type": "tombstone", "ttl": ttl}) for k in dict.fromkeys(hashes)]
-            for tid, role in mems:
-                meta_ops = [Add("v", 1)] + ([Add("owner_count", -1)] if role == "owner" else [])
-                acts += [Delete(keys.membership_person_key(account_id, tid)),
-                         Delete(keys.membership_tenant_key(tid, account_id), Or(NotExists("PK"), Eq("role", role))),
-                         Update(keys.tenant_meta_key(tid), meta_ops, Exists("PK"))]
-            for sh in sessions:
-                acts += [Delete(keys.session_person_key(account_id, sh)), Delete(keys.session_key(sh))]
-            if len(acts) > MAX_TRANSACT_ACTIONS:
-                raise StoreError(f"account deletion needs {len(acts)} items, over the {MAX_TRANSACT_ACTIONS}-item "
-                                 "transaction limit")
-            self.items.transact(acts)
-            return idents, [t for t, r in mems if r == "owner"]
+    def _delete_core(self, account_id: str) -> bool:
+        """The atomic phase; False when the account is missing or already deleted. StoreError when the identities
+        alone exceed one transaction (over 32 linked identities)."""
+        prof = self.items.get(keys.account_profile_key(account_id))
+        if prof is None or "deleted_at" in prof:
+            return False
+        now = self.clock()
+        rows = self._all(keys.account_partition(account_id))
+        idents = [(i["provider"], i["subject"]) for i in rows if i["SK"].startswith(keys.SK_IDENTITY)]
+        owned = [i["tenant_id"] for i in rows if i["SK"].startswith(keys.SK_MEMBERSHIP) and i["role"] == "owner"]
+        mine = Or(NotExists("PK"), Eq("account_id", account_id))
+        acts: list = [
+            Update(keys.account_profile_key(account_id),
+                   [Set("email", ""), Set("email_exact", ""), Set("email_norm", f"deleted:{account_id}"),
+                    Remove("display_name"), Set("deleted_at", iso(now)), Add("v", 1),
+                    Set("GSI1PK", DELETION_MARKER), Set("GSI1SK", account_id),
+                    Set("del_identities", len(idents)), Set("del_owned", owned)],
+                   And(Eq("v", prof["v"]), NotExists("deleted_at"))),
+            Delete(keys.email_sentinel_key(prof["email_exact"]), mine),
+        ]
+        for p, s in idents:
+            acts += [Delete(keys.identity_sentinel_key(p, s), mine), Delete(keys.identity_person_key(account_id, p, s))]
+        hashes = [identity_key_hash(p, s, "", self.salt) for p, s in idents]
+        hashes.append(identity_key_hash("email", "", prof["email_norm"], self.salt))
+        period, ttl = keys.period_of(now), _tombstone_ttl(now)
+        acts += [Put(keys.tombstone_key(k, period), {"type": "tombstone", "ttl": ttl}) for k in dict.fromkeys(hashes)]
+        if len(acts) > MAX_TRANSACT_ACTIONS:
+            raise StoreError(f"account deletion core needs {len(acts)} items ({len(idents)} identities), over the "
+                             f"{MAX_TRANSACT_ACTIONS}-item transaction limit")
+        self.items.transact(acts)
+        return True
 
-        idents, owned = _retrying(attempt)
-        frozen = [t for t in owned if self._owner_count(t) == 0]
+    def _cleanup_units(self, account_id: str) -> list[list]:
+        """What is left in the person partition of a deleted account, as independent all-or-nothing units: one per
+        membership (both sides and the tenant meta: the person side is the done-marker, so a unit never applies
+        twice) and one per session."""
+        units = []
+        for i in self._all(keys.account_partition(account_id)):
+            sk = i["SK"]
+            if sk.startswith(keys.SK_MEMBERSHIP):
+                tid, role = i["tenant_id"], i["role"]
+                units.append([
+                    Delete(keys.membership_person_key(account_id, tid), And(Exists("PK"), Eq("role", role))),
+                    Delete(keys.membership_tenant_key(tid, account_id), Or(NotExists("PK"), Eq("role", role))),
+                    Update(keys.tenant_meta_key(tid), [Add("v", 1)] + ([Add("owner_count", -1)] if role == "owner" else []),
+                           Exists("PK")),
+                ])
+            elif sk.startswith(keys.SK_SESSION):
+                h = sk.removeprefix(keys.SK_SESSION)
+                units.append([Delete(keys.session_person_key(account_id, h)), Delete(keys.session_key(h))])
+        return units
+
+    def _finish_deletion(self, account_id: str) -> bool:
+        """Run (or resume) the cleanup of a deleted account; True when this call finished it (and audited)."""
+        prof = self.items.get(keys.account_profile_key(account_id))
+        if prof is None or "deleted_at" not in prof or prof.get("GSI1PK") != DELETION_MARKER:
+            return False
+        for n in range(TX_ATTEMPTS):
+            units = self._cleanup_units(account_id)
+            if not units:
+                break
+            try:
+                batch: list = []
+                for u in units:
+                    if len(batch) + len(u) > MAX_TRANSACT_ACTIONS:
+                        self.items.transact(batch)
+                        batch = []
+                    batch += u
+                self.items.transact(batch)
+            except TransactionConflict:  # a role changed, or another finisher got there first: re-read
+                time.sleep(_rng.uniform(0, min(0.05, 0.002 * 2**n)))
+        else:
+            raise Busy(1)
+        try:
+            self.items.write(Update(keys.account_profile_key(account_id),
+                                    [Remove("GSI1PK"), Remove("GSI1SK"), Remove("del_identities"), Remove("del_owned")],
+                                    Eq("GSI1PK", DELETION_MARKER)))
+        except ConditionFailed:
+            return False  # a concurrent finisher completed it and audits
+        frozen = [t for t in prof.get("del_owned", []) if self._owner_count(t) == 0]
         self._audit(None, _actor(account_id), "account.deleted", account_id,
-                    {"identities": len(idents), "frozen_tenants": frozen})
+                    {"identities": int(prof.get("del_identities", 0)), "frozen_tenants": frozen})
         for t in frozen:
             self._audit(t, _actor(account_id), "org.frozen", t, {"reason": "sole owner deleted account"})
+        return True
+
+    def finish_deletions(self) -> int:
+        """System sweep: finish every deletion whose cleanup a crash interrupted (GSI1 `ACCTDEL`, eventually
+        consistent: a deletion finished a moment ago may still be listed and is skipped). Returns how many it
+        finished."""
+        check_account_call(self.scope, "finish_deletions")
+        done, start = 0, None
+        while True:
+            page = self.items.query("main", DELETION_MARKER, index="GSI1", start=start)
+            done += sum(self._finish_deletion(i["GSI1SK"]) for i in page.items)
+            if page.next is None:
+                return done
+            start = page.next
 
     def purge_expired_tombstones(self, now: dt.datetime) -> int:
         """Nothing to do: tombstones carry a TTL and every read addresses the current period's item only (spec 1.3),
@@ -435,7 +513,8 @@ class ItemAccountRepo:
         return self._owned(aid)
 
     def _owned(self, aid: str) -> list[str]:
-        return [m["tenant_id"] for m in self._all(f"A#{aid}", "MEM#") if m["role"] == "owner"]
+        return [m["tenant_id"] for m in self._all(keys.account_partition(aid), keys.SK_MEMBERSHIP)
+                if m["role"] == "owner"]
 
     def count_owned(self, aid: str) -> int:
         """Projects across every organisation this person owns."""
@@ -444,7 +523,8 @@ class ItemAccountRepo:
         for t in self._owned(aid):
             start = None
             while True:
-                page = self.items.query("main", f"T#{t}", sk_prefix="PROJ#", start=start, count_only=True)
+                page = self.items.query("main", keys.tenant_partition(t), sk_prefix=keys.SK_PROJECT, start=start,
+                                        count_only=True)
                 total += page.count
                 if page.next is None:
                     break
@@ -460,11 +540,11 @@ class ItemAccountRepo:
         invited: set[str] = set()
         now = iso(self.clock())
         for t in self._owned(aid):
-            for m in self._all(f"T#{t}", "MEM#"):
+            for m in self._all(keys.tenant_partition(t), keys.SK_MEMBERSHIP):
                 p = self._profile(m["account_id"])
                 if p is not None:
                     members.add(m["account_id"])
                     member_emails.add(p["email_exact"])
-            invited.update(i["email_exact"] for i in self._all(f"T#{t}", "INVITE#")
+            invited.update(i["email_exact"] for i in self._all(keys.tenant_partition(t), keys.SK_INVITE)
                            if "accepted_at" not in i and i["expires_at"] > now)
         return len(members) + len(invited - member_emails)
