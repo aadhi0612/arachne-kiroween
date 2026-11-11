@@ -8,11 +8,13 @@ through `store.bind(scope)`.
 
 `ACCOUNT_CASES` (name -> callable(store, hooks)) lets a test module parametrise over cases; `run_accounts_contract(store,
 hooks)` runs them all. The case names are those of `test_account_store.py` (the 30 legacy behaviours, re-expressed
-without SQL where they probed SQL mechanics) plus the cases Task 28 adds. The Postgres-only mechanics (SECURITY DEFINER
+without SQL where they probed SQL mechanics) plus the cases Task 28 adds. `SESSION_CASES` / `run_sessions_contract`
+(Task 29) do the same for SessionRepo and RateLimiter (`store.bind(scope).sessions`, `.rate_limits`). The Postgres-only mechanics (SECURITY DEFINER
 functions called raw, RLS hiding tables) stay in `test_account_store.py`.
 """
 from __future__ import annotations
 
+import calendar
 import datetime as dt
 import hashlib
 import json
@@ -53,6 +55,14 @@ class AccountHooks:
     def audit_rows(self, actor: str, tenants: list[str]) -> list[tuple[str, str]]: ...  # (action, full text)
     def add_project(self, tid: str) -> None: ...
     def limits_version(self, aid: str) -> int | None: ...  # A#a/LIMITS v on items; None where there is none
+    # sessions and rate limits (Task 29)
+    def with_clock(self, clock) -> object: ...  # the same data, opened as a new store with an injected clock
+    def session_stored(self, aid: str, id_hash: str) -> bool: ...  # any stored row/item for that session hash
+    def session_text(self, aid: str) -> str: ...  # every stored value of that person's sessions, joined
+    def session_ttls(self, id_hash: str) -> list[int] | None: ...  # TTL of both items (None: no TTL on this backend)
+    def expire_sessions_db_side(self, aid: str) -> None: ...  # Postgres compares with SQL now(), not the clock
+    def ttl_sweep(self, epoch_s: float) -> None: ...  # what DynamoDB's TTL sweep would have deleted by then
+    def rate_limit_ttl(self, aid: str, bucket: str) -> int | None: ...
 
 
 class PostgresHooks(AccountHooks):
@@ -112,6 +122,28 @@ class PostgresHooks(AccountHooks):
         self.db.add_project(tid, f"p-{uuid.uuid4().hex[:6]}", f"org/{uuid.uuid4().hex[:8]}")
 
     def limits_version(self, aid):
+        return None
+
+    def with_clock(self, clock):
+        from remediation.store.factory import open_store
+        return open_store("postgres", db=self.db, salt=SALT, clock=clock)
+
+    def session_stored(self, aid, id_hash):
+        return bool(self._q(self.db.account(aid), "SELECT count(*) FROM sessions WHERE id_hash=:h", h=id_hash)[0][0])
+
+    def session_text(self, aid):
+        return " ".join(r[0] for r in self._q(self.db.account(aid), "SELECT row_to_json(s)::text FROM sessions s"))
+
+    def session_ttls(self, id_hash):
+        return None
+
+    def expire_sessions_db_side(self, aid):
+        self._q(self.db.account(aid), "UPDATE sessions SET expires_at = now() - interval '1 second' RETURNING id_hash")
+
+    def ttl_sweep(self, epoch_s):
+        pass
+
+    def rate_limit_ttl(self, aid, bucket):
         return None
 
 
@@ -187,6 +219,35 @@ class ItemHooks(AccountHooks):
     def limits_version(self, aid):
         item = self.items.get(keys.limits_key(aid))
         return int(item["v"]) if item else 0
+
+    def with_clock(self, clock):
+        from remediation.store.item import ItemBackedStore
+        return ItemBackedStore(self.items, SALT, backend=self.store.backend, clock=clock, audit=self.store.audit)
+
+    def session_stored(self, aid, id_hash):
+        return self.items.get(keys.session_key(id_hash)) is not None
+
+    def session_text(self, aid):
+        person = self._all("main", keys.account_partition(aid), keys.SK_SESSION)
+        sessions = [self.items.get(keys.session_key(i["SK"].removeprefix(keys.SK_SESSION))) for i in person]
+        return json.dumps([person, sessions], default=str)
+
+    def session_ttls(self, id_hash):
+        s = self.items.get(keys.session_key(id_hash))
+        p = self.items.get(keys.session_person_key(s["account_id"], id_hash))
+        return [int(s["ttl"]), int(p["ttl"])]
+
+    def expire_sessions_db_side(self, aid):
+        pass  # the item backends compare expires_at with the injected clock
+
+    def ttl_sweep(self, epoch_s):
+        purge = getattr(self.items, "purge_expired", None)
+        if purge is not None:  # memory engine; DynamoDB Local has TTL off (a real sweep is lazy anyway)
+            purge(epoch_s)
+
+    def rate_limit_ttl(self, aid, bucket):
+        item = self.items.get(keys.rate_limit_key(aid, bucket))
+        return int(item["ttl"]) if item else None
 
 
 @pytest.fixture(params=["postgres", "memory", pytest.param("dynamodb", marks=pytest.mark.needs_docker)])
@@ -837,4 +898,287 @@ ACCOUNT_CASES: dict[str, Callable] = {
 
 def run_accounts_contract(store, hooks: AccountHooks) -> None:
     for case in ACCOUNT_CASES.values():
+        case(store, hooks)
+
+
+# =====================================================================================================================
+# SessionRepo and RateLimiter (Task 29). Session behaviours moved from test_sessions_api.py (which keeps the HTTP flow
+# against Postgres); the limiter replaces the in-process per-key bucket with a per-person one.
+# =====================================================================================================================
+from remediation.accounts.sessions import Session, hash_session_id  # noqa: E402
+from remediation.auth import ROLE_SCOPES, AuthError  # noqa: E402
+
+SESSION_TTL = dt.timedelta(hours=8)
+
+
+class Clock:
+    """Starts at real now (so periods and SQL now() agree with it) and only moves when a case advances it."""
+
+    def __init__(self, at: dt.datetime | None = None):
+        self.t = at or dt.datetime.now(UTC)
+
+    def __call__(self) -> dt.datetime:
+        return self.t
+
+    def advance(self, **kw) -> None:
+        self.t += dt.timedelta(**kw)
+
+
+class Ses:
+    """SessionRepo / RateLimiter calls, each bound to the narrowest scope that may make it."""
+
+    def __init__(self, store):
+        self.store = store
+
+    def create(self, aid):
+        return self.store.bind(PersonScope(aid)).sessions.create(aid)
+
+    def lookup(self, raw):
+        return self.store.bind(PreAuthScope()).sessions.lookup(raw)
+
+    def revoke(self, raw):
+        return self.store.bind(PreAuthScope()).sessions.revoke(raw)
+
+    def revoke_all(self, aid):
+        return self.store.bind(PersonScope(aid)).sessions.revoke_all(aid)
+
+    def memberships(self, aid):
+        return self.store.bind(PersonScope(aid)).sessions.memberships(aid)
+
+    def principal(self, aid, header):
+        return self.store.bind(PersonScope(aid)).sessions.principal(aid, header)
+
+    def take(self, aid, bucket, per_minute, per_day=None):
+        return self.store.bind(PersonScope(aid)).rate_limits.take(aid, bucket, per_minute, per_day)
+
+
+def _person(store):
+    return Acc(store).sign_in("github", _sub(), _email("ses"), True, "S")
+
+
+def test_session_store_hash_only(store, h):
+    """Only the SHA-256 of the cookie value is stored; lookup returns the account and its CSRF token; revoke is
+    single-shot."""
+    ses, a = Ses(store), _person(store)
+    raw, csrf = ses.create(a.id)
+    assert len(raw) >= 32 and len(csrf) >= 32 and raw != csrf
+    assert h.session_stored(a.id, hashlib.sha256(raw.encode()).hexdigest()) and not h.session_stored(a.id, raw)
+    assert raw not in h.session_text(a.id) and csrf in h.session_text(a.id)
+    assert ses.lookup(raw) == Session(a.id, csrf)
+    assert ses.revoke(raw) is True and ses.lookup(raw) is None and ses.revoke(raw) is False
+
+
+def test_unknown_session_is_none(store, h):
+    ses = Ses(store)
+    for raw in ("forged", "", hash_session_id("forged")):
+        assert ses.lookup(raw) is None and ses.revoke(raw) is False
+
+
+def test_logout_revokes_only_that_session(store, h):
+    ses, a = Ses(store), _person(store)
+    (r1, c1), (r2, c2) = ses.create(a.id), ses.create(a.id)
+    assert c1 != c2
+    assert ses.revoke(r1) is True
+    assert ses.lookup(r1) is None and ses.lookup(r2) == Session(a.id, c2)
+
+
+def test_expired_session_not_returned_before_ttl_delete(store, h):
+    """Expiry is decided by `expires_at` on every read; the TTL (expires + 1 day) only tidies up later, so an
+    expired session whose item still exists is refused."""
+    clock = Clock()
+    st = h.with_clock(clock)
+    ses, a = Ses(st), _person(st)
+    raw, csrf = ses.create(a.id)
+    hsh = hash_session_id(raw)
+    expires = clock() + SESSION_TTL
+    ttls = h.session_ttls(hsh)
+    if ttls is not None:
+        assert ttls == [calendar.timegm(expires.utctimetuple()) + 86400] * 2
+    clock.advance(hours=7, minutes=59)
+    assert ses.lookup(raw) == Session(a.id, csrf)
+    clock.advance(minutes=1, seconds=1)
+    h.expire_sessions_db_side(a.id)
+    h.ttl_sweep(clock().timestamp())  # nothing is due yet: the item outlives its expiry by a day
+    assert h.session_stored(a.id, hsh)
+    assert ses.lookup(raw) is None
+    assert ses.revoke(raw) is True  # as legacy: an expired but unrevoked session can still be revoked once
+
+
+def test_deleted_account_session_is_none(store, h):
+    acc, ses, a = Acc(store), Ses(store), _person(store)
+    raw, _ = ses.create(a.id)
+    acc.delete_account(a.id)
+    assert ses.lookup(raw) is None
+    _raises(AccountError, ses.create, a.id)
+
+
+def test_revoke_all_on_account_delete(store, h):
+    """Account deletion drops every session of the person, both items (the same removal revoke_all does)."""
+    acc, ses, a = Acc(store), Ses(store), _person(store)
+    raws = [ses.create(a.id)[0] for _ in range(3)]
+    ses.revoke(raws[0])
+    acc.delete_account(a.id)
+    for raw in raws:
+        assert ses.lookup(raw) is None
+    for raw in raws[1:]:
+        assert not h.session_stored(a.id, hash_session_id(raw))
+
+
+def test_revoke_all(store, h):
+    """Returns how many sessions could still authenticate; removes them all; the account stays live."""
+    acc, ses, a = Acc(store), Ses(store), _person(store)
+    other = _person(store)
+    keep, _ = ses.create(other.id)
+    raws = [ses.create(a.id)[0] for _ in range(3)]
+    assert ses.revoke(raws[0]) is True
+    assert ses.revoke_all(a.id) == 2
+    assert all(ses.lookup(r) is None for r in raws) and not any(h.session_stored(a.id, hash_session_id(r)) for r in raws[1:])
+    assert ses.revoke_all(a.id) == 0
+    assert store.bind(SystemScope("logout-everywhere")).sessions.revoke_all(a.id) == 0
+    assert ses.lookup(keep) is not None and acc.get(a.id).id == a.id
+    raw, _ = ses.create(a.id)
+    assert store.bind(SystemScope("logout-everywhere")).sessions.revoke_all(a.id) == 1 and ses.lookup(raw) is None
+
+
+def test_session_memberships(store, h):
+    acc, ses = Acc(store), Ses(store)
+    t, owner, (member,) = _org_with(acc, ["viewer"])
+    m = acc.get(member)
+    assert ses.memberships(member) == sorted([{"tenant_id": m.personal_tenant_id, "role": "owner"},
+                                              {"tenant_id": t, "role": "viewer"}], key=lambda r: r["tenant_id"])
+    acc.set_role(t, owner, member, "member")
+    assert {"tenant_id": t, "role": "member"} in ses.memberships(member)
+
+
+def test_session_principal(store, h):
+    """The personal tenant by default, or the `x-tenant-id` tenant where the person is a member; scopes from the
+    role; anything else is 403 insufficient_scope."""
+    acc, ses = Acc(store), Ses(store)
+    t, owner, (member,) = _org_with(acc, ["viewer"])
+    o = acc.get(owner)
+    p = ses.principal(owner, None)
+    assert (p.sub, p.tenant, p.scopes, p.account_id, p.source) == (
+        f"account:{owner}", o.personal_tenant_id, ROLE_SCOPES["owner"], owner, "session")
+    p = ses.principal(member, t)
+    assert (p.tenant, p.scopes) == (t, ROLE_SCOPES["viewer"])
+    acc.set_role(t, owner, member, "member")
+    assert ses.principal(member, t.upper()).scopes == ROLE_SCOPES["member"]  # header normalised like a UUID
+    outsider = _person(store)
+    for aid, header in [(outsider.id, t), (outsider.id, "not-a-uuid"), (outsider.id, str(uuid.uuid4()))]:
+        with pytest.raises(AuthError) as e:
+            ses.principal(aid, header)
+        assert (e.value.status, e.value.error) == (403, "insufficient_scope")
+    acc.delete_account(member)
+    for header in (None, t):
+        with pytest.raises(AuthError):
+            ses.principal(member, header)
+
+
+def test_session_scope_violations_refused(store, h):
+    ses, a, other = Ses(store), _person(store), _person(store)
+    raw, _ = ses.create(a.id)
+    t = a.personal_tenant_id
+    b = lambda scope: store.bind(scope)  # noqa: E731
+    refused = [
+        (b(PersonScope(other.id)).sessions.create, a.id),
+        (b(PreAuthScope()).sessions.create, a.id),
+        (b(TenantScope(t)).sessions.create, a.id),
+        (b(PersonScope(a.id)).sessions.lookup, raw),
+        (b(TenantScope(t, a.id)).sessions.revoke, raw),
+        (b(PersonScope(other.id)).sessions.revoke_all, a.id),
+        (b(PreAuthScope()).sessions.revoke_all, a.id),
+        (b(TenantScope(t)).sessions.revoke_all, a.id),
+        (b(PersonScope(other.id)).sessions.memberships, a.id),
+        (b(PreAuthScope()).sessions.principal, a.id, None),
+        (b(PersonScope(other.id)).sessions.principal, a.id, t),
+        (b(PersonScope(f"{a.id}#MEM#{t}")).sessions.memberships, f"{a.id}#MEM#{t}"),
+        (b(PersonScope("")).sessions.create, ""),
+        (b(PersonScope(other.id)).rate_limits.take, a.id, "mcp", 10),
+        (b(PreAuthScope()).rate_limits.take, a.id, "mcp", 10),
+        (b(TenantScope(t, other.id)).rate_limits.take, a.id, "mcp", 10),
+        (b(TenantScope(t)).rate_limits.take, a.id, "mcp", 10),
+        (b(PersonScope(a.id)).rate_limits.take, a.id, "mcp#D#2026-01-01", 10),
+        (b(PersonScope(a.id)).rate_limits.take, a.id, "", 10),
+    ]
+    for fn, *args in refused:
+        _raises(ScopeViolation, fn, *args)
+    assert ses.lookup(raw) is not None and ses.revoke_all(a.id) == 1
+    assert store.bind(SystemScope("interceptor")).rate_limits.take(a.id, "mcp", 10) is True
+    assert store.bind(TenantScope(t, a.id)).rate_limits.take(a.id, "mcp", 10) is True  # acting as that person
+
+
+def test_rate_limiter_refills_per_minute(store, h):
+    """A token bucket of `per_minute` tokens refilling one every 60/per_minute seconds: 60/min allows 60 at once,
+    refuses the 61st, allows one more after 1 s, and never holds more than 60."""
+    clock = Clock()
+    st = h.with_clock(clock)
+    ses, a = Ses(st), _person(st)
+    assert all(ses.take(a.id, "mcp", 60) for _ in range(60))
+    assert ses.take(a.id, "mcp", 60) is False
+    clock.advance(seconds=1)
+    assert ses.take(a.id, "mcp", 60) is True and ses.take(a.id, "mcp", 60) is False
+    clock.advance(seconds=0.5)
+    assert ses.take(a.id, "mcp", 60) is False
+    clock.advance(minutes=10)
+    assert sum(ses.take(a.id, "mcp", 60) for _ in range(70)) == 60
+    ttl = h.rate_limit_ttl(a.id, "mcp")
+    if ttl is not None:  # TTL 1 h after the last take: an idle bucket is full long before it disappears
+        assert ttl == calendar.timegm(clock().utctimetuple()) + 3600
+
+
+def test_rate_limiter_per_person_isolated(store, h):
+    clock = Clock()
+    st = h.with_clock(clock)
+    ses, a, b = Ses(st), _person(st), _person(st)
+    assert sum(ses.take(a.id, "mcp", 5) for _ in range(9)) == 5
+    assert sum(ses.take(b.id, "mcp", 5) for _ in range(9)) == 5  # another person has their own bucket
+    assert sum(ses.take(a.id, "explain", 5) for _ in range(9)) == 5  # and so has another bucket
+    assert ses.take(a.id, "mcp", 5) is False
+
+
+def test_rate_limiter_per_day_cap(store, h):
+    """`per_day` caps a UTC day; a refusal by the day cap does not spend a minute token; the next day starts afresh."""
+    start = dt.datetime.now(UTC).replace(hour=12, minute=0, second=0, microsecond=0)
+    clock = Clock(start)
+    st = h.with_clock(clock)
+    ses, a = Ses(st), _person(st)
+    assert sum(ses.take(a.id, "explain", 10, 15) for _ in range(12)) == 10
+    clock.advance(minutes=1)
+    assert sum(ses.take(a.id, "explain", 10, 15) for _ in range(12)) == 5
+    clock.advance(hours=1)
+    assert ses.take(a.id, "explain", 10, 15) is False
+    assert sum(ses.take(a.id, "explain", 10) for _ in range(12)) == 10  # the minute bucket was not drained
+    clock.t = start.replace(hour=0) + dt.timedelta(days=1)
+    assert sum(ses.take(a.id, "explain", 10, 15) for _ in range(12)) == 10
+
+
+def test_rate_limiter_concurrent_takes_admit_exactly_the_limit(store, h):
+    """Concurrent takes on one bucket (atomic conditional adds, no lost updates): exactly `per_minute` succeed, and
+    with a smaller `per_day` exactly that many."""
+    clock = Clock()
+    st = h.with_clock(clock)
+    ses, a = Ses(st), _person(st)
+    results, errors = _race([lambda: ses.take(a.id, "burst", 10) for _ in range(20)])
+    assert errors == [None] * 20, errors
+    assert results.count(True) == 10
+    results, errors = _race([lambda: ses.take(a.id, "daily", 10, 7) for _ in range(20)])
+    assert errors == [None] * 20, errors
+    assert results.count(True) == 7
+
+
+def test_rate_limiter_rejects_bad_limits(store, h):
+    ses, a = Ses(store), _person(store)
+    for per_minute, per_day in [(0, None), (-1, None), (10, 0), (True, None), (1.5, None)]:
+        _raises(ValueError, ses.take, a.id, "mcp", per_minute, per_day)
+    assert ses.take(a.id, "mcp", 1) is True
+
+
+SESSION_CASES: dict[str, Callable] = {
+    name: fn for name, fn in globals().items()
+    if name.startswith("test_") and callable(fn) and fn.__module__ == __name__ and name not in ACCOUNT_CASES
+}
+
+
+def run_sessions_contract(store, hooks: AccountHooks) -> None:
+    for case in SESSION_CASES.values():
         case(store, hooks)

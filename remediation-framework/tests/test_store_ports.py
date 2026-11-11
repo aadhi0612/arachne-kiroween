@@ -65,6 +65,8 @@ def test_new_methods_declared():
     assert set(_public(ports.ApprovalRepo)) == {"insert", "decide", "reopen", "list", "get"}
     assert set(_public(ports.SyncRunRepo)) == {"record", "last", "status"}
     assert set(_public(ports.RateLimiter)) == {"take"}
+    assert inspect.signature(ports.SessionRepo.revoke_all) == inspect.signature(SessionStore.revoke_all)
+    assert "finish_deletions" in _public(ports.AccountRepo)
     assert set(_public(ports.EmailSender)) == {"send"}
     for name in ("PlanRepo", "BillingRepo", "AuditLog", "AdvisoryRepo", "BlobStore", "ConnectionRepo", "FindingRepo",
                  "WebhookDeliveryRepo", "NotificationRepo"):

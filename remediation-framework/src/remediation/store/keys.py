@@ -143,7 +143,13 @@ def limits_key(a: str) -> ItemKey:
 
 
 def rate_limit_key(a: str, bucket: str) -> ItemKey:
+    """Token bucket (GCRA `tat`) of one person's rate limit."""
     return _main(account_partition(a), f"{SK_RATE_LIMIT}{bucket}")
+
+
+def rate_limit_day_key(a: str, bucket: str, day: str) -> ItemKey:
+    """Per-UTC-day counter of the same bucket (`yyyy-mm-dd`), when the limit has a daily cap."""
+    return _main(account_partition(a), f"{SK_RATE_LIMIT}{bucket}#D#{day}")
 
 
 # ledger -------------------------------------------------------------------------------------------------------------

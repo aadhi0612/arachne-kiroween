@@ -81,6 +81,12 @@ def require_system(scope: Scope) -> None:
         raise _violation()
 
 
+def _check_ids(ids) -> None:
+    for i in ids:
+        if not isinstance(i, str) or not i or "#" in i:
+            raise _violation()
+
+
 def check_account_call(scope: Scope, method: str, *ids: str) -> None:
     """AccountRepo's scope rules, shared by every adapter. `ids` are the method's leading id arguments in order (for
     sign_in / account_by_identity: the provider). Every id must be a non-empty string without `#`, so no argument
@@ -93,9 +99,7 @@ def check_account_call(scope: Scope, method: str, *ids: str) -> None:
       - invite / set_role (tenant_id, actor_id): that tenant's scope, which must name the actor (a tenant scope with
         no person attached is refused: the actor is the verified principal, never an argument alone).
       - purge_expired_tombstones, finish_deletions: system only."""
-    for i in ids:
-        if not isinstance(i, str) or not i or "#" in i:
-            raise _violation()
+    _check_ids(ids)
     if method in ("sign_in", "account_by_identity", "account_by_email"):
         require_preauth(scope)
     elif method == "get":
@@ -112,3 +116,23 @@ def check_account_call(scope: Scope, method: str, *ids: str) -> None:
         require_system(scope)
     else:
         raise _violation()
+
+
+def check_session_call(scope: Scope, method: str, *ids: str) -> None:
+    """SessionRepo's scope rules, shared by every adapter (ids as in check_account_call):
+      - lookup(raw), revoke(raw): pre-auth or system (the cookie holder is not known yet; the raw value is only ever
+        hashed, so it is not an id).
+      - create, revoke_all, memberships, principal (account_id): that person, or system."""
+    _check_ids(ids)
+    if method in ("lookup", "revoke"):
+        require_preauth(scope)
+    elif method in ("create", "revoke_all", "memberships", "principal"):
+        require_person(scope, ids[0], system=True)
+    else:
+        raise _violation()
+
+
+def check_rate_limit_call(scope: Scope, account_id: str, bucket: str) -> None:
+    """RateLimiter.take: that person's own buckets, or system (the MCP interceptor); bucket names have no `#`."""
+    _check_ids((account_id, bucket))
+    require_person(scope, account_id, system=True)

@@ -80,6 +80,7 @@ def test_keys_match_spec_examples():
     assert keys.webhook_delivery_key("t", "d") == ItemKey("main", "T#t", "WHD#d")
     assert keys.sync_run_key("osv", "2026-11-11T00:00:00Z", "r") == ItemKey("main", "SYNC#osv", "2026-11-11T00:00:00Z#r")
     assert keys.rate_limit_key("a", "mcp") == ItemKey("main", "A#a", "RL#mcp")
+    assert keys.rate_limit_day_key("a", "mcp", "2026-11-12") == ItemKey("main", "A#a", "RL#mcp#D#2026-11-12")
     assert keys.account_partition("a") == "A#a" and keys.tenant_partition("t") == "T#t"
     assert keys.membership_person_key("a", "t").sk.startswith(keys.SK_MEMBERSHIP)
     assert keys.identity_person_key("a", "p", "s").sk.startswith(keys.SK_IDENTITY)
