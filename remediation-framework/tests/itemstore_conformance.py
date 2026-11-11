@@ -1,7 +1,9 @@
 """Backend-agnostic ItemStore conformance suite.
 
 Run it against any backend with `run_conformance(factory)` where `factory()` returns a fresh, empty ItemStore whose
-table `main` has a sparse GSI named `GSI1` keyed on `GSI1PK`/`GSI1SK`. Individual cases are in `CASES` (name -> callable
+table `main` has a sparse GSI named `GSI1` keyed on `GSI1PK`/`GSI1SK`. TASK 27: create every GSI with
+ProjectionType=ALL (the in-memory engine returns full items from index queries), and, for the TTL case, either leave
+TTL disabled on `ttl` or accept that it is only deterministic right after the write. Individual cases are in `CASES` (name -> callable
 taking a store) so a test module can parametrise over them. Cases assume nothing beyond the ItemStore contract: they page
 until `next` is None (a backend may or may not emit a final empty continuation) and never rely on internal state.
 """
@@ -414,6 +416,68 @@ def transact_over_4mb_is_rejected(store):
     assert store.get(K("B0")) is None
     store.transact([Put(K(f"B{i}"), {"blob": blob}) for i in range(10)])  # ~3.5 MB
     assert store.get(K("B9")) is not None
+
+
+def validation_runs_before_conditions(store):
+    """Invalid requests are rejected whatever the conditions would say: a false (or short-circuited) condition must not
+    mask an overlapping path, a float, an oversized IN list or a non-finite number."""
+    store.write(Put(K("A"), {"n": 1}))
+    false = Eq("n", 99)
+    bad_updates = [
+        (TypeError, [Set("x", 1.5)], false),
+        (ValueError, [Set("v", 1), Set("v", 2)], false),
+        (ValueError, [Add("v", 1), Set("v", 5)], false),
+        (TypeError, [Set("x", 1)], And(Eq("n", 99), Eq("n", 1.0))),
+        (TypeError, [Set("x", 1)], Or(Eq("n", 1), Eq("n", 1.0))),
+        (ValueError, [Set("x", 1)], And(Eq("n", 99), In("n", list(range(101))))),
+        (TypeError, [Set("x", 1)], Not(Or(Eq("n", 1), Gt("n", 2.5)))),
+        (ValueError, [Set("x", Decimal("NaN"))], false),
+        (ValueError, [Set("x", Decimal("Infinity"))], None),
+    ]
+    for exc, ops, cond in bad_updates:
+        with pytest.raises(exc):
+            store.write(Update(K("A"), ops, cond))
+        with pytest.raises(exc):
+            store.transact([Update(K("A"), ops, cond)])
+    with pytest.raises(TypeError):
+        store.write(Put(K("A"), {"x": 1.5}, false))
+    with pytest.raises(TypeError):
+        store.write(Delete(K("A"), And(false, Eq("n", 1.5))))
+    with pytest.raises(TypeError):
+        store.transact([Check(K("A"), Or(Eq("n", 1), Eq("n", 1.5)))])
+    assert store.get(K("A")) == {"PK": "A", "SK": "S", "n": 1}
+
+
+def numbers_outside_dynamodb_range_are_rejected(store):
+    big = Decimal("9" * 38)
+    store.write(Put(K("A"), {"n": big}))
+    with pytest.raises(ValueError):
+        store.write(Put(K("B"), {"n": Decimal("9" * 39)}))
+    with pytest.raises(ValueError):
+        store.write(Update(K("A"), [Add("n", Decimal("0.5"))]))  # 38 nines plus .5 needs 39 significant digits
+    assert store.get(K("A"))["n"] == big
+
+
+def query_rejects_empty_pk_and_foreign_start_key(store):
+    with pytest.raises(ValueError):
+        store.query("main", "")
+    store.write(Put(K("A", "1"), {}))
+    store.write(Put(K("B", "1"), {}))
+    page = store.query("main", "A", limit=1)
+    with pytest.raises(ValueError):
+        store.query("main", "B", start={"PK": "A", "SK": "1"})
+    assert page.items
+
+
+def page_at_exact_limit_returns_next(store):
+    """Rule: `next` is set whenever Limit is reached (DynamoDB returns LastEvaluatedKey even if nothing is left); the
+    following page is then empty with next None."""
+    for n in range(2):
+        store.write(Put(K("A", f"E#{n}"), {}))
+    page = store.query("main", "A", limit=2)
+    assert len(page.items) == 2 and page.next is not None
+    last = store.query("main", "A", limit=2, start=page.next)
+    assert last.items == [] and last.next is None
 
 
 def tables_are_separate_keyspaces(store):

@@ -7,7 +7,7 @@ import json
 import threading
 import time
 from collections.abc import Callable
-from decimal import Decimal, localcontext
+from decimal import Decimal, Inexact, localcontext
 
 from remediation.store.errors import ConditionFailed, IdempotentParameterMismatch, TransactionConflict
 from remediation.store.items import (
@@ -40,23 +40,30 @@ from remediation.store.items import (
 
 TOKEN_TTL_S = 600  # DynamoDB honours a ClientRequestToken for 10 minutes
 MAX_IN_VALUES = 100
+MAX_NUMBER_DIGITS = 38
 _OPS = ("get", "query", "write", "transact", "transact_get")
 _MISSING = object()
 
 
 def _norm(v):
     """Normalise a value to the stored form: ints -> Decimal; float rejected (as boto3); empty sets rejected."""
-    if isinstance(v, bool) or v is None or isinstance(v, (str, bytes, Decimal)):
+    if isinstance(v, bool) or v is None or isinstance(v, (str, bytes)):
         return v
     if isinstance(v, int):
-        return Decimal(v)
+        v = Decimal(v)
+    if isinstance(v, Decimal):
+        if not v.is_finite():
+            raise ValueError("NaN and Infinity are not valid numbers")
+        if len(v.as_tuple().digits) > MAX_NUMBER_DIGITS:
+            raise ValueError(f"numbers carry at most {MAX_NUMBER_DIGITS} significant digits")
+        return v
     if isinstance(v, float):
         raise TypeError("Float types are not supported. Use Decimal types instead.")
     if isinstance(v, (set, frozenset)):
         if not v:
             raise ValueError("empty sets are not allowed")
         return type(v)(_norm(x) for x in v)
-    if isinstance(v, (list, tuple)):
+    if isinstance(v, list):
         return [_norm(x) for x in v]
     if isinstance(v, dict):
         return {k: _norm(x) for k, x in v.items()}
@@ -97,6 +104,26 @@ def _comparable(a, b) -> bool:
 def _cmp(a, b):
     """Ordering key for two comparable values (strings by UTF-8 bytes)."""
     return (_bytes(a), _bytes(b)) if isinstance(a, str) else (a, b)
+
+
+def _validate_cond(cond) -> None:
+    """Check the WHOLE condition tree (no short-circuit) so a bad request fails whatever the data says."""
+    if cond is None:
+        return
+    if isinstance(cond, (And, Or)):
+        for c in cond.conds:
+            _validate_cond(c)
+    elif isinstance(cond, Not):
+        _validate_cond(cond.cond)
+    elif isinstance(cond, In):
+        if len(cond.values) > MAX_IN_VALUES:
+            raise ValueError(f"at most {MAX_IN_VALUES} IN values")
+        for x in cond.values:
+            _norm(x)
+    elif hasattr(cond, "value"):
+        _norm(cond.value)
+    elif not isinstance(cond, (Exists, NotExists, BeginsWith)):
+        raise ValueError(f"unknown condition {cond!r}")
 
 
 def _eval(cond, item: dict | None) -> bool:
@@ -235,6 +262,8 @@ class MemoryItemStore:
             raise ValueError("at most one sort-key condition")
         if index is not None and index not in self._indexes:
             raise ValueError(f"unknown index {index!r}")
+        if not pk:
+            raise ValueError("partition key must be non-empty")
         if limit is not None and limit < 1:
             raise ValueError("limit must be positive")
         if sk_between is not None and _bytes(sk_between[0]) > _bytes(sk_between[1]):
@@ -242,6 +271,8 @@ class MemoryItemStore:
         pk_attr, sk_attr = self._indexes[index] if index else ("PK", "SK")
         if start is not None and not {"PK", "SK", pk_attr, sk_attr} <= set(start):
             raise ValueError("malformed start key")
+        if start is not None and start[pk_attr] != pk:
+            raise ValueError("start key belongs to another partition")
 
         def order(item: dict) -> tuple:
             t = (_bytes(item[sk_attr]),)
@@ -271,11 +302,12 @@ class MemoryItemStore:
                 mark = order(start)
                 rows = [r for r in rows if (order(r) > mark if forward else order(r) < mark)]
             cap = min(x for x in (limit, self._max_page) if x is not None) if (limit or self._max_page) else None
-            more = cap is not None and len(rows) > cap
+            truncated = cap is not None and len(rows) > cap
             if cap is not None:
                 rows = rows[:cap]
+            reached = limit is not None and len(rows) >= limit  # DynamoDB returns a key whenever Limit is reached
             nxt = None
-            if more:
+            if rows and (truncated or reached):
                 last = rows[-1]
                 nxt = {k: last[k] for k in ("PK", "SK", pk_attr, sk_attr)}
             if count_only:
@@ -332,10 +364,10 @@ class MemoryItemStore:
         reasons: list[str | None] = []
         staged: list[tuple[tuple[str, str, str], dict | None]] = []
         total = 0
+        for a in actions:  # validate every action and condition tree before evaluating anything
+            self._validate(a)
         for a in actions:
             k = (a.key.table, a.key.pk, a.key.sk)
-            if not a.key.pk or not a.key.sk:
-                raise ValueError("key attributes must be non-empty strings")
             cur = self._items.get(k)
             if a.cond is not None and not _eval(a.cond, cur):
                 reasons.append("ConditionalCheckFailed")
@@ -356,6 +388,33 @@ class MemoryItemStore:
                 self._items.pop(k, None)
             else:
                 self._items[k] = new
+
+    def _validate(self, a) -> None:
+        if not a.key.pk or not a.key.sk:
+            raise ValueError("key attributes must be non-empty strings")
+        _validate_cond(a.cond)
+        if isinstance(a, Put):
+            self._build(a, None)  # all Put checks are data-independent
+        elif isinstance(a, Update):
+            attrs = [op.attr for op in a.ops]
+            if len(set(attrs)) != len(attrs):
+                raise ValueError("two update operations touch the same attribute (overlapping document paths)")
+            for op in a.ops:
+                if op.attr in ("PK", "SK"):
+                    raise ValueError("key attributes cannot be updated")
+                if isinstance(op, Set):
+                    self._check_index_attr(op.attr, _norm(op.value))
+                elif isinstance(op, Add):
+                    n = _norm(op.n)
+                    if isinstance(n, bool) or not isinstance(n, Decimal):
+                        raise TypeError("ADD takes a number")
+                elif not isinstance(op, Remove):
+                    raise ValueError(f"unknown update op {op!r}")
+
+    def _check_index_attr(self, attr: str, value) -> None:
+        for pk_attr, sk_attr in self._indexes.values():
+            if attr in (pk_attr, sk_attr) and (not isinstance(value, str) or not value):
+                raise ValueError(f"index key attribute {attr!r} must be a non-empty string")
 
     def _build(self, a, cur: dict | None) -> dict | None:
         if isinstance(a, Delete):
@@ -384,8 +443,12 @@ class MemoryItemStore:
                     if isinstance(base, bool) or not isinstance(base, Decimal):
                         raise ValueError(f"cannot ADD to non-number attribute {op.attr!r}")
                     with localcontext() as ctx:
-                        ctx.prec = 38  # DynamoDB numbers carry up to 38 significant digits
-                        new[op.attr] = base + n
+                        ctx.prec = MAX_NUMBER_DIGITS
+                        ctx.traps[Inexact] = True  # overflow past 38 digits is an error, not silent rounding
+                        try:
+                            new[op.attr] = base + n
+                        except ArithmeticError as e:
+                            raise ValueError("number exceeds 38 significant digits") from e
                 elif isinstance(op, Remove):
                     new.pop(op.attr, None)
                 else:
