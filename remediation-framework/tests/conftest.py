@@ -38,6 +38,111 @@ def pg_urls():
     shutil.rmtree(d, ignore_errors=True)
 
 
+DYNAMODB_LOCAL_IMAGE = "amazon/dynamodb-local:2.6.1"
+
+
+def _docker_unavailable() -> str | None:
+    """Why DynamoDB Local cannot run here, or None when Docker is usable and the pinned image is present or pullable."""
+    if not shutil.which("docker"):
+        return "docker CLI not found"
+    try:
+        if subprocess.run(["docker", "info"], capture_output=True, timeout=20).returncode:
+            return "docker daemon not reachable (docker info failed)"
+        if subprocess.run(["docker", "image", "inspect", DYNAMODB_LOCAL_IMAGE], capture_output=True, timeout=20).returncode:
+            if subprocess.run(["docker", "pull", DYNAMODB_LOCAL_IMAGE], capture_output=True, timeout=600).returncode:
+                return f"cannot pull {DYNAMODB_LOCAL_IMAGE}"
+    except subprocess.TimeoutExpired:
+        return "docker timed out"
+    return None
+
+
+def _dynamodb_client(endpoint: str):
+    import boto3
+    from botocore.config import Config
+    # dummy credentials for DynamoDB Local only, passed explicitly so no real AWS credentials are ever picked up
+    return boto3.client(
+        "dynamodb", endpoint_url=endpoint, region_name="us-east-1", aws_access_key_id="local", aws_secret_access_key="local",
+        config=Config(retries={"max_attempts": 1}, connect_timeout=5, read_timeout=30),
+    )
+
+
+class DynamoLocal:
+    """A running DynamoDB Local: `client` (dummy credentials), and `new_env()` creating a fresh, empty set of TABLES."""
+
+    def __init__(self, endpoint: str):
+        self.endpoint = endpoint
+        self.client = _dynamodb_client(endpoint)
+        self._n = 0
+
+    def create_tables(self, env: str) -> None:
+        from remediation.store.schema import TABLES, create_table_kwargs
+        for t in TABLES.values():
+            self.client.create_table(**create_table_kwargs(env, t))
+
+    def new_env(self) -> str:
+        self._n += 1
+        env = f"t{self._n}"
+        self.create_tables(env)
+        return env
+
+    def drop_env(self, env: str) -> None:
+        from remediation.store.schema import TABLES, table_name
+        for logical in TABLES:
+            self.client.delete_table(TableName=table_name(env, logical))
+
+
+@pytest.fixture(scope="session")
+def dynamodb_local():
+    """DynamoDB Local (pinned image) on a random port, with every table in TABLES created for env `local`.
+    Skips (marker needs_docker) when Docker or the image is unavailable."""
+    why = _docker_unavailable()
+    if why:
+        pytest.skip(f"needs_docker: DynamoDB Local unavailable ({why})")
+    port = _free_port()
+    name = f"arachne-ddb-test-{os.getpid()}-{port}"
+    subprocess.run(
+        ["docker", "run", "-d", "--rm", "--name", name, "-p", f"127.0.0.1:{port}:8000", DYNAMODB_LOCAL_IMAGE, "-jar", "DynamoDBLocal.jar", "-inMemory"],
+        check=True, capture_output=True, timeout=120,
+    )
+    try:
+        local = DynamoLocal(f"http://127.0.0.1:{port}")
+        deadline = time.monotonic() + 60
+        while True:
+            try:
+                local.client.list_tables()
+                break
+            except Exception:
+                if time.monotonic() > deadline:
+                    raise
+                time.sleep(0.25)
+        local.create_tables("local")
+        yield local
+    finally:
+        subprocess.run(["docker", "rm", "-f", name], capture_output=True, timeout=60)
+
+
+@pytest.fixture(params=["memory", pytest.param("dynamodb", marks=pytest.mark.needs_docker)])
+def item_backend(request):
+    """A factory of fresh, empty ItemStores, for the memory engine and for DynamoDB Local."""
+    from remediation.store.schema import TABLES
+    if request.param == "memory":
+        from remediation.store.memory_items import MemoryItemStore
+        gsis = {g: [f"{g}PK", f"{g}SK"] for g in TABLES["main"].gsis}
+        yield lambda: MemoryItemStore(gsis)
+        return
+    from remediation.store.dynamo_items import DynamoItemStore
+    local = request.getfixturevalue("dynamodb_local")
+    envs: list[str] = []
+
+    def make():
+        envs.append(local.new_env())
+        return DynamoItemStore(local.client, envs[-1])
+
+    yield make
+    for env in envs:
+        local.drop_env(env)
+
+
 @pytest.fixture(scope="session")
 def db(pg_urls):
     from remediation.db import migrate, Database

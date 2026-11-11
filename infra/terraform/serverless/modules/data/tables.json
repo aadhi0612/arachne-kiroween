@@ -1,0 +1,188 @@
+{
+  "_generated_by": "remediation.store.schema.export_terraform; do not edit by hand",
+  "tables": {
+    "advisories": {
+      "attributes": [
+        {
+          "name": "PK",
+          "type": "S"
+        },
+        {
+          "name": "SK",
+          "type": "S"
+        },
+        {
+          "name": "GSI1PK",
+          "type": "S"
+        },
+        {
+          "name": "GSI1SK",
+          "type": "S"
+        }
+      ],
+      "billing_mode": "PAY_PER_REQUEST",
+      "gsis": [
+        {
+          "hash_key": "GSI1PK",
+          "name": "GSI1",
+          "projection_type": "ALL",
+          "range_key": "GSI1SK"
+        }
+      ],
+      "hash_key": "PK",
+      "name": "advisories",
+      "range_key": "SK",
+      "stream_view_type": "NEW_AND_OLD_IMAGES",
+      "ttl_attribute": "ttl"
+    },
+    "audit": {
+      "attributes": [
+        {
+          "name": "PK",
+          "type": "S"
+        },
+        {
+          "name": "SK",
+          "type": "S"
+        }
+      ],
+      "billing_mode": "PAY_PER_REQUEST",
+      "gsis": [],
+      "hash_key": "PK",
+      "name": "audit",
+      "range_key": "SK",
+      "stream_view_type": "NEW_AND_OLD_IMAGES",
+      "ttl_attribute": "ttl"
+    },
+    "billing": {
+      "attributes": [
+        {
+          "name": "PK",
+          "type": "S"
+        },
+        {
+          "name": "SK",
+          "type": "S"
+        },
+        {
+          "name": "GSI1PK",
+          "type": "S"
+        },
+        {
+          "name": "GSI1SK",
+          "type": "S"
+        }
+      ],
+      "billing_mode": "PAY_PER_REQUEST",
+      "gsis": [
+        {
+          "hash_key": "GSI1PK",
+          "name": "GSI1",
+          "projection_type": "ALL",
+          "range_key": "GSI1SK"
+        }
+      ],
+      "hash_key": "PK",
+      "name": "billing",
+      "range_key": "SK",
+      "stream_view_type": null,
+      "ttl_attribute": "ttl"
+    },
+    "ledger": {
+      "attributes": [
+        {
+          "name": "PK",
+          "type": "S"
+        },
+        {
+          "name": "SK",
+          "type": "S"
+        },
+        {
+          "name": "GSI1PK",
+          "type": "S"
+        },
+        {
+          "name": "GSI1SK",
+          "type": "S"
+        }
+      ],
+      "billing_mode": "PAY_PER_REQUEST",
+      "gsis": [
+        {
+          "hash_key": "GSI1PK",
+          "name": "GSI1",
+          "projection_type": "ALL",
+          "range_key": "GSI1SK"
+        }
+      ],
+      "hash_key": "PK",
+      "name": "ledger",
+      "range_key": "SK",
+      "stream_view_type": null,
+      "ttl_attribute": "ttl"
+    },
+    "main": {
+      "attributes": [
+        {
+          "name": "PK",
+          "type": "S"
+        },
+        {
+          "name": "SK",
+          "type": "S"
+        },
+        {
+          "name": "GSI1PK",
+          "type": "S"
+        },
+        {
+          "name": "GSI1SK",
+          "type": "S"
+        },
+        {
+          "name": "GSI2PK",
+          "type": "S"
+        },
+        {
+          "name": "GSI2SK",
+          "type": "S"
+        },
+        {
+          "name": "GSI3PK",
+          "type": "S"
+        },
+        {
+          "name": "GSI3SK",
+          "type": "S"
+        }
+      ],
+      "billing_mode": "PAY_PER_REQUEST",
+      "gsis": [
+        {
+          "hash_key": "GSI1PK",
+          "name": "GSI1",
+          "projection_type": "ALL",
+          "range_key": "GSI1SK"
+        },
+        {
+          "hash_key": "GSI2PK",
+          "name": "GSI2",
+          "projection_type": "ALL",
+          "range_key": "GSI2SK"
+        },
+        {
+          "hash_key": "GSI3PK",
+          "name": "GSI3",
+          "projection_type": "ALL",
+          "range_key": "GSI3SK"
+        }
+      ],
+      "hash_key": "PK",
+      "name": "main",
+      "range_key": "SK",
+      "stream_view_type": "NEW_AND_OLD_IMAGES",
+      "ttl_attribute": "ttl"
+    }
+  }
+}

@@ -237,8 +237,8 @@ def condition_operators(store):
 
 
 def condition_ne_on_absent_attribute(store):
-    """VERIFY ON DYNAMODB LOCAL (Task 27): `<>` against an absent attribute is true (spec 2.4 `plan_code <> hatchling`
-    relies on it, with an absent plan item meaning Hatchling). Believed correct for DynamoDB, not yet verified."""
+    """`<>` against an absent attribute is true (spec 2.4 `plan_code <> hatchling` relies on it, with an absent plan
+    item meaning Hatchling). VERIFIED on DynamoDB Local 2.6.1 in Task 27, for an absent attribute and an absent item."""
     store.write(Put(K("A"), {"n": 1}))
     store.write(Update(K("A"), [Set("hit", 1)], Ne("missing", 1)))
     store.write(Update(K("A"), [Set("hit", 2)], NotExists("missing")))
@@ -456,6 +456,19 @@ def numbers_outside_dynamodb_range_are_rejected(store):
     with pytest.raises(ValueError):
         store.write(Update(K("A"), [Add("n", Decimal("0.5"))]))  # 38 nines plus .5 needs 39 significant digits
     assert store.get(K("A"))["n"] == big
+    # magnitude: DynamoDB stores 1E-130 .. 9.99...E+125 (either sign); verified on DynamoDB Local (Task 27)
+    for ok in (Decimal("1E-130"), Decimal("-1E-130"), Decimal("9.9E+125"), Decimal("-9.9E+125"), Decimal(0)):
+        store.write(Put(K("R"), {"n": ok}))
+        assert store.get(K("R"))["n"] == ok
+    for bad in (Decimal("1E+126"), Decimal("-1E+126"), Decimal("1E-131"), Decimal("-1E-131")):
+        with pytest.raises(ValueError):
+            store.write(Put(K("R2"), {"n": bad}))
+        with pytest.raises(ValueError):
+            store.write(Update(K("R"), [Set("n", bad)]))
+    store.write(Put(K("R"), {"n": Decimal("9E+125")}))
+    with pytest.raises(ValueError):
+        store.write(Update(K("R"), [Add("n", Decimal("1E+125"))]))  # 1.0E+126: overflow
+    assert store.get(K("R"))["n"] == Decimal("9E+125") and store.get(K("R2")) is None
 
 
 def query_rejects_empty_pk_and_foreign_start_key(store):
@@ -478,6 +491,20 @@ def page_at_exact_limit_returns_next(store):
     assert len(page.items) == 2 and page.next is not None
     last = store.query("main", "A", limit=2, start=page.next)
     assert last.items == [] and last.next is None
+
+
+def rejects_empty_in_and_empty_and_or_and_empty_update(store):
+    """DynamoDB has no syntax for `IN ()`, an empty AND/OR, or an update with no operations (transactions require an
+    UpdateExpression), so both backends refuse them."""
+    store.write(Put(K("A"), {"n": 1}))
+    for cond in (In("n", []), And(), Or(), Not(And())):
+        with pytest.raises(ValueError):
+            store.write(Update(K("A"), [Set("x", 1)], cond))
+    with pytest.raises(ValueError):
+        store.write(Update(K("A"), []))
+    with pytest.raises(ValueError):
+        store.transact([Update(K("A"), [])])
+    assert store.get(K("A")) == {"PK": "A", "SK": "S", "n": 1}
 
 
 def tables_are_separate_keyspaces(store):
