@@ -60,6 +60,11 @@ class PgAccountRepo:
         check_account_call(self.scope, "purge_expired_tombstones")
         return self._a.purge_expired_tombstones(now)
 
+    def finish_deletions(self) -> int:
+        """Nothing to finish: Postgres deletes an account in one database transaction."""
+        check_account_call(self.scope, "finish_deletions")
+        return 0
+
     # pre-auth lookups (the SECURITY DEFINER functions of migration 0003)
     def account_by_identity(self, provider: str, subject: str) -> Account | None:
         check_account_call(self.scope, "account_by_identity", provider)

@@ -80,7 +80,7 @@ person-led prefixes are what the IAM `dynamodb:LeadingKeys` condition binds to (
 | Tenant meta | `T#t` | `META` | GSI1 `TENANTS` / `t` (system listing) | `name` (per-owner label, not unique), `max_concurrency`, `owner_count`, `running` (concurrency counter), `v` |
 | Membership (tenant side) | `T#t` | `MEM#a` | | `role`; written in the same transaction as the person side |
 | Membership (person side) | `A#a` | `MEM#t` | | `role` duplicated; both sides change together |
-| Account profile | `A#a` | `PROFILE` | | `email`, `email_exact`, `email_norm`, `display_name`, `personal_tenant_id`, `deleted_at`, `v` |
+| Account profile | `A#a` | `PROFILE` | GSI1 `ACCTDEL` / `a` only while a deletion's cleanup is pending (system sweep) | `email`, `email_exact`, `email_norm`, `display_name`, `personal_tenant_id`, `deleted_at`, `v` (bumped by every change that adds person-side identities or memberships, see 1.3) |
 | Identity (person side) | `A#a` | `IDENT#<provider>#<subject>` | | lets `keys_for` pick the first identity by SK order |
 | Email sentinel | `EMAIL#<email_exact>` | `EMAIL` | | `account_id`; exists only while the account is live (replaces partial unique index `accounts_email_exact_live`) |
 | Identity sentinel | `IDENT#<provider>#<subject>` | `IDENT` | | `account_id` (replaces `identities` PK) |
@@ -160,9 +160,26 @@ Full table in Appendix B; the patterns that change semantics or are easy to drop
 - `account_by_email` matches `lower(btrim(email))` (exact form), never `email_norm`: GetItem `EMAIL#<email_exact>`.
 - `create_account_with_personal_org`: one Tx (profile, email sentinel `attribute_not_exists`, identity sentinel,
   identity item, tenant meta `owner_count=1`, both membership items).
-- `_link` vs `delete_account` race (Postgres `FOR SHARE` vs `FOR UPDATE`): link Tx has ConditionCheck on profile
-  `attribute_not_exists(deleted_at)`; delete Tx updates the profile with the same condition. Conflicting transactions
-  are serialised by DynamoDB (one gets `TransactionCanceled`), so the loser re-resolves exactly as today.
+- `_link` vs `delete_account` race (Postgres `FOR SHARE` vs `FOR UPDATE`): the link Tx **updates** the profile
+  (`v += 1`, condition `attribute_exists(PK) AND attribute_not_exists(deleted_at)`), and so do `create_org` and
+  `accept_invite`; the deletion core conditions on the `v` it read. A ConditionCheck alone is not enough: it does not
+  change the item, so a link committed between the deletion's read and its Tx would leave an `IDENT#` sentinel
+  pointing at a deleted account. With the bump, the loser re-resolves exactly as today. Every future writer of
+  person-side identity items must bump `v` the same way. Session writes (`A#a/SESS#h`) and rate-limit buckets do
+  **not** bump `v`: session `create` has a ConditionCheck on the live profile, the deletion cleanup re-reads the
+  partition after the core commits, and lookup re-checks the profile, so a session can never outlive its account.
+- `delete_account` is two-phase (no ceiling on memberships or sessions): (1) an atomic **core** Tx: profile scrub +
+  soft-delete (condition `v = :read`), email sentinel, identity sentinels and identity items, tombstones, and the
+  GSI1 marker `ACCTDEL` on the profile; bounded by the identity count (3 items each; over 32 identities it fails
+  closed with nothing written). (2) an idempotent **cleanup**, re-read from `A#a` after the core committed, in Txs of
+  at most 100 actions: per membership both sides plus tenant meta `v += 1` (`owner_count -= 1` for an owner) as one
+  unit whose person-side delete is conditioned `attribute_exists` (the done-marker: a unit never applies twice), per
+  session both items. Nothing can be added behind it (every person-side writer requires a live profile). The marker
+  is removed when the cleanup is done; a crash in between leaves no dangling sentinel or identity, and the cleanup
+  is resumed by `delete_account` (which still answers "account not found") or the system sweep `finish_deletions`
+  (Query GSI1 `ACCTDEL`). Until then the dead person's memberships exist: `set_role` counts only live owners and
+  adds a ConditionCheck that a remaining owner's profile is still live; `is_frozen`/invite/accept see the old
+  `owner_count` until the cleanup runs (documented window).
 - `accept_invitation`: Tx = update `INVTOK#h` set `accepted_at` with condition `attribute_not_exists(accepted_at) AND
   expires_at > :now AND email_exact = :caller_exact`; ConditionCheck tenant meta `owner_count > :0` (frozen org refuses
   **without burning the token**: the whole Tx cancels); Put both membership items with `attribute_not_exists` **unless**
@@ -373,6 +390,9 @@ Open question Q6.
   (project, job) check that the resolved item's PK prefix equals the scope's prefix before returning.
 - The SECURITY DEFINER functions become explicit `PreAuthScope` / `SystemScope` methods with the same narrow contracts
   (return one id, never a row; system-only paths refuse a person scope).
+- A method that acts *as* a member (invite, set_role) takes its actor from the scope: a `TenantScope` must carry the
+  verified principal's `account_id` and it must equal the actor argument; a tenant scope with no person attached
+  (a bearer/service principal) is refused rather than trusted to name any member.
 - A CI lint test fails if `boto3`, `dynamodb`, `Table(` or `TransactWriteItems` appears outside `remediation/store/`.
 
 ### 3.2 IAM LeadingKeys (defence in depth)
@@ -907,7 +927,7 @@ Spikes need owner approval for any AWS call; everything else is local.
 | `invite` | Tx: ConditionCheck meta `owner_count>0`, Put invite, Put `INVTOK#h` | main | tenant (+ pre-auth sentinel write by api role) |
 | `accept_invite` | Tx per 1.3 | main | person + pre-auth |
 | `set_role` | Query `T#t MEM#`, Tx update 2 items + meta | main | tenant |
-| `delete_account` | Tx (profile, email/identity sentinels, tombstones, memberships if <= ~90 items); async cleanup of sessions | main | person |
+| `delete_account` | core Tx (profile, email/identity sentinels, identity items, tombstones; <= 32 identities); then cleanup Txs of <= 100 actions (memberships + tenant meta, sessions), resumable; `finish_deletions` = Query GSI1 `ACCTDEL` | main | person / system (sweep) |
 | `purge_expired_tombstones` | TTL | main | - |
 | `SessionStore.create/lookup/revoke/memberships/principal` | Put x2 / GetItem x2 / Update cond / Query `A#a MEM#` / GetItem | main | person / pre-auth |
 | `Ledger.keys_for` | GetItem + Query Limit 1 | main | person |

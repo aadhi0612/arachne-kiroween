@@ -24,6 +24,7 @@ import pytest
 
 from remediation.accounts.identity import identity_key_hash
 from remediation.accounts.store import AccountError, Forbidden, InviteInvalid, SignInRefused
+from remediation.store import keys
 from remediation.store.errors import ScopeViolation
 from remediation.store.scopes import PersonScope, PreAuthScope, SystemScope, TenantScope
 
@@ -133,28 +134,25 @@ class ItemHooks(AccountHooks):
             start = page.next
 
     def role(self, tid, aid):
-        from remediation.store import keys
         item = self.items.get(keys.membership_tenant_key(tid, aid))
         return item["role"] if item else None
 
     def memberships(self, aid):
-        return {i["tenant_id"]: i["role"] for i in self._all("main", f"A#{aid}", "MEM#")}
+        return {i["tenant_id"]: i["role"] for i in self._all("main", keys.account_partition(aid), keys.SK_MEMBERSHIP)}
 
     def tenant_members(self, tid):
-        return {i["account_id"] for i in self._all("main", f"T#{tid}", "MEM#")}
+        return {i["account_id"] for i in self._all("main", keys.tenant_partition(tid), keys.SK_MEMBERSHIP)}
 
     def identities(self, aid):
-        return [(i["provider"], i["subject"]) for i in self._all("main", f"A#{aid}", "IDENT#")]
+        return [(i["provider"], i["subject"]) for i in self._all("main", keys.account_partition(aid), keys.SK_IDENTITY)]
 
     def account_row(self, aid):
-        from remediation.store import keys
         p = self.items.get(keys.account_profile_key(aid))
         return {"email": p["email"], "email_norm": p["email_norm"], "display_name": p.get("display_name"),
                 "deleted": "deleted_at" in p}
 
     def _invites(self, tid):
-        from remediation.store import keys
-        for inv in self._all("main", f"T#{tid}", "INVITE#"):
+        for inv in self._all("main", keys.tenant_partition(tid), keys.SK_INVITE):
             yield inv, self.items.get(keys.invite_token_key(inv["token_sha256"]))
 
     def invitations(self, tid):
@@ -162,7 +160,6 @@ class ItemHooks(AccountHooks):
                  "text": json.dumps([inv, tok], default=str)} for inv, tok in self._invites(tid)]
 
     def expire_invites(self, tid):
-        from remediation.store import keys
         from remediation.store.items import Set, Update
         past = "2000-01-01T00:00:00.000000Z"
         for inv, tok in list(self._invites(tid)):
@@ -176,7 +173,6 @@ class ItemHooks(AccountHooks):
         return {i["SK"].removeprefix("P#") for i in self._all("main", f"TOMB#{key_hash}", "P#")}
 
     def plant_tombstone(self, key_hash, period):
-        from remediation.store import keys
         from remediation.store.items import Put
         self.items.write(Put(keys.tombstone_key(key_hash, period), {"type": "tombstone"}))
 
@@ -185,12 +181,10 @@ class ItemHooks(AccountHooks):
                 for e in self.store.audit.events if e["actor"] == actor]
 
     def add_project(self, tid):
-        from remediation.store import keys
         from remediation.store.items import Put
         self.items.write(Put(keys.project_key(tid, str(uuid.uuid4())), {"type": "project", "repo": "org/x"}))
 
     def limits_version(self, aid):
-        from remediation.store import keys
         item = self.items.get(keys.limits_key(aid))
         return int(item["v"]) if item else 0
 
@@ -747,6 +741,11 @@ def test_scope_violations_refused(store, h):
         (b(PersonScope(owner)).invite, t, owner, _email(), "member"),
         (b(PersonScope(owner)).set_role, t, owner, member, "admin"),
         (b(TenantScope(t, member)).set_role, t, owner, member, "admin"),
+        # a tenant scope with no person attached cannot act as an arbitrary member (Ruling 22)
+        (b(TenantScope(t)).invite, t, owner, _email(), "member"),
+        (b(TenantScope(t)).set_role, t, owner, member, "admin"),
+        (b(PersonScope(owner)).finish_deletions,),
+        (b(TenantScope(t, owner)).finish_deletions,),
         (b(TenantScope(t)).delete_account, member),
         (b(PersonScope(other.id)).delete_account, member),
         (b(PersonScope(owner)).purge_expired_tombstones, dt.datetime.now(UTC)),
@@ -798,6 +797,37 @@ def test_entitlement_queries(store, h):
     h.expire_invites(t)
     assert p.seats(owner) == 2
     assert acc.person(member).seats(member) == 1
+
+
+def test_delete_account_with_many_organisations(store, h):
+    """Deleting a person who owns 35 organisations and belongs to another (over 100 item writes on the item
+    backends) completes: every membership is gone, every solely owned organisation is frozen, the shared one stays
+    live, and the identity and email are free again (Ruling 22: no fail-closed ceiling)."""
+    acc = Acc(store)
+    t, other_owner, (victim_id,) = _org_with(acc, ["member"])
+    victim = acc.get(victim_id)
+    owned = [victim.personal_tenant_id] + [acc.create_org(victim_id, f"o{i}") for i in range(35)]
+    assert len(h.memberships(victim_id)) == 37
+    acc.delete_account(victim_id)
+    _raises(AccountError, acc.get, victim_id)
+    assert h.memberships(victim_id) == {} and h.identities(victim_id) == []
+    assert all(acc.is_frozen(o) and victim_id not in h.tenant_members(o) for o in owned)
+    assert not acc.is_frozen(t) and victim_id not in h.tenant_members(t)
+    assert sorted(a for a, _ in h.audit_rows(f"account:{victim_id}", owned) if a == "org.frozen") == ["org.frozen"] * 36
+    assert acc.preauth().account_by_email(victim.email) is None
+    again = acc.sign_in("github", _sub(), victim.email, True, "V")
+    assert again.id != victim_id and again.reset_blocked_until is not None
+
+
+def test_finish_deletions_is_system_only_and_idempotent(store, h):
+    acc = Acc(store)
+    a = acc.sign_in("github", _sub(), _email(), True, "A")
+    acc.delete_account(a.id)
+    sysrepo = store.bind(SystemScope("deletions")).accounts
+    assert sysrepo.finish_deletions() >= 0
+    assert sysrepo.finish_deletions() >= 0  # nothing left for this account; never fails
+    assert h.memberships(a.id) == {}
+    _raises(AccountError, acc.delete_account, a.id)  # deleting twice is still "account not found"
 
 
 ACCOUNT_CASES: dict[str, Callable] = {
