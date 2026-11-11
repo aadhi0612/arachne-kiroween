@@ -12,3 +12,4 @@ select = ["E9", "F"]       # syntax errors + pyflakes (unused imports/names, und
 testpaths = ["remediation-framework/tests"]
 pythonpath = ["remediation-framework/src"]
 filterwarnings = ["ignore::DeprecationWarning"]
+markers = ["needs_docker: needs Docker (DynamoDB Local); skipped with a reason when Docker or the image is unavailable"]

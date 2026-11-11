@@ -1,0 +1,217 @@
+"""Key builders, one per row of the spec 1.2 item-layout tables. Arguments are inserted verbatim: callers pass
+already-normalised values (email exact form, hashes, ids). GSI attribute values and rows without their own key
+(running-lease index, advisory feed) belong to the repositories that write those items."""
+from __future__ import annotations
+
+import hashlib
+from datetime import datetime, timezone
+
+from remediation.store.items import ItemKey
+
+
+def shard(value: str, n: int = 8) -> int:
+    """Stable shard number: sha256(value) mod n (Python's hash() is salted per process, so never used here)."""
+    return int(hashlib.sha256(value.encode("utf-8")).hexdigest(), 16) % n
+
+
+def period_of(ts: datetime) -> str:
+    """The ledger period `yyyy-mm` of an aware timestamp, in UTC. Naive datetimes are refused as ambiguous."""
+    if ts.tzinfo is None or ts.utcoffset() is None:
+        raise ValueError("period_of needs a timezone-aware datetime")
+    return ts.astimezone(timezone.utc).strftime("%Y-%m")
+
+
+def _main(pk: str, sk: str) -> ItemKey:
+    return ItemKey("main", pk, sk)
+
+
+# main ---------------------------------------------------------------------------------------------------------------
+def tenant_meta_key(t: str) -> ItemKey:
+    return _main(f"T#{t}", "META")
+
+
+def membership_tenant_key(t: str, a: str) -> ItemKey:
+    return _main(f"T#{t}", f"MEM#{a}")
+
+
+def membership_person_key(a: str, t: str) -> ItemKey:
+    return _main(f"A#{a}", f"MEM#{t}")
+
+
+def account_profile_key(a: str) -> ItemKey:
+    return _main(f"A#{a}", "PROFILE")
+
+
+def identity_person_key(a: str, provider: str, subject: str) -> ItemKey:
+    return _main(f"A#{a}", f"IDENT#{provider}#{subject}")
+
+
+def email_sentinel_key(email_exact: str) -> ItemKey:
+    return _main(f"EMAIL#{email_exact}", "EMAIL")
+
+
+def identity_sentinel_key(provider: str, subject: str) -> ItemKey:
+    return _main(f"IDENT#{provider}#{subject}", "IDENT")
+
+
+def tombstone_key(key_hash: str, period: str) -> ItemKey:
+    return _main(f"TOMB#{key_hash}", f"P#{period}")
+
+
+def invitation_key(t: str, invite_id: str) -> ItemKey:
+    return _main(f"T#{t}", f"INVITE#{invite_id}")
+
+
+def invite_token_key(token_sha256: str) -> ItemKey:
+    return _main(f"INVTOK#{token_sha256}", "INVTOK")
+
+
+def session_key(cookie_sha256: str) -> ItemKey:
+    return _main(f"SESS#{cookie_sha256}", "SESS")
+
+
+def session_person_key(a: str, cookie_sha256: str) -> ItemKey:
+    return _main(f"A#{a}", f"SESS#{cookie_sha256}")
+
+
+def project_key(t: str, p: str) -> ItemKey:
+    return _main(f"T#{t}", f"PROJ#{p}")
+
+
+def repo_unique_key(t: str, repo: str) -> ItemKey:
+    return _main(f"T#{t}", f"REPO#{repo}")
+
+
+def connection_key(t: str, c: str) -> ItemKey:
+    return _main(f"T#{t}", f"CONN#{c}")
+
+
+def finding_key(t: str, p: str, pkg: str, ver: str, advisory: str) -> ItemKey:
+    return _main(f"T#{t}", f"FIND#{p}#{pkg}#{ver}#{advisory}")
+
+
+def dependency_key(t: str, p: str, eco: str, name: str) -> ItemKey:
+    return _main(f"T#{t}", f"DEP#{p}#{eco}#{name}")
+
+
+def job_key(t: str, j: str) -> ItemKey:
+    return _main(f"T#{t}", f"JOB#{j}")
+
+
+def job_idempotency_key(t: str, key: str) -> ItemKey:
+    return _main(f"T#{t}", f"IDEMP#{key}")
+
+
+def job_event_key(t: str, j: str, ts: str, seq: int) -> ItemKey:
+    return _main(f"T#{t}#JOB#{j}", f"EV#{ts}#{seq}")
+
+
+def approval_key(t: str, j: str, kind: str) -> ItemKey:
+    return _main(f"T#{t}", f"APPR#{j}#{kind}")
+
+
+def webhook_delivery_key(t: str, delivery_id: str) -> ItemKey:
+    return _main(f"T#{t}", f"WHD#{delivery_id}")
+
+
+def sync_run_key(source: str, finished_at: str, run_id: str) -> ItemKey:
+    return _main(f"SYNC#{source}", f"{finished_at}#{run_id}")
+
+
+def rate_limit_key(a: str, bucket: str) -> ItemKey:
+    return _main(f"A#{a}", f"RL#{bucket}")
+
+
+# ledger -------------------------------------------------------------------------------------------------------------
+def email_counter_key(ek: str, period: str) -> ItemKey:
+    return ItemKey("ledger", f"U#E#{ek}", f"P#{period}")
+
+
+def identity_counter_key(ik: str, period: str) -> ItemKey:
+    return ItemKey("ledger", f"U#I#{ik}", f"P#{period}")
+
+
+def pair_counter_key(ek: str, ik: str, period: str) -> ItemKey:
+    return ItemKey("ledger", f"U#P#{ek}#{ik}", f"P#{period}")
+
+
+def counter_keys(ek: str, ik: str, period: str) -> tuple[ItemKey, ItemKey, ItemKey]:
+    """The three counters every ledger transition updates (spec 2.1 inclusion-exclusion): email, identity, pair."""
+    return email_counter_key(ek, period), identity_counter_key(ik, period), pair_counter_key(ek, ik, period)
+
+
+def reservation_key(ek: str, job_id: str) -> ItemKey:
+    return ItemKey("ledger", f"U#E#{ek}", f"R#{job_id}")
+
+
+def usage_event_key(ek: str, ts: str, kind: str, ref: str) -> ItemKey:
+    return ItemKey("ledger", f"U#E#{ek}", f"EV#{ts}#{kind}#{ref}")
+
+
+def usage_request_key(ek: str, request_id: str) -> ItemKey:
+    return ItemKey("ledger", f"U#E#{ek}", f"REQ#{request_id}")
+
+
+def pending_request_keys(ek: str, ik: str) -> tuple[ItemKey, ItemKey]:
+    """Both pending-request sentinels (at most one pending request per person, by either key)."""
+    return ItemKey("ledger", f"U#E#{ek}", "REQPENDING"), ItemKey("ledger", f"U#I#{ik}", "REQPENDING")
+
+
+# billing ------------------------------------------------------------------------------------------------------------
+def plan_key(code: str) -> ItemKey:
+    return ItemKey("billing", f"PLAN#{code}", "PLAN")
+
+
+def account_plan_key(a: str) -> ItemKey:
+    return ItemKey("billing", f"A#{a}", "PLAN")
+
+
+def billing_customer_key(a: str) -> ItemKey:
+    return ItemKey("billing", f"A#{a}", "CUSTOMER")
+
+
+def subscription_key(a: str) -> ItemKey:
+    return ItemKey("billing", f"A#{a}", "SUB")
+
+
+def invoice_key(a: str, provider_invoice_id: str) -> ItemKey:
+    return ItemKey("billing", f"A#{a}", f"INVOICE#{provider_invoice_id}")
+
+
+def invoice_sentinel_key(provider_invoice_id: str) -> ItemKey:
+    """Spec 1.2 names the sentinel PK `INV#<id>` without an SK; `INV` follows the other sentinels (EMAIL, INVTOK)."""
+    return ItemKey("billing", f"INV#{provider_invoice_id}", "INV")
+
+
+def billing_event_key(provider: str, event_id: str) -> ItemKey:
+    return ItemKey("billing", f"BEV#{provider}#{event_id}", "BEV")
+
+
+def usage_report_key(idempotency_key: str) -> ItemKey:
+    return ItemKey("billing", f"UREP#{idempotency_key}", "UREP")
+
+
+# audit --------------------------------------------------------------------------------------------------------------
+def chain_head_key(chain: str) -> ItemKey:
+    return ItemKey("audit", f"CH#{chain}", "HEAD")
+
+
+def audit_entry_key(chain: str, seq: int) -> ItemKey:
+    return ItemKey("audit", f"CH#{chain}", f"E#{seq:012d}")
+
+
+# advisories ---------------------------------------------------------------------------------------------------------
+def advisory_package_key(eco: str, name: str, advisory_id: str) -> ItemKey:
+    return ItemKey("advisories", f"PKG#{eco}#{name}", f"ADV#{advisory_id}")
+
+
+def advisory_head_key(advisory_id: str) -> ItemKey:
+    return ItemKey("advisories", f"ADV#{advisory_id}", "META")
+
+
+def alias_key(alias: str, advisory_id: str) -> ItemKey:
+    return ItemKey("advisories", f"ALIAS#{alias}", f"ADV#{advisory_id}")
+
+
+def enrichment_key(cve_id: str) -> ItemKey:
+    return ItemKey("advisories", f"CVE#{cve_id}", "ENRICH")

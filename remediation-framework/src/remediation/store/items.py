@@ -20,7 +20,10 @@ must page (a filter applied to a limited page can leave it short); `count_only` 
 created with ProjectionType=ALL: index queries return whole items.
 
 Number contract: numbers are stored and returned as `decimal.Decimal` (ints are accepted and normalised); `float` is
-rejected with TypeError, as boto3 does. NaN, Infinity and more than 38 significant digits (also via Add) are ValueError. Compare and add on Decimal.
+rejected with TypeError, as boto3 does. NaN, Infinity, more than 38 significant digits and magnitudes outside
+1E-130 .. 9.99..E+125 (either sign; also via Add) are ValueError. Compare and add on Decimal. Both backends share the
+request validation below (`normalise_value`, `validate_condition`, `validate_action`), which runs over the WHOLE request
+before any condition is evaluated.
 """
 from __future__ import annotations
 
@@ -31,6 +34,11 @@ from typing import Any, Protocol
 MAX_TRANSACT_ACTIONS = 100
 MAX_ITEM_BYTES = 400 * 1024
 MAX_TRANSACT_BYTES = 4 * 1024 * 1024
+MAX_IN_VALUES = 100
+MAX_TOKEN_CHARS = 36  # ClientRequestToken length limit (a uuid fits exactly); tokens are account-wide on DynamoDB
+MAX_NUMBER_DIGITS = 38
+MIN_NUMBER_EXPONENT = -130  # smallest magnitude 1E-130
+MAX_NUMBER_EXPONENT = 125  # largest magnitude 9.99..E+125
 
 
 @dataclass(frozen=True)
@@ -213,3 +221,102 @@ class ItemStore(Protocol):
 
     def transact_get(self, keys: list[ItemKey]) -> list[dict | None]:
         """Strongly consistent snapshot read of up to 100 distinct keys, results in request order."""
+
+
+# Request validation shared by every backend ------------------------------------------------------------------------
+def normalise_value(v):
+    """The stored form of a value: ints -> Decimal; float rejected (TypeError, as boto3); NaN/Infinity, over 38 digits,
+    out-of-range magnitudes and empty sets rejected (ValueError, as DynamoDB). Recurses into lists, maps and sets."""
+    if isinstance(v, bool) or v is None or isinstance(v, (str, bytes)):
+        return v
+    if isinstance(v, int):
+        v = Decimal(v)
+    if isinstance(v, Decimal):
+        if not v.is_finite():
+            raise ValueError("NaN and Infinity are not valid numbers")
+        if len(v.as_tuple().digits) > MAX_NUMBER_DIGITS:
+            raise ValueError(f"numbers carry at most {MAX_NUMBER_DIGITS} significant digits")
+        if v and not MIN_NUMBER_EXPONENT <= v.adjusted() <= MAX_NUMBER_EXPONENT:
+            raise ValueError("number magnitude outside 1E-130 .. 9.99E+125")
+        return v
+    if isinstance(v, float):
+        raise TypeError("Float types are not supported. Use Decimal types instead.")
+    if isinstance(v, (set, frozenset)):
+        if not v:
+            raise ValueError("empty sets are not allowed")
+        return type(v)(normalise_value(x) for x in v)
+    if isinstance(v, list):
+        return [normalise_value(x) for x in v]
+    if isinstance(v, dict):
+        return {k: normalise_value(x) for k, x in v.items()}
+    raise TypeError(f"unsupported attribute value {type(v).__name__}")
+
+
+def validate_condition(cond) -> None:
+    """Check the WHOLE condition tree (no short-circuit) so a bad request fails whatever the data says."""
+    if cond is None:
+        return
+    if isinstance(cond, (And, Or)):
+        if not cond.conds:
+            raise ValueError("AND/OR needs at least one condition")
+        for c in cond.conds:
+            validate_condition(c)
+    elif isinstance(cond, Not):
+        validate_condition(cond.cond)
+    elif isinstance(cond, In):
+        if not cond.values:
+            raise ValueError("IN needs at least one value")
+        if len(cond.values) > MAX_IN_VALUES:
+            raise ValueError(f"at most {MAX_IN_VALUES} IN values")
+        for x in cond.values:
+            normalise_value(x)
+    elif isinstance(cond, (Eq, Ne, Lt, Le, Gt, Ge)):
+        normalise_value(cond.value)
+    elif not isinstance(cond, (Exists, NotExists, BeginsWith)):
+        raise ValueError(f"unknown condition {cond!r}")
+
+
+def validate_index_attr(attr: str, value, index_attrs) -> None:
+    """GSI key attributes (any name in `index_attrs` pairs) must be non-empty strings."""
+    for pair in index_attrs:
+        if attr in pair and (not isinstance(value, str) or not value):
+            raise ValueError(f"index key attribute {attr!r} must be a non-empty string")
+
+
+def validate_action(a, index_attrs=()) -> None:
+    """Every data-independent check on one action (keys, condition tree, values, update paths, GSI key types).
+    `index_attrs` is an iterable of (pk_attr, sk_attr) pairs. Item size is checked by the backend."""
+    if not isinstance(a, (Put, Update, Delete, Check)):
+        raise ValueError(f"unknown action {a!r}")
+    if not a.key.pk or not a.key.sk:
+        raise ValueError("key attributes must be non-empty strings")
+    validate_condition(a.cond)
+    if isinstance(a, Put):
+        for name, v in (("PK", a.key.pk), ("SK", a.key.sk)):
+            if a.item.get(name, v) != v:
+                raise ValueError(f"item {name} conflicts with its key")
+        for attr, v in normalise_value(a.item).items():
+            validate_index_attr(attr, v, index_attrs)
+    elif isinstance(a, Update):
+        attrs = [op.attr for op in a.ops]
+        if not attrs:
+            raise ValueError("an update needs at least one operation")
+        if len(set(attrs)) != len(attrs):
+            raise ValueError("two update operations touch the same attribute (overlapping document paths)")
+        for op in a.ops:
+            if op.attr in ("PK", "SK"):
+                raise ValueError("key attributes cannot be updated")
+            if isinstance(op, Set):
+                validate_index_attr(op.attr, normalise_value(op.value), index_attrs)
+            elif isinstance(op, Add):
+                n = normalise_value(op.n)
+                if isinstance(n, bool) or not isinstance(n, Decimal):
+                    raise TypeError("ADD takes a number")
+                validate_index_attr(op.attr, n, index_attrs)
+            elif not isinstance(op, Remove):
+                raise ValueError(f"unknown update op {op!r}")
+
+
+def validate_token(token: str | None) -> None:
+    if token is not None and not 1 <= len(token) <= MAX_TOKEN_CHARS:
+        raise ValueError(f"a transaction token is 1 to {MAX_TOKEN_CHARS} characters")

@@ -11,7 +11,9 @@ from decimal import Decimal, Inexact, localcontext
 
 from remediation.store.errors import ConditionFailed, IdempotentParameterMismatch, TransactionConflict
 from remediation.store.items import (
+    MAX_IN_VALUES,
     MAX_ITEM_BYTES,
+    MAX_NUMBER_DIGITS,
     MAX_TRANSACT_BYTES,
     MAX_TRANSACT_ACTIONS,
     Add,
@@ -36,38 +38,14 @@ from remediation.store.items import (
     Remove,
     Set,
     Update,
+    normalise_value as _norm,
+    validate_action,
+    validate_token,
 )
 
 TOKEN_TTL_S = 600  # DynamoDB honours a ClientRequestToken for 10 minutes
-MAX_IN_VALUES = 100
-MAX_NUMBER_DIGITS = 38
 _OPS = ("get", "query", "write", "transact", "transact_get")
 _MISSING = object()
-
-
-def _norm(v):
-    """Normalise a value to the stored form: ints -> Decimal; float rejected (as boto3); empty sets rejected."""
-    if isinstance(v, bool) or v is None or isinstance(v, (str, bytes)):
-        return v
-    if isinstance(v, int):
-        v = Decimal(v)
-    if isinstance(v, Decimal):
-        if not v.is_finite():
-            raise ValueError("NaN and Infinity are not valid numbers")
-        if len(v.as_tuple().digits) > MAX_NUMBER_DIGITS:
-            raise ValueError(f"numbers carry at most {MAX_NUMBER_DIGITS} significant digits")
-        return v
-    if isinstance(v, float):
-        raise TypeError("Float types are not supported. Use Decimal types instead.")
-    if isinstance(v, (set, frozenset)):
-        if not v:
-            raise ValueError("empty sets are not allowed")
-        return type(v)(_norm(x) for x in v)
-    if isinstance(v, list):
-        return [_norm(x) for x in v]
-    if isinstance(v, dict):
-        return {k: _norm(x) for k, x in v.items()}
-    raise TypeError(f"unsupported attribute value {type(v).__name__}")
 
 
 def _canon(v):
@@ -104,26 +82,6 @@ def _comparable(a, b) -> bool:
 def _cmp(a, b):
     """Ordering key for two comparable values (strings by UTF-8 bytes)."""
     return (_bytes(a), _bytes(b)) if isinstance(a, str) else (a, b)
-
-
-def _validate_cond(cond) -> None:
-    """Check the WHOLE condition tree (no short-circuit) so a bad request fails whatever the data says."""
-    if cond is None:
-        return
-    if isinstance(cond, (And, Or)):
-        for c in cond.conds:
-            _validate_cond(c)
-    elif isinstance(cond, Not):
-        _validate_cond(cond.cond)
-    elif isinstance(cond, In):
-        if len(cond.values) > MAX_IN_VALUES:
-            raise ValueError(f"at most {MAX_IN_VALUES} IN values")
-        for x in cond.values:
-            _norm(x)
-    elif hasattr(cond, "value"):
-        _norm(cond.value)
-    elif not isinstance(cond, (Exists, NotExists, BeginsWith)):
-        raise ValueError(f"unknown condition {cond!r}")
 
 
 def _eval(cond, item: dict | None) -> bool:
@@ -335,6 +293,7 @@ class MemoryItemStore:
         if len(actions) > MAX_TRANSACT_ACTIONS:
             raise ValueError(f"at most {MAX_TRANSACT_ACTIONS} actions per transaction")
         self._check_distinct([a.key for a in actions], "actions")
+        validate_token(token)
         fingerprint = json.dumps(_canon(actions), sort_keys=True)
 
         def run() -> None:
@@ -390,31 +349,9 @@ class MemoryItemStore:
                 self._items[k] = new
 
     def _validate(self, a) -> None:
-        if not a.key.pk or not a.key.sk:
-            raise ValueError("key attributes must be non-empty strings")
-        _validate_cond(a.cond)
+        validate_action(a, self._indexes.values())
         if isinstance(a, Put):
-            self._build(a, None)  # all Put checks are data-independent
-        elif isinstance(a, Update):
-            attrs = [op.attr for op in a.ops]
-            if len(set(attrs)) != len(attrs):
-                raise ValueError("two update operations touch the same attribute (overlapping document paths)")
-            for op in a.ops:
-                if op.attr in ("PK", "SK"):
-                    raise ValueError("key attributes cannot be updated")
-                if isinstance(op, Set):
-                    self._check_index_attr(op.attr, _norm(op.value))
-                elif isinstance(op, Add):
-                    n = _norm(op.n)
-                    if isinstance(n, bool) or not isinstance(n, Decimal):
-                        raise TypeError("ADD takes a number")
-                elif not isinstance(op, Remove):
-                    raise ValueError(f"unknown update op {op!r}")
-
-    def _check_index_attr(self, attr: str, value) -> None:
-        for pk_attr, sk_attr in self._indexes.values():
-            if attr in (pk_attr, sk_attr) and (not isinstance(value, str) or not value):
-                raise ValueError(f"index key attribute {attr!r} must be a non-empty string")
+            self._build(a, None)  # all Put checks are data-independent (this adds the item size)
 
     def _build(self, a, cur: dict | None) -> dict | None:
         if isinstance(a, Delete):
@@ -446,9 +383,10 @@ class MemoryItemStore:
                         ctx.prec = MAX_NUMBER_DIGITS
                         ctx.traps[Inexact] = True  # overflow past 38 digits is an error, not silent rounding
                         try:
-                            new[op.attr] = base + n
+                            total = base + n
                         except ArithmeticError as e:
                             raise ValueError("number exceeds 38 significant digits") from e
+                    new[op.attr] = _norm(total)  # magnitude range check
                 elif isinstance(op, Remove):
                     new.pop(op.attr, None)
                 else:
