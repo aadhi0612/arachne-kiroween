@@ -118,6 +118,11 @@ def sync_run_key(source: str, finished_at: str, run_id: str) -> ItemKey:
     return _main(f"SYNC#{source}", f"{finished_at}#{run_id}")
 
 
+def limits_key(a: str) -> ItemKey:
+    """Per-person serialisation point for seat and repo limits (spec 2.5): its `v` is bumped by invite / connect."""
+    return _main(f"A#{a}", "LIMITS")
+
+
 def rate_limit_key(a: str, bucket: str) -> ItemKey:
     return _main(f"A#{a}", f"RL#{bucket}")
 

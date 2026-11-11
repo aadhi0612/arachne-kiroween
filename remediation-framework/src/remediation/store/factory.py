@@ -1,0 +1,103 @@
+"""Choosing a storage backend and binding it to a scope.
+
+`open_store(backend, **cfg)` returns a `Store`; `store.bind(scope)` returns `Repos`, one repository per port, every one
+bound to that scope (spec 3.1). Backends: `postgres` (transitional, today's SQL), `memory` (the in-memory item engine)
+and `dynamodb`; the default is env `REMEDIATION_STORE`, else `postgres`. A repository a backend does not implement yet
+is a placeholder whose every attribute raises `Unsupported`.
+"""
+from __future__ import annotations
+
+import os
+from dataclasses import dataclass, field
+from typing import Any, Protocol
+
+from remediation.store.errors import Unsupported
+from remediation.store.scopes import Scope
+
+BACKENDS = ("postgres", "memory", "dynamodb")
+
+
+class UnsupportedRepo:
+    """Stands in for a repository the backend does not have (yet): any use raises Unsupported."""
+
+    def __init__(self, port: str, backend: str):
+        self._port, self._backend = port, backend
+
+    def __getattr__(self, name: str):
+        if name.startswith("__"):
+            raise AttributeError(name)
+        raise Unsupported(f"{self._port} is not implemented on the {self._backend} backend")
+
+    def __repr__(self) -> str:
+        return f"UnsupportedRepo({self._port!r}, {self._backend!r})"
+
+
+PORTS = ("accounts", "sessions", "tenants", "projects", "connections", "findings", "jobs", "approvals", "ledger", "plans",
+         "billing", "audit", "advisories", "sync_runs", "webhook_deliveries", "rate_limits", "notifications", "blobs")
+
+
+@dataclass(frozen=True)
+class Repos:
+    """One repository per port, all bound to the same scope."""
+
+    scope: Scope
+    backend: str
+    accounts: Any = field(default=None)
+    sessions: Any = field(default=None)
+    tenants: Any = field(default=None)
+    projects: Any = field(default=None)
+    connections: Any = field(default=None)
+    findings: Any = field(default=None)
+    jobs: Any = field(default=None)
+    approvals: Any = field(default=None)
+    ledger: Any = field(default=None)
+    plans: Any = field(default=None)
+    billing: Any = field(default=None)
+    audit: Any = field(default=None)
+    advisories: Any = field(default=None)
+    sync_runs: Any = field(default=None)
+    webhook_deliveries: Any = field(default=None)
+    rate_limits: Any = field(default=None)
+    notifications: Any = field(default=None)
+    blobs: Any = field(default=None)
+
+    def __post_init__(self):
+        for port in PORTS:
+            if getattr(self, port) is None:
+                object.__setattr__(self, port, UnsupportedRepo(port, self.backend))
+
+
+class Store(Protocol):
+    def bind(self, scope: Scope) -> Repos: ...
+
+
+def open_store(backend: str | None = None, **cfg) -> Store:
+    """cfg by backend:
+      postgres: db (remediation.db.Database) or url; salt (bytes); clock (optional)
+      memory:   salt; clock; items (optional MemoryItemStore); audit (optional event sink)
+      dynamodb: salt; env; client (a boto3 DynamoDB client) or endpoint_url / region; clock; audit
+    """
+    backend = backend or os.environ.get("REMEDIATION_STORE") or "postgres"
+    if backend not in BACKENDS:
+        raise ValueError(f"unknown store backend {backend!r}; one of {BACKENDS}")
+    if "salt" not in cfg:
+        raise ValueError("salt is required (the identity-hash salt)")
+    if backend == "postgres":
+        from remediation.store.postgres import PostgresStore
+        db = cfg.get("db")
+        if db is None:
+            from remediation.db import Database
+            db = Database(cfg["url"])
+        return PostgresStore(db, cfg["salt"], clock=cfg.get("clock"))
+    from remediation.store.item import ItemBackedStore
+    if backend == "memory":
+        from remediation.store.memory_items import MemoryItemStore
+        items = cfg.get("items") or MemoryItemStore()
+    else:
+        from remediation.store.dynamo_items import DynamoItemStore
+        client = cfg.get("client")
+        if client is None:
+            import boto3
+            client = boto3.client("dynamodb", region_name=cfg.get("region"), endpoint_url=cfg.get("endpoint_url"))
+        items = DynamoItemStore(client, cfg["env"])
+    return ItemBackedStore(items, cfg["salt"], backend=backend, clock=cfg.get("clock"), audit=cfg.get("audit"))

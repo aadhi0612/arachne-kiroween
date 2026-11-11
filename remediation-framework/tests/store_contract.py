@@ -1,0 +1,810 @@
+"""Port contract suite: the same behavioural cases run against every storage backend (spec 3.3, 7.1).
+
+`store_backend` is a fixture parametrised `postgres | memory | dynamodb` (DynamoDB Local in Docker; that half skips
+when Docker is unavailable). It yields `(store, hooks)`: `store` is a `remediation.store.factory.Store`, `hooks` is
+the backend's probe surface (`AccountHooks`): what a test needs to observe or arrange that no port method offers (raw
+membership rows, planting an old tombstone, expiring an invitation). The cases themselves only call port methods
+through `store.bind(scope)`.
+
+`ACCOUNT_CASES` (name -> callable(store, hooks)) lets a test module parametrise over cases; `run_accounts_contract(store,
+hooks)` runs them all. The case names are those of `test_account_store.py` (the 30 legacy behaviours, re-expressed
+without SQL where they probed SQL mechanics) plus the cases Task 28 adds. The Postgres-only mechanics (SECURITY DEFINER
+functions called raw, RLS hiding tables) stay in `test_account_store.py`.
+"""
+from __future__ import annotations
+
+import datetime as dt
+import hashlib
+import json
+import threading
+import uuid
+from collections.abc import Callable
+
+import pytest
+
+from remediation.accounts.identity import identity_key_hash
+from remediation.accounts.store import AccountError, Forbidden, InviteInvalid, SignInRefused
+from remediation.store.errors import ScopeViolation
+from remediation.store.scopes import PersonScope, PreAuthScope, SystemScope, TenantScope
+
+SALT = b"test-salt"
+UTC = dt.timezone.utc
+
+
+# Backend hooks -------------------------------------------------------------------------------------------------------
+class AccountHooks:
+    """What a case may observe or arrange outside the port. Periods are `yyyy-mm` strings."""
+
+    name = "?"
+    link_owner: type  # the class whose `_link(self, aid, provider, subject) -> bool` a race test may patch
+    eager_purge = False  # purge_expired_tombstones deletes old periods now (Postgres) rather than via TTL (items)
+    byte_ordered_identities = False  # identities() returns the store's own order, which is byte order
+
+    def role(self, tid: str, aid: str) -> str | None: ...
+    def memberships(self, aid: str) -> dict[str, str]: ...
+    def tenant_members(self, tid: str) -> set[str]: ...
+    def identities(self, aid: str) -> list[tuple[str, str]]: ...
+    def account_row(self, aid: str) -> dict: ...  # email, email_norm, display_name, deleted (bool)
+    def invitations(self, tid: str) -> list[dict]: ...  # accepted (bool), text (every stored value, joined)
+    def expire_invites(self, tid: str) -> None: ...
+    def tombstone_periods(self, key_hash: str) -> set[str]: ...
+    def plant_tombstone(self, key_hash: str, period: str) -> None: ...
+    def audit_rows(self, actor: str, tenants: list[str]) -> list[tuple[str, str]]: ...  # (action, full text)
+    def add_project(self, tid: str) -> None: ...
+    def limits_version(self, aid: str) -> int | None: ...  # A#a/LIMITS v on items; None where there is none
+
+
+class PostgresHooks(AccountHooks):
+    name = "postgres"
+    eager_purge = True
+
+    def __init__(self, db):
+        from remediation.accounts.store import AccountStore
+        self.db, self.link_owner = db, AccountStore
+
+    def _q(self, scope, sql, **p):
+        from sqlalchemy import text
+        with scope as c:
+            return c.execute(text(sql), p).all()
+
+    def role(self, tid, aid):
+        rows = self._q(self.db.tenant(tid), "SELECT role FROM memberships WHERE account_id=:a", a=aid)
+        return rows[0][0] if rows else None
+
+    def memberships(self, aid):
+        return {str(r[0]): r[1] for r in self._q(self.db.account(aid), "SELECT tenant_id, role FROM memberships")}
+
+    def tenant_members(self, tid):
+        return {str(r[0]) for r in self._q(self.db.tenant(tid), "SELECT account_id FROM memberships")}
+
+    def identities(self, aid):
+        return [(r[0], r[1]) for r in self._q(self.db.account(aid), "SELECT provider, subject FROM identities ORDER BY provider, subject")]
+
+    def account_row(self, aid):
+        r = self._q(self.db.account(aid), "SELECT email, email_norm, display_name, deleted_at FROM accounts")[0]
+        return {"email": r[0], "email_norm": r[1], "display_name": r[2], "deleted": r[3] is not None}
+
+    def invitations(self, tid):
+        rows = self._q(self.db.tenant(tid), "SELECT row_to_json(i)::text, accepted_at FROM invitations i")
+        return [{"accepted": r[1] is not None, "text": r[0]} for r in rows]
+
+    def expire_invites(self, tid):
+        self._q(self.db.tenant(tid), "UPDATE invitations SET expires_at = now() - interval '1 second' "
+                                     "WHERE accepted_at IS NULL RETURNING id")
+
+    def tombstone_periods(self, key_hash):
+        rows = self._q(self.db.system(), "SELECT period FROM identity_tombstones WHERE key_hash=:k", k=key_hash)
+        return {r[0].strftime("%Y-%m") for r in rows}
+
+    def plant_tombstone(self, key_hash, period):
+        self._q(self.db.system(), "INSERT INTO identity_tombstones(key_hash, period) VALUES (:k, CAST(:p AS date)) "
+                                  "RETURNING key_hash", k=key_hash, p=f"{period}-01")
+
+    def audit_rows(self, actor, tenants):
+        out = []
+        for scope in [self.db.system()] + [self.db.tenant(t) for t in tenants]:
+            out += [(r[0], r[1]) for r in self._q(scope, "SELECT action, action || detail::text || coalesce(resource,'') "
+                                                         "FROM audit_log WHERE actor=:a", a=actor)]
+        return out
+
+    def add_project(self, tid):
+        self.db.add_project(tid, f"p-{uuid.uuid4().hex[:6]}", f"org/{uuid.uuid4().hex[:8]}")
+
+    def limits_version(self, aid):
+        return None
+
+
+class ItemHooks(AccountHooks):
+    """Probes over the ItemStore the item-backed store was opened on (memory or DynamoDB Local)."""
+
+    byte_ordered_identities = True
+
+    def __init__(self, name, store):
+        from remediation.store.item.accounts import ItemAccountRepo
+        self.name, self.store, self.items, self.link_owner = name, store, store.items, ItemAccountRepo
+
+    def _all(self, table, pk, prefix=None):
+        out, start = [], None
+        while True:
+            page = self.items.query(table, pk, sk_prefix=prefix, start=start)
+            out += page.items
+            if page.next is None:
+                return out
+            start = page.next
+
+    def role(self, tid, aid):
+        from remediation.store import keys
+        item = self.items.get(keys.membership_tenant_key(tid, aid))
+        return item["role"] if item else None
+
+    def memberships(self, aid):
+        return {i["tenant_id"]: i["role"] for i in self._all("main", f"A#{aid}", "MEM#")}
+
+    def tenant_members(self, tid):
+        return {i["account_id"] for i in self._all("main", f"T#{tid}", "MEM#")}
+
+    def identities(self, aid):
+        return [(i["provider"], i["subject"]) for i in self._all("main", f"A#{aid}", "IDENT#")]
+
+    def account_row(self, aid):
+        from remediation.store import keys
+        p = self.items.get(keys.account_profile_key(aid))
+        return {"email": p["email"], "email_norm": p["email_norm"], "display_name": p.get("display_name"),
+                "deleted": "deleted_at" in p}
+
+    def _invites(self, tid):
+        from remediation.store import keys
+        for inv in self._all("main", f"T#{tid}", "INVITE#"):
+            yield inv, self.items.get(keys.invite_token_key(inv["token_sha256"]))
+
+    def invitations(self, tid):
+        return [{"accepted": "accepted_at" in inv or (tok is not None and "accepted_at" in tok),
+                 "text": json.dumps([inv, tok], default=str)} for inv, tok in self._invites(tid)]
+
+    def expire_invites(self, tid):
+        from remediation.store import keys
+        from remediation.store.items import Set, Update
+        past = "2000-01-01T00:00:00.000000Z"
+        for inv, tok in list(self._invites(tid)):
+            if "accepted_at" in inv:
+                continue
+            self.items.write(Update(keys.invitation_key(tid, inv["invite_id"]), [Set("expires_at", past)]))
+            if tok is not None:
+                self.items.write(Update(keys.invite_token_key(inv["token_sha256"]), [Set("expires_at", past)]))
+
+    def tombstone_periods(self, key_hash):
+        return {i["SK"].removeprefix("P#") for i in self._all("main", f"TOMB#{key_hash}", "P#")}
+
+    def plant_tombstone(self, key_hash, period):
+        from remediation.store import keys
+        from remediation.store.items import Put
+        self.items.write(Put(keys.tombstone_key(key_hash, period), {"type": "tombstone"}))
+
+    def audit_rows(self, actor, tenants):
+        return [(e["action"], e["action"] + json.dumps(e["detail"], sort_keys=True) + (e["resource"] or ""))
+                for e in self.store.audit.events if e["actor"] == actor]
+
+    def add_project(self, tid):
+        from remediation.store import keys
+        from remediation.store.items import Put
+        self.items.write(Put(keys.project_key(tid, str(uuid.uuid4())), {"type": "project", "repo": "org/x"}))
+
+    def limits_version(self, aid):
+        from remediation.store import keys
+        item = self.items.get(keys.limits_key(aid))
+        return int(item["v"]) if item else 0
+
+
+@pytest.fixture(params=["postgres", "memory", pytest.param("dynamodb", marks=pytest.mark.needs_docker)])
+def store_backend(request):
+    """(store, hooks) for one backend. Postgres and DynamoDB Local are shared per session; every case uses fresh
+    random ids, so cases never see each other's data."""
+    from remediation.store.factory import open_store
+    if request.param == "postgres":
+        db = request.getfixturevalue("db")
+        return open_store("postgres", db=db, salt=SALT), PostgresHooks(db)
+    if request.param == "memory":
+        store = open_store("memory", salt=SALT)
+        return store, ItemHooks("memory", store)
+    local = request.getfixturevalue("dynamodb_local")
+    store = open_store("dynamodb", client=local.client, env="local", salt=SALT)
+    return store, ItemHooks("dynamodb", store)
+
+
+# Scope-binding helper ------------------------------------------------------------------------------------------------
+class Acc:
+    """AccountRepo calls, each bound to the narrowest scope that may make it."""
+
+    def __init__(self, store):
+        self.store = store
+
+    def preauth(self):
+        return self.store.bind(PreAuthScope()).accounts
+
+    def person(self, aid):
+        return self.store.bind(PersonScope(aid)).accounts
+
+    def tenant(self, tid, aid=None):
+        return self.store.bind(TenantScope(tid, aid)).accounts
+
+    def sign_in(self, provider, subject, email, verified, name):
+        return self.preauth().sign_in(provider, subject, email, verified, name)
+
+    def get(self, aid):
+        return self.person(aid).get(aid)
+
+    def create_org(self, aid, name):
+        return self.person(aid).create_org(aid, name)
+
+    def is_frozen(self, tid):
+        return self.tenant(tid).is_frozen(tid)
+
+    def invite(self, tid, inviter, email, role):
+        return self.tenant(tid, inviter).invite(tid, inviter, email, role)
+
+    def accept_invite(self, aid, token):
+        return self.person(aid).accept_invite(aid, token)
+
+    def set_role(self, tid, actor, target, role):
+        return self.tenant(tid, actor).set_role(tid, actor, target, role)
+
+    def delete_account(self, aid):
+        return self.person(aid).delete_account(aid)
+
+    def purge_expired_tombstones(self, now):
+        return self.store.bind(SystemScope("tombstones")).accounts.purge_expired_tombstones(now)
+
+
+def _email(tag="u"):
+    return f"{tag}-{uuid.uuid4().hex[:10]}@example.com"
+
+
+def _sub():
+    return str(uuid.uuid4().int)[:12]
+
+
+def _period(ts: dt.datetime) -> str:
+    return ts.astimezone(UTC).strftime("%Y-%m")
+
+
+def _first_of_next_month(now):
+    return (now.replace(day=28) + dt.timedelta(days=4)).replace(day=1, hour=0, minute=0, second=0, microsecond=0)
+
+
+def _org_with(acc, roles):
+    """Owner + one account per extra role, joined through real invitations."""
+    owner = acc.sign_in("github", _sub(), _email("own"), True, "O")
+    t = acc.create_org(owner.id, f"org-{uuid.uuid4()}")
+    people = []
+    for r in roles:
+        e = _email(r)
+        p = acc.sign_in("github", _sub(), e, True, r)
+        acc.accept_invite(p.id, acc.invite(t, owner.id, e, r))
+        people.append(p.id)
+    return t, owner.id, people
+
+
+def _raises(exc, fn, *a):
+    with pytest.raises(exc):
+        fn(*a)
+
+
+# ---- sign-in ---------------------------------------------------------------------------------------------------------
+def test_same_email_two_providers_one_account(store, h):
+    acc, e = Acc(store), _email()
+    a = acc.sign_in("github", _sub(), e, True, "A")
+    b = acc.sign_in("google", _sub(), e.upper(), True, "A")
+    assert a.id == b.id
+    assert {p for p, _ in h.identities(a.id)} == {"github", "google"}
+    assert len(h.memberships(a.id)) == 1  # linking does not create a second personal org
+
+
+def test_linking_uses_exact_email_case_insensitive(store, h):
+    acc, local = Acc(store), f"jo{uuid.uuid4().hex[:8]}"
+    a = acc.sign_in("github", _sub(), f"{local}@gmail.com", True, "J")
+    assert acc.sign_in("google", _sub(), f" {local.upper()}@Gmail.com ", True, "J").id == a.id
+    # dedup variants are different mailboxes for linking purposes
+    assert acc.sign_in("google", _sub(), f"{local[0]}.{local[1:]}@gmail.com", True, "J").id != a.id
+    assert acc.sign_in("gitlab", _sub(), f"{local}+x@googlemail.com", True, "J").id != a.id
+
+
+def test_plus_tag_does_not_link_or_accept_but_shares_allowance_key(store, h):
+    acc, base = Acc(store), f"bob{uuid.uuid4().hex[:8]}"
+    bob = acc.sign_in("github", _sub(), f"{base}@corp.com", True, "Bob")
+    tagged = acc.sign_in("google", _sub(), f"{base}+x@corp.com", True, "Bob")
+    assert tagged.id != bob.id
+    assert tagged.email_norm == bob.email_norm  # same dedup key
+    owner = acc.sign_in("github", _sub(), _email(), True, "O")
+    tok = acc.invite(owner.personal_tenant_id, owner.id, f"{base}@corp.com", "member")
+    _raises(InviteInvalid, acc.accept_invite, tagged.id, tok)
+    assert h.role(owner.personal_tenant_id, tagged.id) is None
+    assert acc.accept_invite(bob.id, tok) == owner.personal_tenant_id
+    # deleting bob@ tombstones the dedup email key, which blocks a fresh bob+y@ sign-up this month
+    acc.delete_account(bob.id)
+    assert acc.sign_in("gitlab", _sub(), f"{base}+y@corp.com", True, "Bob").reset_blocked_until is not None
+
+
+def test_same_identity_signs_in_to_same_account(store, h):
+    acc, s, e = Acc(store), _sub(), _email()
+    assert acc.sign_in("github", s, e, True, "A").id == acc.sign_in("github", s, e, True, "A").id
+
+
+def test_unverified_email_refused(store, h):
+    _raises(SignInRefused, Acc(store).sign_in, "github", _sub(), _email(), False, "A")
+
+
+def test_disposable_email_refused(store, h):
+    _raises(SignInRefused, Acc(store).sign_in, "github", _sub(), "x@mailinator.com", True, "A")
+
+
+def test_malformed_email_refused(store, h):
+    for email in ["@example.com", "+tag@example.com", "no-at-sign", "", "a@"]:
+        _raises(SignInRefused, Acc(store).sign_in, "github", _sub(), email, True, "A")
+
+
+def test_first_login_creates_personal_org(store, h):
+    acc = Acc(store)
+    a = acc.sign_in("github", _sub(), _email(), True, "Ada")
+    assert a.reset_blocked_until is None
+    ms = h.memberships(a.id)
+    assert list(ms.values()) == ["owner"]
+    assert a.personal_tenant_id == next(iter(ms))
+    assert h.tenant_members(a.personal_tenant_id) == {a.id}
+    assert not acc.is_frozen(a.personal_tenant_id)
+    assert "account.created" in [act for act, _ in h.audit_rows(f"account:{a.id}", [a.personal_tenant_id])]
+
+
+def test_audit_never_holds_email_or_token(store, h):
+    acc, e = Acc(store), _email("secretmail")
+    a = acc.sign_in("github", _sub(), e, True, "A")
+    acc.sign_in("google", _sub(), e, True, "A")  # link event (no tenant)
+    tok = acc.invite(a.personal_tenant_id, a.id, _email("secretmail"), "member")
+    acc.delete_account(a.id)
+    rows = [txt for _, txt in h.audit_rows(f"account:{a.id}", [a.personal_tenant_id])]
+    assert len(rows) >= 5 and not any("secretmail" in r or tok in r for r in rows)
+
+
+# ---- orgs and roles --------------------------------------------------------------------------------------------------
+def test_create_org_owner_membership(store, h):
+    acc = Acc(store)
+    a = acc.sign_in("github", _sub(), _email(), True, "A")
+    t = acc.create_org(a.id, f"org-{uuid.uuid4()}")
+    assert h.role(t, a.id) == "owner"
+    assert len(h.memberships(a.id)) == 2
+    assert not acc.is_frozen(t)
+
+
+def test_org_names_are_per_owner_labels(store, h):
+    acc = Acc(store)
+    a = acc.sign_in("github", _sub(), _email(), True, "A")
+    b = acc.sign_in("github", _sub(), _email(), True, "B")
+    ta, tb = acc.create_org(a.id, "Acme"), acc.create_org(b.id, "Acme")
+    assert ta != tb
+    assert acc.create_org(a.id, "Acme") != ta  # the same owner may reuse a label too
+    assert tb not in h.memberships(a.id) and ta not in h.memberships(b.id)
+    assert h.tenant_members(ta) == {a.id} and h.tenant_members(tb) == {b.id}
+
+
+def test_last_owner_cannot_be_demoted(store, h):
+    acc = Acc(store)
+    t, owner, (admin,) = _org_with(acc, ["admin"])
+    _raises(Forbidden, acc.set_role, t, owner, owner, "admin")
+    assert h.role(t, owner) == "owner"
+    acc.set_role(t, owner, admin, "owner")
+    acc.set_role(t, owner, owner, "member")  # now there is another owner
+    assert h.role(t, owner) == "member"
+    _raises(Forbidden, acc.set_role, t, admin, admin, "viewer")  # the remaining sole owner
+    assert not acc.is_frozen(t)
+
+
+def test_set_role_requires_admin(store, h):
+    acc = Acc(store)
+    t, owner, (admin, member) = _org_with(acc, ["admin", "member"])
+    _raises(Forbidden, acc.set_role, t, member, admin, "viewer")
+    _raises(Forbidden, acc.set_role, t, member, member, "admin")  # no self-promotion
+    _raises(Forbidden, acc.set_role, t, admin, owner, "member")  # admins cannot touch owners
+    _raises(Forbidden, acc.set_role, t, admin, member, "owner")  # nor create them
+    acc.set_role(t, admin, member, "viewer")
+    assert h.role(t, member) == "viewer"
+    assert h.memberships(member)[t] == "viewer"  # both sides of the membership change together
+    _raises(AccountError, acc.set_role, t, owner, member, "root")
+
+
+def test_outsider_cannot_set_role_or_invite(store, h):
+    acc = Acc(store)
+    t, owner, (member,) = _org_with(acc, ["member"])
+    outsider = acc.sign_in("github", _sub(), _email(), True, "X")
+    _raises(Forbidden, acc.set_role, t, outsider.id, member, "viewer")
+    _raises(Forbidden, acc.invite, t, outsider.id, _email(), "member")
+    _raises(Forbidden, acc.invite, t, member, _email(), "member")
+
+
+# ---- invitations -----------------------------------------------------------------------------------------------------
+def test_invite_token_single_use_and_expires(store, h):
+    acc = Acc(store)
+    owner = acc.sign_in("github", _sub(), _email(), True, "O")
+    t = acc.create_org(owner.id, f"org-{uuid.uuid4()}")
+    e = _email("inv")
+    bob = acc.sign_in("google", _sub(), e, True, "Bob")
+    tok = acc.invite(t, owner.id, e, "member")
+    invs = h.invitations(t)  # stored as hash only
+    assert len(invs) == 1 and tok not in invs[0]["text"]
+    assert hashlib.sha256(tok.encode()).hexdigest() in invs[0]["text"]
+    assert acc.accept_invite(bob.id, tok) == t
+    assert h.role(t, bob.id) == "member"
+    _raises(InviteInvalid, acc.accept_invite, bob.id, tok)  # single use
+
+    e2 = _email("late")
+    carol = acc.sign_in("google", _sub(), e2, True, "Carol")
+    tok2 = acc.invite(t, owner.id, e2, "viewer")
+    h.expire_invites(t)
+    _raises(InviteInvalid, acc.accept_invite, carol.id, tok2)
+    assert h.role(t, carol.id) is None
+
+
+def test_invite_bound_to_invited_email(store, h):
+    acc = Acc(store)
+    owner = acc.sign_in("github", _sub(), _email(), True, "O")
+    t = acc.create_org(owner.id, f"org-{uuid.uuid4()}")
+    e = _email("right")
+    tok = acc.invite(t, owner.id, e, "admin")
+    mallory = acc.sign_in("github", _sub(), _email("wrong"), True, "M")
+    _raises(InviteInvalid, acc.accept_invite, mallory.id, tok)
+    assert h.role(t, mallory.id) is None
+    right = acc.sign_in("github", _sub(), e, True, "R")
+    assert acc.accept_invite(right.id, tok) == t  # mismatch did not burn the token
+    assert h.role(t, right.id) == "admin"
+
+
+def test_invite_does_not_demote_existing_member(store, h):
+    acc = Acc(store)
+    t, owner, (admin,) = _org_with(acc, ["admin"])
+    e = acc.get(admin).email
+    acc.accept_invite(admin, acc.invite(t, owner, e, "viewer"))
+    assert h.role(t, admin) == "admin"
+    assert all(i["accepted"] for i in h.invitations(t))  # the token is still consumed
+
+
+def test_invite_bad_role_refused(store, h):
+    acc = Acc(store)
+    owner = acc.sign_in("github", _sub(), _email(), True, "O")
+    _raises(AccountError, acc.invite, owner.personal_tenant_id, owner.id, _email(), "owner")
+
+
+# ---- deletion and tombstones -----------------------------------------------------------------------------------------
+def test_delete_then_resignup_keeps_tombstone(store, h):
+    acc, s, e = Acc(store), _sub(), _email("del")
+    a = acc.sign_in("github", s, e, True, "A")
+    acc.delete_account(a.id)
+    now = dt.datetime.now(UTC)
+    for k in (identity_key_hash("github", s, "", SALT), identity_key_hash("email", "", e.lower(), SALT)):
+        assert _period(now) in h.tombstone_periods(k)
+    b = acc.sign_in("github", s, e, True, "A")
+    assert b.id != a.id
+    assert b.reset_blocked_until == _first_of_next_month(now)
+    # same email via another provider is also caught
+    c2 = acc.sign_in("google", _sub(), e, True, "A")
+    assert c2.id == b.id and c2.reset_blocked_until == _first_of_next_month(now)
+
+
+def test_delete_tombstone_by_email_alone(store, h):
+    acc, e = Acc(store), _email("em")
+    a = acc.sign_in("github", _sub(), e, True, "A")
+    acc.delete_account(a.id)
+    assert acc.sign_in("gitlab", _sub(), e, True, "A").reset_blocked_until is not None
+
+
+def test_delete_scrubs_account_and_freezes_sole_owner_orgs(store, h):
+    acc = Acc(store)
+    t, owner, (member,) = _org_with(acc, ["member"])
+    personal = list(h.memberships(owner))
+    acc.delete_account(owner)
+    row = h.account_row(owner)
+    assert row["deleted"] and "@" not in row["email_norm"] and row["email"] == "" and row["display_name"] is None
+    assert h.identities(owner) == [] and h.memberships(owner) == {}
+    assert owner not in h.tenant_members(t)
+    assert set(personal) >= {t}
+    assert acc.is_frozen(t)
+    _raises(Forbidden, acc.invite, t, member, _email(), "member")  # frozen: the remaining member cannot invite
+    _raises(Forbidden, acc.set_role, t, member, member, "owner")
+    _raises(AccountError, acc.delete_account, owner)  # already deleted
+    _raises(AccountError, acc.get, owner)
+
+
+def test_delete_keeps_org_with_other_owner_live(store, h):
+    acc = Acc(store)
+    t, owner, (co,) = _org_with(acc, ["admin"])
+    acc.set_role(t, owner, co, "owner")
+    acc.delete_account(owner)
+    assert not acc.is_frozen(t)
+    acc.invite(t, co, _email(), "member")
+
+
+def test_purge_expired_tombstones(store, h):
+    """Postgres deletes months before the current one; the item backends leave that to TTL (spec 1.3) and return 0.
+    Either way an old period's tombstone no longer blocks and the current month's ones stay."""
+    acc, s = Acc(store), _sub()
+    a = acc.sign_in("github", _sub(), _email(), True, "A")
+    acc.delete_account(a.id)
+    old = identity_key_hash("github", s, "", SALT)
+    h.plant_tombstone(old, "2000-01")
+    now = dt.datetime.now(UTC)
+    n = acc.purge_expired_tombstones(now)
+    if h.eager_purge:
+        assert n >= 1 and h.tombstone_periods(old) == set()
+    else:
+        assert n == 0
+    assert acc.sign_in("github", s, _email(), True, "B").reset_blocked_until is None
+    assert _period(now) in h.tombstone_periods(identity_key_hash("email", "", a.email_norm, SALT))
+
+
+def test_stale_tombstone_refreshed_on_new_deletion(store, h):
+    acc, s, e = Acc(store), _sub(), _email("stale")
+    k = identity_key_hash("github", s, "", SALT)
+    h.plant_tombstone(k, "2000-01")
+    a = acc.sign_in("github", s, e, True, "A")
+    assert a.reset_blocked_until is None  # an old month's tombstone does not block
+    acc.delete_account(a.id)
+    assert _period(dt.datetime.now(UTC)) in h.tombstone_periods(k)
+    assert acc.sign_in("github", s, e, True, "A").reset_blocked_until is not None
+
+
+# ---- pre-auth lookups and scope binding (SECURITY DEFINER contracts, re-expressed) ------------------------------------
+def test_lookup_functions_return_only_live_ids(store, h):
+    acc, s, e = Acc(store), _sub(), _email()
+    a = acc.sign_in("github", s, e, True, "A")
+    pre = acc.preauth()
+    assert pre.account_by_identity("github", s).id == a.id
+    assert pre.account_by_email(e).id == a.id
+    assert pre.account_by_email(f"  {e.upper()} ").id == a.id  # exact form: trim + lower
+    assert pre.account_by_identity("github", "nope") is None
+    assert pre.account_by_email("nobody@x.io") is None
+    acc.delete_account(a.id)
+    assert pre.account_by_email(e) is None
+    assert pre.account_by_identity("github", s) is None
+
+
+def test_accept_invitation_requires_matching_account_scope(store, h):
+    acc = Acc(store)
+    owner = acc.sign_in("github", _sub(), _email(), True, "O")
+    t = acc.create_org(owner.id, f"org-{uuid.uuid4()}")
+    e = _email()
+    victim = acc.sign_in("github", _sub(), e, True, "V")
+    tok = acc.invite(t, owner.id, e, "member")
+    attacker = acc.sign_in("github", _sub(), _email(), True, "X")
+    for scope in (PersonScope(attacker.id), PreAuthScope(), SystemScope("x"), TenantScope(t, attacker.id), TenantScope(t)):
+        _raises(ScopeViolation, store.bind(scope).accounts.accept_invite, victim.id, tok)
+    assert h.role(t, victim.id) is None
+    assert acc.accept_invite(victim.id, tok) == t
+
+
+def test_create_account_function_refuses_mismatched_scope(store, h):
+    e = _email()
+    for scope in (PersonScope(str(uuid.uuid4())), TenantScope(str(uuid.uuid4()))):
+        _raises(ScopeViolation, store.bind(scope).accounts.sign_in, "github", _sub(), e, True, "X")
+    assert Acc(store).preauth().account_by_email(e) is None
+
+
+def test_purge_function_cannot_delete_current_month(store, h):
+    k = f"cur-{uuid.uuid4()}"
+    today = _period(dt.datetime.now(UTC))
+    h.plant_tombstone(k, today)
+    Acc(store).purge_expired_tombstones(dt.datetime(2999, 1, 1, tzinfo=UTC))
+    assert h.tombstone_periods(k) == {today}
+
+
+def test_accept_invitation_refused_for_frozen_org(store, h):
+    acc = Acc(store)
+    owner = acc.sign_in("github", _sub(), _email(), True, "O")
+    t = acc.create_org(owner.id, f"org-{uuid.uuid4()}")
+    e = _email("frz")
+    tok = acc.invite(t, owner.id, e, "admin")
+    joiner = acc.sign_in("github", _sub(), e, True, "J")
+    acc.delete_account(owner.id)
+    assert acc.is_frozen(t)
+    _raises(InviteInvalid, acc.accept_invite, joiner.id, tok)
+    assert h.role(t, joiner.id) is None
+
+
+def test_link_racing_delete_re_resolves(store, h):
+    acc, e = Acc(store), _email("race")
+    victim = acc.sign_in("github", _sub(), e, True, "V")
+    owner = h.link_owner
+    real_link, calls = owner._link, []
+
+    def link_after_delete(self, aid, provider, subject):  # the account is deleted between lookup and link
+        if not calls:
+            acc.delete_account(aid)
+        calls.append(aid)
+        return real_link(self, aid, provider, subject)
+
+    owner._link = link_after_delete
+    try:
+        s = _sub()
+        fresh = acc.sign_in("google", s, e, True, "V")
+    finally:
+        owner._link = real_link
+    assert calls == [victim.id]  # link refused once, then a new account was created rather than resurrecting
+    assert fresh.id != victim.id and fresh.reset_blocked_until is not None
+    assert h.identities(victim.id) == []
+    assert h.identities(fresh.id) == [("google", s)]
+
+
+# ---- added by Task 28 ------------------------------------------------------------------------------------------------
+def test_identity_sk_order_is_byte_order(store, h):
+    """keys_for picks the first identity by SK order, which is UTF-8 byte order on the item backends (spec 1.3):
+    `B` (0x42) sorts before `a` (0x61), unlike a case-insensitive collation."""
+    if not h.byte_ordered_identities:
+        return  # Postgres orders by its collation; the legacy ORDER BY is pinned in test_account_store / the ledger
+    acc, e = Acc(store), _email()
+    idents = [("github", "a"), ("github", "B"), ("gitlab", "9"), ("gitlab", "10"), ("git", "z"), ("github", "é")]
+    aid = {acc.sign_in(p, s, e, True, "A").id for p, s in idents}
+    assert len(aid) == 1
+    got = h.identities(aid.pop())
+    assert got == sorted(idents, key=lambda ps: f"{ps[0]}#{ps[1]}".encode("utf-8"))
+    assert got.index(("github", "B")) < got.index(("github", "a")) < got.index(("github", "é"))
+    assert got.index(("gitlab", "10")) < got.index(("gitlab", "9"))
+
+
+def test_accept_invite_on_frozen_org_does_not_burn_token(store, h):
+    acc = Acc(store)
+    owner = acc.sign_in("github", _sub(), _email(), True, "O")
+    t = acc.create_org(owner.id, f"org-{uuid.uuid4()}")
+    e = _email("frz")
+    tok = acc.invite(t, owner.id, e, "member")
+    joiner = acc.sign_in("github", _sub(), e, True, "J")
+    acc.delete_account(owner.id)
+    _raises(InviteInvalid, acc.accept_invite, joiner.id, tok)
+    assert [i["accepted"] for i in h.invitations(t)] == [False]  # the whole accept was cancelled
+    assert h.memberships(joiner.id) == {joiner.personal_tenant_id: "owner"}
+
+
+def _race(fns):
+    """Run the callables at once (barrier start); return (results, errors) in order."""
+    barrier = threading.Barrier(len(fns))
+    results, errors = [None] * len(fns), [None] * len(fns)
+
+    def run(i, fn):
+        barrier.wait()
+        try:
+            results[i] = fn()
+        except Exception as ex:  # collected and asserted by the caller
+            errors[i] = ex
+
+    threads = [threading.Thread(target=run, args=(i, fn)) for i, fn in enumerate(fns)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join(60)
+    return results, errors
+
+
+def test_link_vs_delete_race_one_wins(store, h):
+    """A second identity linking to an account while that account is deleted: either the link lands first (and the
+    delete removes it with the rest) or the delete does (and sign-in creates a fresh account). Never a link to a
+    deleted account, never a live sentinel pointing at it."""
+    acc, pre = Acc(store), Acc(store).preauth()
+    for _ in range(4):
+        e, s = _email("lvd"), _sub()
+        victim = acc.sign_in("github", _sub(), e, True, "V")
+        (fresh, _), errors = _race([lambda: acc.sign_in("google", s, e, True, "V"), lambda: acc.delete_account(victim.id)])
+        assert errors == [None, None], errors
+        _raises(AccountError, acc.get, victim.id)
+        assert h.identities(victim.id) == [] and h.memberships(victim.id) == {}
+        by_ident, by_email = pre.account_by_identity("google", s), pre.account_by_email(e)
+        if fresh.id == victim.id:  # link won, then the delete removed it
+            assert by_ident is None and by_email is None
+        else:  # delete won, sign-in created a fresh account
+            assert by_ident.id == fresh.id and by_email.id == fresh.id
+            assert h.identities(fresh.id) == [("google", s)]
+        again = acc.sign_in("google", s, e, True, "V")  # nothing left behind blocks the identity
+        assert acc.get(again.id).id == again.id and again.id != victim.id
+
+
+def test_concurrent_invites_same_actor_serialised(store, h):
+    """Invites by one person serialise on `A#<actor>/LIMITS` (spec 2.5): every concurrent invite lands exactly once
+    and each bumps the version once (on the item backends; Postgres has no such item)."""
+    acc = Acc(store)
+    owner = acc.sign_in("github", _sub(), _email(), True, "O")
+    t = acc.create_org(owner.id, f"org-{uuid.uuid4()}")
+    before = h.limits_version(owner.id)
+    n = 5
+    tokens, errors = _race([lambda: acc.invite(t, owner.id, _email("ci"), "member") for _ in range(n)])
+    assert errors == [None] * n, errors
+    assert len(set(tokens)) == n and len(h.invitations(t)) == n
+    if before is not None:
+        assert h.limits_version(owner.id) == before + n
+
+
+def test_stale_tombstone_ignored(store, h):
+    """A tombstone item from an older `P#` period is still present (TTL deletion is lazy) and must not block."""
+    acc, s, e = Acc(store), _sub(), _email("old")
+    last_month = _period(dt.datetime.now(UTC).replace(day=1) - dt.timedelta(days=1))
+    h.plant_tombstone(identity_key_hash("github", s, "", SALT), last_month)
+    h.plant_tombstone(identity_key_hash("email", "", e, SALT), last_month)
+    assert h.tombstone_periods(identity_key_hash("github", s, "", SALT)) >= {last_month}
+    assert acc.sign_in("github", s, e, True, "A").reset_blocked_until is None
+    s2 = _sub()  # the current period does block
+    h.plant_tombstone(identity_key_hash("github", s2, "", SALT), _period(dt.datetime.now(UTC)))
+    assert acc.sign_in("github", s2, _email(), True, "A").reset_blocked_until is not None
+
+
+def test_scope_violations_refused(store, h):
+    acc = Acc(store)
+    t, owner, (member,) = _org_with(acc, ["member"])
+    other = acc.sign_in("github", _sub(), _email(), True, "Z")
+    before = (h.memberships(owner), h.memberships(member), h.tenant_members(t))
+    b = lambda scope: store.bind(scope).accounts  # noqa: E731
+    refused = [
+        (b(PersonScope(other.id)).get, owner),
+        (b(TenantScope(t, member)).get, owner),
+        (b(PersonScope(owner)).sign_in, "github", _sub(), _email(), True, "X"),
+        (b(SystemScope("x")).create_org, owner, "x"),
+        (b(PreAuthScope()).create_org, owner, "x"),
+        (b(PersonScope(other.id)).create_org, owner, "x"),
+        (b(TenantScope(other.personal_tenant_id, owner)).invite, t, owner, _email(), "member"),
+        (b(TenantScope(t, other.id)).invite, t, owner, _email(), "member"),
+        (b(PersonScope(owner)).invite, t, owner, _email(), "member"),
+        (b(PersonScope(owner)).set_role, t, owner, member, "admin"),
+        (b(TenantScope(t, member)).set_role, t, owner, member, "admin"),
+        (b(TenantScope(t)).delete_account, member),
+        (b(PersonScope(other.id)).delete_account, member),
+        (b(PersonScope(owner)).purge_expired_tombstones, dt.datetime.now(UTC)),
+        (b(PreAuthScope()).purge_expired_tombstones, dt.datetime.now(UTC)),
+        (b(PersonScope(owner)).is_frozen, t),
+        (b(TenantScope(other.personal_tenant_id)).is_frozen, t),
+        (b(PersonScope(owner)).account_by_email, "x@example.com"),
+        (b(TenantScope(t)).account_by_identity, "github", "x"),
+        (b(PersonScope(other.id)).is_member, owner, t),
+        (b(PersonScope(other.id)).owned_tenants, owner),
+        (b(PersonScope(other.id)).count_owned, owner),
+        (b(TenantScope(t, member)).seats, owner),
+        # ids never reach another key prefix
+        (b(PreAuthScope()).sign_in, "git#hub", _sub(), _email(), True, "X"),
+        (b(PreAuthScope()).account_by_identity, "github#1", "2"),
+        (b(PersonScope(f"{owner}#MEM#{t}")).get, f"{owner}#MEM#{t}"),
+        (b(TenantScope(f"{t}#X", owner)).invite, f"{t}#X", owner, _email(), "member"),
+        (b(PersonScope("")).get, ""),
+    ]
+    for fn, *args in refused:
+        _raises(ScopeViolation, fn, *args)
+    assert (h.memberships(owner), h.memberships(member), h.tenant_members(t)) == before
+    assert acc.get(member).id == member
+
+
+def test_entitlement_queries(store, h):
+    """is_member / owned_tenants / count_owned / seats: the per-person counts Entitlements needs (spec 1.3)."""
+    acc = Acc(store)
+    t, owner, (member,) = _org_with(acc, ["member"])
+    o = acc.get(owner)
+    outsider = acc.sign_in("github", _sub(), _email(), True, "X")
+    p = acc.person(owner)
+    assert p.is_member(owner, t) and p.is_member(owner, o.personal_tenant_id)
+    assert acc.tenant(t).is_member(member, t)
+    assert not acc.person(outsider.id).is_member(outsider.id, t)
+    assert set(p.owned_tenants(owner)) == {t, o.personal_tenant_id}
+    assert acc.person(member).owned_tenants(member) == [acc.get(member).personal_tenant_id]
+    assert p.count_owned(owner) == 0
+    h.add_project(t)
+    h.add_project(t)
+    h.add_project(o.personal_tenant_id)
+    assert p.count_owned(owner) == 3
+    assert acc.person(member).count_owned(member) == 0
+    # seats: distinct live members across owned orgs (owner counted once) + pending invites not already members
+    assert p.seats(owner) == 2
+    acc.invite(t, owner, _email("pend"), "viewer")
+    acc.invite(o.personal_tenant_id, owner, acc.get(member).email, "viewer")  # already a member elsewhere: not extra
+    assert p.seats(owner) == 3
+    h.expire_invites(t)
+    assert p.seats(owner) == 2
+    assert acc.person(member).seats(member) == 1
+
+
+ACCOUNT_CASES: dict[str, Callable] = {
+    name: fn for name, fn in globals().items() if name.startswith("test_") and callable(fn) and fn.__module__ == __name__
+}
+
+
+def run_accounts_contract(store, hooks: AccountHooks) -> None:
+    for case in ACCOUNT_CASES.values():
+        case(store, hooks)

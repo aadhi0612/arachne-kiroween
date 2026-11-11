@@ -1,0 +1,41 @@
+"""Repositories written once against the ItemStore port; the in-memory engine and DynamoDB both run them."""
+from __future__ import annotations
+
+import datetime as dt
+import threading
+from collections.abc import Callable
+
+from remediation.store.factory import Repos
+from remediation.store.items import ItemStore
+from remediation.store.scopes import Scope
+
+
+class RecordingAudit:
+    """Audit sink until the per-chain AuditLog lands (Task 35): keeps every event in memory, in order. Events carry
+    ids, actions and small details only (the repositories never put emails, tokens or secrets in them)."""
+
+    def __init__(self):
+        self.events: list[dict] = []
+        self._lock = threading.Lock()
+
+    def __call__(self, tenant_id: str | None, actor: str, action: str, resource: str | None = None,
+                 detail: dict | None = None) -> None:
+        with self._lock:
+            self.events.append({"tenant_id": tenant_id, "actor": actor, "action": action, "resource": resource,
+                                "detail": dict(detail or {})})
+
+
+class ItemBackedStore:
+    """`Store` over any ItemStore (memory or DynamoDB). `audit(tenant_id, actor, action, resource, detail)` receives
+    audit events (default: a RecordingAudit, exposed as `.audit`)."""
+
+    def __init__(self, items: ItemStore, salt: bytes, *, backend: str = "memory",
+                 clock: Callable[[], dt.datetime] | None = None, audit=None):
+        self.items, self.salt, self.backend = items, salt, backend
+        self.clock = clock or (lambda: dt.datetime.now(dt.timezone.utc))
+        self.audit = audit if audit is not None else RecordingAudit()
+
+    def bind(self, scope: Scope) -> Repos:
+        from remediation.store.item.accounts import ItemAccountRepo
+        return Repos(scope=scope, backend=self.backend,
+                     accounts=ItemAccountRepo(self.items, scope, self.salt, self.clock, audit=self.audit))

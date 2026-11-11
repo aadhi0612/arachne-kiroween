@@ -26,3 +26,83 @@ class SystemScope:
 
 
 Scope = TenantScope | PersonScope | PreAuthScope | SystemScope
+
+
+# Guards shared by every adapter. Each raises ScopeViolation (callers map it to not_found) unless the bound scope may
+# act on the given id. SystemScope is never implied: a guard admits it only when `system=True`.
+def _violation():
+    from remediation.store.errors import ScopeViolation
+    return ScopeViolation("outside the bound scope")
+
+
+def acting_person(scope: Scope) -> str | None:
+    """The person a scope acts for: PersonScope, or a TenantScope carrying an account_id."""
+    if isinstance(scope, PersonScope):
+        return scope.account_id
+    if isinstance(scope, TenantScope):
+        return scope.account_id
+    return None
+
+
+def require_person(scope: Scope, account_id: str, *, tenant_id: str | None = None, preauth: bool = False,
+                   system: bool = False) -> None:
+    """The scope acts for `account_id` (or, when given, is the TenantScope of `tenant_id`, or pre-auth / system)."""
+    if account_id is not None and acting_person(scope) == str(account_id):
+        return
+    if tenant_id is not None and isinstance(scope, TenantScope) and scope.tenant_id == str(tenant_id):
+        return
+    if (preauth and isinstance(scope, PreAuthScope)) or (system and isinstance(scope, SystemScope)):
+        return
+    raise _violation()
+
+
+def require_tenant(scope: Scope, tenant_id: str, actor_id: str | None = None, *, system: bool = False) -> None:
+    """The scope is `tenant_id`'s TenantScope; when it names a person, that person is `actor_id`."""
+    if system and isinstance(scope, SystemScope):
+        return
+    if not isinstance(scope, TenantScope) or scope.tenant_id != str(tenant_id):
+        raise _violation()
+    if actor_id is not None and scope.account_id is not None and scope.account_id != str(actor_id):
+        raise _violation()
+
+
+def require_preauth(scope: Scope, *, system: bool = True) -> None:
+    if not (isinstance(scope, PreAuthScope) or (system and isinstance(scope, SystemScope))):
+        raise _violation()
+
+
+def require_system(scope: Scope) -> None:
+    if not isinstance(scope, SystemScope):
+        raise _violation()
+
+
+def check_account_call(scope: Scope, method: str, *ids: str) -> None:
+    """AccountRepo's scope rules, shared by every adapter. `ids` are the method's leading id arguments in order (for
+    sign_in / account_by_identity: the provider). Every id must be a non-empty string without `#`, so no argument
+    can reach another key prefix (`IDENT#<provider>#<subject>` is unambiguous only while providers have no `#`):
+      - sign_in, account_by_identity, account_by_email: pre-auth (or system); they return one account, never rows.
+      - get(account_id): that person, pre-auth (session / sign-in resolution) or system.
+      - create_org, accept_invite, delete_account, owned_tenants, count_owned, seats (account_id): that person only.
+      - is_member(account_id, tenant_id): that person, that tenant, or system.
+      - is_frozen(tenant_id): that tenant, or system.
+      - invite / set_role (tenant_id, actor_id): that tenant's scope, acting as the actor when it names a person.
+      - purge_expired_tombstones: system only."""
+    for i in ids:
+        if not isinstance(i, str) or not i or "#" in i:
+            raise _violation()
+    if method in ("sign_in", "account_by_identity", "account_by_email"):
+        require_preauth(scope)
+    elif method == "get":
+        require_person(scope, ids[0], preauth=True, system=True)
+    elif method in ("create_org", "accept_invite", "delete_account", "owned_tenants", "count_owned", "seats"):
+        require_person(scope, ids[0])
+    elif method == "is_member":
+        require_person(scope, ids[0], tenant_id=ids[1], system=True)
+    elif method == "is_frozen":
+        require_tenant(scope, ids[0], system=True)
+    elif method in ("invite", "set_role"):
+        require_tenant(scope, ids[0], ids[1])
+    elif method == "purge_expired_tombstones":
+        require_system(scope)
+    else:
+        raise _violation()
