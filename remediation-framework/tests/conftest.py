@@ -124,11 +124,9 @@ def dynamodb_local():
 @pytest.fixture(params=["memory", pytest.param("dynamodb", marks=pytest.mark.needs_docker)])
 def item_backend(request):
     """A factory of fresh, empty ItemStores, for the memory engine and for DynamoDB Local."""
-    from remediation.store.schema import TABLES
     if request.param == "memory":
         from remediation.store.memory_items import MemoryItemStore
-        gsis = {g: [f"{g}PK", f"{g}SK"] for g in TABLES["main"].gsis}
-        yield lambda: MemoryItemStore(gsis)
+        yield MemoryItemStore  # schema.TABLES: the same per-table GSIs as DynamoDB
         return
     from remediation.store.dynamo_items import DynamoItemStore
     local = request.getfixturevalue("dynamodb_local")

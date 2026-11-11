@@ -59,8 +59,12 @@ tables in one account and region (VERIFIED).
 | `arachne-<env>-audit` | per-chain head items and entries | yes: S3 Object Lock anchor | audit-append only |
 | `arachne-<env>-advisories` | advisories per package, alias index, change feed, KEV/EPSS joins | yes: affected-repo fan-out | sync only (global, not tenant data) |
 
-All tables: generic key names `PK`, `SK`; GSIs `GSI1PK/GSI1SK`, `GSI2PK/GSI2SK` (`main` also `GSI3PK/GSI3SK`) (sparse: an item is indexed only when
-it has the attribute). No LSIs (avoids the 10 GB item-collection limit; UNVERIFIED that the limit applies only with
+All tables: generic key names `PK`, `SK`. GSIs are per table, as section 1.2 uses them (and as
+`remediation/store/schema.py` `TABLES` defines them): `main` has `GSI1` (tenant listing, dependency fan-out, job
+queue), `GSI2` (findings by severity, jobs by tenant) and `GSI3` (running-lease index); `ledger` has `GSI1` (reaper,
+request lists); `billing` has `GSI1` (subscription expiry); `advisories` has `GSI1` (change feed); `audit` has none.
+Each `GSIn` is keyed on `GSInPK`/`GSInSK`, ProjectionType ALL, and sparse (an item is indexed only when it has the
+attribute). No LSIs (avoids the 10 GB item-collection limit; UNVERIFIED that the limit applies only with
 LSIs, so LSIs are simply not used).
 
 Key prefixes: `T#<tenant_id>` (tenant-led), `A#<account_id>` (person-led), `U#E#<email_key>` / `U#I#<identity_key>`

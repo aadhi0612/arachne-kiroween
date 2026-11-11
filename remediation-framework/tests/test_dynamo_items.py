@@ -241,3 +241,72 @@ def test_dynamodb_local_server_facts(dynamodb_local):
     # Local rejects ConsistentRead on a GSI (so the adapter never sends it there)
     assert code(c.query, TableName=t, IndexName="GSI1", ConsistentRead=True, KeyConditionExpression="GSI1PK = :p",
                 ExpressionAttributeValues={":p": {"S": "Q"}}) == "ValidationException"
+
+
+# Throttling: adapter-level bounded retry, then the port's retryable Throttled (a Busy) --------------------------------
+class _FlakyClient:
+    """Stands in for the boto3 client: each call pops the next scripted error code (None = succeed)."""
+
+    def __init__(self, script):
+        self.script, self.calls = list(script), 0
+
+    def _next(self, op):
+        self.calls += 1
+        code = self.script.pop(0) if self.script else None
+        if code is None:
+            return {}
+        resp = {"Error": {"Code": code, "Message": "x"}}
+        if code == "TransactionCanceledException":
+            resp["CancellationReasons"] = [{"Code": "ThrottlingError"}]
+        raise ClientError(resp, op)
+
+    def put_item(self, **_):
+        return self._next("PutItem")
+
+    def transact_write_items(self, **_):
+        return self._next("TransactWriteItems")
+
+    def get_item(self, **_):
+        return self._next("GetItem")
+
+    def update_item(self, **_):
+        return self._next("UpdateItem")
+
+    def delete_item(self, **_):
+        return self._next("DeleteItem")
+
+
+def _flaky_store(script, attempts=3):
+    from remediation.store.dynamo_items import DynamoItemStore
+    sleeps: list[float] = []
+    client = _FlakyClient(script)
+    return DynamoItemStore(client, "x", max_attempts=attempts, sleep=sleeps.append), client, sleeps
+
+
+@pytest.mark.parametrize("code", ["ProvisionedThroughputExceededException", "RequestLimitExceeded", "ThrottlingException"])
+def test_throttling_is_retried_with_backoff_then_succeeds(code):
+    s, client, sleeps = _flaky_store([code, code, None])
+    s.write(Put(K("A"), {}))
+    assert client.calls == 3 and len(sleeps) == 2 and all(0 <= x <= 1 for x in sleeps)
+
+
+def test_throttling_budget_exhausted_raises_throttled_busy():
+    from remediation.store.errors import Busy, Throttled
+    s, client, sleeps = _flaky_store(["ThrottlingException"] * 10, attempts=3)
+    with pytest.raises(Throttled) as e:
+        s.get(K("A"))
+    assert isinstance(e.value, Busy) and e.value.retry_after_s >= 1
+    assert client.calls == 3 and len(sleeps) == 2
+
+
+def test_transaction_cancelled_by_throttling_is_retried():
+    s, client, _ = _flaky_store(["TransactionCanceledException", None])
+    s.transact([Put(K("A"), {})])
+    assert client.calls == 2
+
+
+def test_condition_failure_is_not_retried():
+    s, client, sleeps = _flaky_store(["ConditionalCheckFailedException", None])
+    with pytest.raises(ConditionFailed):
+        s.write(Put(K("A"), {}, NotExists("PK")))
+    assert client.calls == 1 and sleeps == []

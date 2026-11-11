@@ -10,6 +10,7 @@ from collections.abc import Callable
 from decimal import Decimal, Inexact, localcontext
 
 from remediation.store.errors import ConditionFailed, IdempotentParameterMismatch, TransactionConflict
+from remediation.store.schema import TABLES, TableDef, gsi_attrs
 from remediation.store.items import (
     MAX_IN_VALUES,
     MAX_ITEM_BYTES,
@@ -128,7 +129,8 @@ def _size(item: dict) -> int:
 
 
 class MemoryItemStore:
-    """`index_attrs` maps a GSI name to its [partition attr, sort attr], e.g. {"GSI1": ["GSI1PK", "GSI1SK"]}.
+    """`tables` maps each logical table to its definition (default `schema.TABLES`); a table has exactly the GSIs its
+    definition lists (named `GSIn`, keyed on `GSInPK`/`GSInSK`), as on DynamoDB, and unknown tables are refused.
 
     A GSI is sparse: an item is indexed only when it has both attributes (both non-empty strings). Options that make
     the fake stricter than a naive map, so code written against it survives on AWS:
@@ -141,13 +143,15 @@ class MemoryItemStore:
 
     def __init__(
         self,
-        index_attrs: dict[str, list[str]] | None = None,
+        tables: dict[str, TableDef] | None = None,
         *,
         clock: Callable[[], float] = time.monotonic,
         gsi_lag: bool = False,
         max_page_items: int | None = None,
     ):
-        self._indexes = {n: (a[0], a[1]) for n, a in (index_attrs or {}).items()}
+        self._indexes: dict[str, dict[str, tuple[str, str]]] = {
+            name: {g: gsi_attrs(g) for g in t.gsis} for name, t in (TABLES if tables is None else tables).items()
+        }
         self._items: dict[tuple[str, str, str], dict] = {}
         self._tokens: dict[str, tuple[float, str]] = {}
         self._lock = threading.RLock()
@@ -193,10 +197,13 @@ class MemoryItemStore:
 
     # reads --------------------------------------------------------------------------------------------------------
     def get(self, key: ItemKey, consistent: bool = True) -> dict | None:
+        self._table_indexes(key.table)
         return self._guarded("get", lambda: copy.deepcopy(self._items.get((key.table, key.pk, key.sk))))
 
     def transact_get(self, keys: list[ItemKey]) -> list[dict | None]:
         self._check_distinct(keys, "keys")
+        for k in keys:
+            self._table_indexes(k.table)
         return self._guarded(
             "transact_get", lambda: [copy.deepcopy(self._items.get((k.table, k.pk, k.sk))) for k in keys]
         )
@@ -218,7 +225,8 @@ class MemoryItemStore:
     ) -> Page:
         if sum(c is not None for c in (sk_prefix, sk_lt, sk_le, sk_between)) > 1:
             raise ValueError("at most one sort-key condition")
-        if index is not None and index not in self._indexes:
+        indexes = self._table_indexes(table)
+        if index is not None and index not in indexes:
             raise ValueError(f"unknown index {index!r}")
         if not pk:
             raise ValueError("partition key must be non-empty")
@@ -226,7 +234,7 @@ class MemoryItemStore:
             raise ValueError("limit must be positive")
         if sk_between is not None and _bytes(sk_between[0]) > _bytes(sk_between[1]):
             raise ValueError("sk_between low bound is greater than high bound")
-        pk_attr, sk_attr = self._indexes[index] if index else ("PK", "SK")
+        pk_attr, sk_attr = indexes[index] if index else ("PK", "SK")
         if start is not None and not {"PK", "SK", pk_attr, sk_attr} <= set(start):
             raise ValueError("malformed start key")
         if start is not None and start[pk_attr] != pk:
@@ -288,6 +296,8 @@ class MemoryItemStore:
         self._guarded("write", run)
 
     def transact(self, actions: list, token: str | None = None) -> None:
+        if any(not isinstance(a, (Put, Update, Delete, Check)) for a in actions):
+            raise ValueError("a transaction takes only Put, Update, Delete and Check actions")
         if not actions:
             raise ValueError("a transaction needs at least one action")
         if len(actions) > MAX_TRANSACT_ACTIONS:
@@ -310,6 +320,11 @@ class MemoryItemStore:
         self._guarded("transact", run)
 
     # internals ----------------------------------------------------------------------------------------------------
+    def _table_indexes(self, table: str) -> dict[str, tuple[str, str]]:
+        if table not in self._indexes:
+            raise ValueError(f"unknown table {table!r}")
+        return self._indexes[table]
+
     @staticmethod
     def _check_distinct(keys: list[ItemKey], what: str) -> None:
         if len(keys) > MAX_TRANSACT_ACTIONS:
@@ -349,7 +364,9 @@ class MemoryItemStore:
                 self._items[k] = new
 
     def _validate(self, a) -> None:
-        validate_action(a, self._indexes.values())
+        if not isinstance(a, (Put, Update, Delete, Check)):
+            raise ValueError(f"unknown action {a!r}")
+        validate_action(a, self._table_indexes(a.key.table).values())
         if isinstance(a, Put):
             self._build(a, None)  # all Put checks are data-independent (this adds the item size)
 
@@ -391,7 +408,7 @@ class MemoryItemStore:
                     new.pop(op.attr, None)
                 else:
                     raise ValueError(f"unknown update op {op!r}")
-        for pk_attr, sk_attr in self._indexes.values():
+        for pk_attr, sk_attr in self._table_indexes(a.key.table).values():
             for attr in (pk_attr, sk_attr):
                 if attr in new and (not isinstance(new[attr], str) or not new[attr]):
                     raise ValueError(f"index key attribute {attr!r} must be a non-empty string")
