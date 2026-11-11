@@ -87,8 +87,8 @@ person-led prefixes are what the IAM `dynamodb:LeadingKeys` condition binds to (
 | Tombstone | `TOMB#<key_hash>` | `P#<yyyy-mm>` | | TTL = start of month after next; lookup also checks period |
 | Invitation | `T#t` | `INVITE#<id>` | | `email_exact`, `role`, `expires_at`, `accepted_at` |
 | Invite token sentinel | `INVTOK#<sha256>` | `INVTOK` | | `tenant_id`, `invite_id`, `email_exact`, `role`, `expires_at`, `accepted_at`; TTL expires+30d |
-| Session | `SESS#<sha256(cookie)>` | `SESS` | | `account_id`, `csrf`, `expires_at`, `revoked_at`; TTL expires+1d |
-| Session (person side) | `A#a` | `SESS#<hash>` | | for revoke-all on deletion; TTL |
+| Session | `SESS#<sha256(cookie)>` | `SESS` | | `account_id`, `csrf_token`, `created_at`, `expires_at`, `revoked_at`; TTL expires+1d (kept after revoke until then) |
+| Session (person side) | `A#a` | `SESS#<hash>` | | `expires_at`; TTL as above; removed on revoke; `revoke_all` and the deletion cleanup remove both items |
 | Project | `T#t` | `PROJ#p` | | `repo`, `name`, `scm_provider`, `connection_id`, `mode`, `generate_tests`, `params` |
 | Repo uniqueness | `T#t` | `REPO#<repo>` | | `project_id` (replaces `UNIQUE (tenant_id, repo)`) |
 | SCM connection | `T#t` | `CONN#c` | | provider, host, `credential_provider` (AgentCore Identity name) or `secret_name`, allowlist, `created_by` |
@@ -101,7 +101,8 @@ person-led prefixes are what the IAM `dynamodb:LeadingKeys` condition binds to (
 | Approval | `T#t` | `APPR#j#<kind>` | | `status`, `requested_by`, `decided_by`, `decided_at`, `note` |
 | Webhook delivery | `T#t` | `WHD#<delivery_id>` | | TTL 30d |
 | Sync run | `SYNC#<source>` | `<finished_at>#<id>` | | system only |
-| Rate-limit bucket | `A#a` | `RL#<bucket>` | | token bucket, TTL 1h |
+| Rate-limit bucket | `A#a` | `RL#<bucket>` | | token bucket as GCRA `tat` (epoch microseconds): `SET` when idle, conditional `ADD` otherwise; TTL 1h after the last take |
+| Rate-limit day counter | `A#a` | `RL#<bucket>#D#<yyyy-mm-dd>` | | `n`, conditional `ADD` (`n < per_day`); TTL 1h after that UTC day |
 
 `ledger` table:
 
@@ -190,8 +191,11 @@ Full table in Appendix B; the patterns that change semantics or are easy to drop
 - `purge_identity_tombstones` (only months before the current one): replaced by TTL set to the first day of the month
   after next; reads also compare the period, so a not-yet-deleted stale tombstone never matches (TTL deletion is
   lazy; UNVERIFIED exact delay, typically within days).
-- `session_lookup` / `session_revoke`: GetItem `SESS#h` + GetItem profile (live check); revoke = UpdateItem with
-  condition `attribute_not_exists(revoked_at)`; reads compare `expires_at` (never trust TTL to have deleted).
+- `session_lookup` / `session_revoke`: GetItem `SESS#h` + GetItem profile (live check); revoke = Tx (Update `SESS#h`
+  condition `attribute_not_exists(revoked_at)`, Delete `A#a/SESS#h`); reads compare `expires_at` (never trust TTL to
+  have deleted). Session create = Tx (ConditionCheck profile live, Put both items `attribute_not_exists`).
+  `revoke_all(account_id)` (new) = Query `A#a begins_with SESS#`, delete both items per session (the same removal the
+  deletion cleanup uses); returns the sessions that were still usable.
 - `claim_job` (per-tenant `max_concurrency`), `heartbeat`, `complete`, `fail` (backoff, `run_after`, dead-letter),
   `reap_expired_jobs`, `live_job_ids`: section 2.2.
 - `webhook_deliveries` dedupe: Put `T#t/WHD#id` `attribute_not_exists`.
@@ -929,7 +933,7 @@ Spikes need owner approval for any AWS call; everything else is local.
 | `set_role` | Query `T#t MEM#`, Tx update 2 items + meta | main | tenant |
 | `delete_account` | core Tx (profile, email/identity sentinels, identity items, tombstones; <= 32 identities); then cleanup Txs of <= 100 actions (memberships + tenant meta, sessions), resumable; `finish_deletions` = Query GSI1 `ACCTDEL` | main | person / system (sweep) |
 | `purge_expired_tombstones` | TTL | main | - |
-| `SessionStore.create/lookup/revoke/memberships/principal` | Put x2 / GetItem x2 / Update cond / Query `A#a MEM#` / GetItem | main | person / pre-auth |
+| `SessionStore.create/lookup/revoke/memberships/principal`, `revoke_all` | Tx (Check + Put x2) / GetItem x2 / Tx (Update cond + Delete) / Query `A#a MEM#` / GetItem x2; Query `A#a SESS#` + Delete pairs | main | person or system / pre-auth |
 | `Ledger.keys_for` | GetItem + Query Limit 1 | main | person |
 | `reserve`, `transfer`, `consume`, `release`, `mark_awaiting` | section 2.1 | ledger (+ billing checks, main job check) | person (ledger tags) |
 | `status` | TransactGetItems 3 counters + plan | ledger, billing | person |

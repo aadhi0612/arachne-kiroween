@@ -37,5 +37,9 @@ class ItemBackedStore:
 
     def bind(self, scope: Scope) -> Repos:
         from remediation.store.item.accounts import ItemAccountRepo
+        from remediation.store.item.ratelimit import ItemRateLimiter
+        from remediation.store.item.sessions import ItemSessionRepo
         return Repos(scope=scope, backend=self.backend,
-                     accounts=ItemAccountRepo(self.items, scope, self.salt, self.clock, audit=self.audit))
+                     accounts=ItemAccountRepo(self.items, scope, self.salt, self.clock, audit=self.audit),
+                     sessions=ItemSessionRepo(self.items, scope, self.clock),
+                     rate_limits=ItemRateLimiter(self.items, scope, self.clock))

@@ -54,6 +54,14 @@ class SessionStore:
         with self.db.system() as c:
             return bool(c.execute(text("SELECT session_revoke(:h)"), {"h": hash_session_id(raw)}).scalar())
 
+    def revoke_all(self, account_id: str) -> int:
+        """Drop every session of the account (as account deletion does); returns how many could still authenticate."""
+        with self.db.account(account_id) as c:
+            return c.execute(text(
+                "WITH d AS (DELETE FROM sessions WHERE account_id = :a RETURNING revoked_at, expires_at) "
+                "SELECT count(*) FILTER (WHERE revoked_at IS NULL AND expires_at > now()) FROM d"),
+                {"a": account_id}).scalar()
+
     def memberships(self, account_id: str) -> list[dict]:
         with self.db.account(account_id) as c:
             rows = c.execute(text("SELECT tenant_id, role FROM memberships WHERE account_id = :a ORDER BY tenant_id"),

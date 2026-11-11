@@ -5,16 +5,27 @@ from __future__ import annotations
 
 import datetime as dt
 import inspect
+import threading
 from collections.abc import Callable
 
 from sqlalchemy import text
 
-from remediation.accounts.sessions import SessionStore
+from remediation.accounts.sessions import Session, SessionStore
 from remediation.accounts.store import Account, AccountError, AccountStore
+from remediation.auth import Principal
 from remediation.metering.ledger import Ledger
 from remediation.queue import Queue
 from remediation.store.factory import Repos
-from remediation.store.scopes import Scope, check_account_call, require_person, require_preauth, require_system, require_tenant
+from remediation.store.item.ratelimit import epoch_us, interval_us, utc_day, validate_limits
+from remediation.store.scopes import (
+    Scope,
+    check_account_call,
+    check_rate_limit_call,
+    check_session_call,
+    require_person,
+    require_system,
+    require_tenant,
+)
 
 
 class PgAccountRepo:
@@ -125,6 +136,86 @@ class PgAccountRepo:
         return len(members) + len(invited - member_emails)
 
 
+class PgSessionRepo:
+    """SessionRepo over SessionStore, scope-checked with the item backend's rules (store.scopes.check_session_call).
+    `create` refuses a deleted account (the item backend does so in its transaction); lookup and revoke stay the
+    SECURITY DEFINER functions, which compare `expires_at` with SQL now()."""
+
+    def __init__(self, sessions: SessionStore, scope: Scope):
+        self._s, self._db, self.scope = sessions, sessions.db, scope
+        self.ttl_seconds = sessions.ttl_seconds
+
+    def create(self, account_id: str) -> tuple[str, str]:
+        check_session_call(self.scope, "create", account_id)
+        with self._db.account(account_id) as c:
+            live = c.execute(text("SELECT 1 FROM accounts WHERE id = :a AND deleted_at IS NULL"),
+                             {"a": account_id}).first()
+        if live is None:
+            raise AccountError("account not found")
+        return self._s.create(account_id)
+
+    def lookup(self, raw: str) -> Session | None:
+        check_session_call(self.scope, "lookup")
+        return self._s.lookup(raw) if isinstance(raw, str) and raw else None
+
+    def revoke(self, raw: str) -> bool:
+        check_session_call(self.scope, "revoke")
+        return self._s.revoke(raw) if isinstance(raw, str) and raw else False
+
+    def revoke_all(self, account_id: str) -> int:
+        check_session_call(self.scope, "revoke_all", account_id)
+        return self._s.revoke_all(account_id)
+
+    def memberships(self, account_id: str) -> list[dict]:
+        check_session_call(self.scope, "memberships", account_id)
+        return self._s.memberships(account_id)
+
+    def principal(self, account_id: str, tenant_header: str | None) -> Principal:
+        check_session_call(self.scope, "principal", account_id)
+        return self._s.principal(account_id, tenant_header)
+
+
+class InProcessRateLimiter:
+    """RateLimiter for the transitional Postgres backend: the same GCRA buckets and daily caps as the item backend
+    (store.item.ratelimit), kept in this process (as the legacy per-IP limiter is): not shared between workers."""
+
+    MAX_KEYS = 100_000
+
+    def __init__(self, clock: Callable[[], dt.datetime] | None = None):
+        self.clock = clock or (lambda: dt.datetime.now(dt.timezone.utc))
+        self._tat: dict[tuple[str, str], int] = {}
+        self._days: dict[tuple[str, str, str], int] = {}
+        self._lock = threading.Lock()
+
+    def take(self, scope: Scope, account_id: str, bucket: str, per_minute: int, per_day: int | None) -> bool:
+        check_rate_limit_call(scope, account_id, bucket)
+        validate_limits(per_minute, per_day)
+        now = self.clock()
+        t, window = interval_us(per_minute)
+        now_us, day = epoch_us(now), utc_day(now)[0]
+        with self._lock:
+            if len(self._tat) >= self.MAX_KEYS:
+                self._tat = {k: v for k, v in self._tat.items() if v > now_us}
+                self._days = {k: v for k, v in self._days.items() if k[2] == day}
+            tat = max(self._tat.get((account_id, bucket), 0), now_us)
+            if tat + t - now_us > window:
+                return False
+            if per_day is not None and self._days.get((account_id, bucket, day), 0) >= per_day:
+                return False
+            self._tat[(account_id, bucket)] = tat + t
+            if per_day is not None:
+                self._days[(account_id, bucket, day)] = self._days.get((account_id, bucket, day), 0) + 1
+            return True
+
+
+class PgRateLimiter:
+    def __init__(self, limiter: InProcessRateLimiter, scope: Scope):
+        self._l, self.scope = limiter, scope
+
+    def take(self, account_id: str, bucket: str, per_minute: int, per_day: int | None = None) -> bool:
+        return self._l.take(self.scope, account_id, bucket, per_minute, per_day)
+
+
 # Generic scope wrapper for the other legacy classes -----------------------------------------------------------------
 Rule = Callable[[Scope, dict], None]
 
@@ -135,10 +226,6 @@ def _person(arg: str) -> Rule:
 
 def _tenant(arg: str) -> Rule:
     return lambda scope, a: require_tenant(scope, str(a[arg]), system=True)
-
-
-def _preauth(scope: Scope, _a: dict) -> None:
-    require_preauth(scope)
 
 
 def _system(scope: Scope, _a: dict) -> None:
@@ -167,10 +254,6 @@ class Scoped:
         return call
 
 
-SESSION_RULES: dict[str, Rule] = {
-    "create": _person("account_id"), "memberships": _person("account_id"), "principal": _person("account_id"),
-    "lookup": _preauth, "revoke": _preauth,
-}
 LEDGER_RULES: dict[str, Rule] = {
     **{m: _person("account_id") for m in ("keys_for", "reserve", "transfer", "consume", "is_overage", "release",
                                           "mark_awaiting", "status", "request_more")},
@@ -190,13 +273,15 @@ class PostgresStore:
         self._sessions = SessionStore(db, clock=clock)
         self._ledger = Ledger(db, salt)
         self._queue = Queue(db)
+        self._limiter = InProcessRateLimiter(clock)
 
     def bind(self, scope: Scope) -> Repos:
         return Repos(
             scope=scope,
             backend="postgres",
             accounts=PgAccountRepo(self._accounts, scope),
-            sessions=Scoped(self._sessions, scope, SESSION_RULES),
+            sessions=PgSessionRepo(self._sessions, scope),
+            rate_limits=PgRateLimiter(self._limiter, scope),
             ledger=Scoped(self._ledger, scope, LEDGER_RULES),
             jobs=Scoped(self._queue, scope, QUEUE_RULES),
         )

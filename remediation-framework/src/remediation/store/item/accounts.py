@@ -434,6 +434,7 @@ class ItemAccountRepo:
         """What is left in the person partition of a deleted account, as independent all-or-nothing units: one per
         membership (both sides and the tenant meta: the person side is the done-marker, so a unit never applies
         twice) and one per session."""
+        from remediation.store.item.sessions import session_removal  # sessions imports this module's helpers
         units = []
         for i in self._all(keys.account_partition(account_id)):
             sk = i["SK"]
@@ -445,9 +446,8 @@ class ItemAccountRepo:
                     Update(keys.tenant_meta_key(tid), [Add("v", 1)] + ([Add("owner_count", -1)] if role == "owner" else []),
                            Exists("PK")),
                 ])
-            elif sk.startswith(keys.SK_SESSION):
-                h = sk.removeprefix(keys.SK_SESSION)
-                units.append([Delete(keys.session_person_key(account_id, h)), Delete(keys.session_key(h))])
+            elif sk.startswith(keys.SK_SESSION):  # the same removal as SessionRepo.revoke_all
+                units.append(session_removal(account_id, sk.removeprefix(keys.SK_SESSION)))
         return units
 
     def _finish_deletion(self, account_id: str) -> bool:
