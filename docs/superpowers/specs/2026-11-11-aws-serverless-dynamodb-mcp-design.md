@@ -291,9 +291,9 @@ DynamoDB design (exact, not approximate):
 
 ### 2.3 Billing webhook inbox: idempotency and ordering
 
-- **Record:** Put `BEV#provider#event_id` with condition `attribute_not_exists(PK) OR attribute_not_exists(processed_at)`
-  is not expressible as "insert or report state" in one call, so: Put with `attribute_not_exists(PK)`; on condition
-  failure GetItem and process only if `processed_at` is absent (today's "recorded but never processed" retry rule).
+- **Record (two steps):** Put `BEV#provider#event_id` with `attribute_not_exists(PK)`. On condition failure, GetItem
+  and process only if `processed_at` is absent (today's "recorded but never processed" retry rule); otherwise it is a
+  duplicate delivery and nothing happens.
 - **Apply:** one Tx: update subscription with condition `attribute_not_exists(order_key) OR order_key < :new_key`,
   where `order_key = <provider event time as fixed-width UTC, microseconds>#<event_id>`; update account plan to the
   effective plan; update inbox `processed_at` with `attribute_not_exists(processed_at)`. If the subscription condition
@@ -382,6 +382,14 @@ Open question Q6.
   LeadingKeys and policy-variable substitution are VERIFIED; using `StringLike` with a wildcard prefix and how
   LeadingKeys applies to GSI queries are **UNVERIFIED** and are the first thing the isolation spike tests in the IAM
   policy simulator and the deployed stack.
+- **Index grants:** the scoped data role may `Query` the base tables and `main` `index/GSI2` only (tenant-led:
+  `T#t#FIND`, `T#t#JOBS`). It has no grant on the system-only indexes (`main` GSI1 `TENANTS`/`DEP#`/`Q#`, `main` GSI3
+  `LEASE#`, `ledger` GSI1 `REAP#`/`REQS#`, `billing` GSI1 `EXP#`). So the unverified behaviour of LeadingKeys on GSI
+  queries is defence in depth, not load-bearing.
+- **Credential bootstrap order:** the `email_key`/`identity_key` tags come from `keys_for`, which reads `A#a/PROFILE`
+  and `A#a/IDENT#*`. The pre-auth role may read both; the `api` Lambda resolves the person (session or token), computes
+  the keys under the pre-auth role, then assumes the tagged data role. Cached credentials are keyed by the full
+  (tenant, account, email_key, identity_key) tuple and expire with the STS session (15 min [my call]).
 - **Pre-auth role** (sign-in, session lookup, invitation accept, Cognito triggers): only the global sentinel prefixes
   (`EMAIL#`, `IDENT#`, `SESS#`, `INVTOK#`, `TOMB#`) and `A#*/PROFILE` reads; these are not tenant-led so LeadingKeys
   cannot bind them to a tenant; the narrowness of the role and the module contract are the control.
@@ -786,7 +794,9 @@ traffic. No NAT gateway, no provisioned concurrency, no always-on compute.
 - Exactly-once audit with the business write is not provided (same as today).
 - Seat/repo limits can be exceeded by one under multi-owner races (same as today).
 - DynamoDB Local does not prove IAM isolation; only the deployed test does.
-- LeadingKeys with wildcard prefixes and GSI queries is UNVERIFIED until spike S3.
+- LeadingKeys with wildcard prefixes is UNVERIFIED until spike S3 (load-bearing for base-table isolation). Its
+  behaviour on GSI queries is also UNVERIFIED but only defence in depth, because the data role has no grant on the
+  system-only indexes (3.2).
 - Amplify proxy cookie behaviour, Gateway protected-resource metadata, Cognito `aud`, DynamoDB Local transactions,
   SnapStart for Python, all prices: UNVERIFIED (Appendix A).
 - GitHub App installation tokens stay outside AgentCore Identity.
