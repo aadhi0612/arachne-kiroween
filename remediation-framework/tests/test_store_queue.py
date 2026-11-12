@@ -499,3 +499,23 @@ def test_reaper_and_job_ids_with_hash_are_refused(item_env):
             q.get(t, bad)
         with pytest.raises(ScopeViolation):
             q.enqueue(t, p, _key(), job_id=bad or "#")
+
+
+def test_enqueue_racing_enqueue_of_the_same_key_one_job_one_reservation(item_env):
+    """Both read "no job under this key"; the second one's write lands first: the first must not create a second
+    job (its whole transaction, reservation included, cancels on the sentinel) and returns the winner's job."""
+    store, h, _ = item_env
+    t, owner, p = _qorg(store, h)
+    q = _q(store, t, owner)
+    k, other = _key(), []
+    with _Interpose(store, lambda: other.append(q.enqueue(t, p, k, account_id=owner))):
+        mine = q.enqueue(t, p, k, account_id=owner)
+    assert other[0][1] is True and mine == (other[0][0], False)
+    assert store.items.query("main", keys.tenant_partition(t), sk_prefix="JOB#").count == 1
+    assert h.reservation_states(owner) == ["RESERVED"]
+    # unmetered: no counter moves, so the sentinel's condition alone keeps it to one job
+    k, other = _key(), []
+    with _Interpose(store, lambda: other.append(q.enqueue(t, p, k))):
+        mine = q.enqueue(t, p, k)
+    assert other[0][1] is True and mine == (other[0][0], False)
+    assert store.items.query("main", keys.tenant_partition(t), sk_prefix="JOB#").count == 2
