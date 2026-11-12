@@ -1,0 +1,102 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Arachne — proof, not alerts</title>
+<meta name="description" content="Arachne connects to your repo, finds vulnerable dependencies, fixes them, and opens a pull request carrying the evidence.">
+<link rel="stylesheet" href="/static/app.css">
+</head>
+<body>
+<div class="wrap">
+  <header class="topbar">
+    <div class="brand">
+      <!-- PLACEHOLDER: swap for real media when available -->
+      <svg class="spider" viewBox="0 0 48 48" aria-hidden="true">
+        <circle class="body" cx="24" cy="26" r="7"/><circle class="body" cx="24" cy="16" r="4"/>
+        <g class="leg">
+          <path d="M18 23 L4 16 M18 23 L4 28 M18 23 L8 36"/>
+          <path d="M30 23 L44 16 M30 23 L44 28 M30 23 L40 36"/>
+        </g>
+      </svg>
+      Arachne
+    </div>
+    <nav>
+      <a href="#how">How it works</a>
+      <a href="#pricing">Pricing</a>
+      <a class="cta primary" style="color:#fff;background:linear-gradient(135deg,var(--acc),var(--acc2))" href="/auth/login">Sign in</a>
+    </nav>
+  </header>
+
+  <section class="hero">
+    <!-- PLACEHOLDER: swap for real media when available -->
+    <div class="web-bg" aria-hidden="true">
+      <svg viewBox="0 0 400 200" preserveAspectRatio="none">
+        <g class="strand">
+          <path d="M0,0 L400,200 M400,0 L0,200 M200,-50 L200,250 M-50,100 L450,100"/>
+          <circle cx="200" cy="100" r="30"/><circle cx="200" cy="100" r="60"/><circle cx="200" cy="100" r="90"/>
+        </g>
+      </svg>
+    </div>
+    <h1>Vulnerabilities fixed, with proof.</h1>
+    <p class="lead">Arachne connects to your repository, finds vulnerable dependencies, writes the fix, and opens a
+      pull request carrying the evidence &mdash; the gates it passed, the diff, and why.</p>
+    <div class="ctas">
+      <a class="cta primary" style="color:#fff" href="/auth/login">Get started free</a>
+      <a class="cta" href="#how">See how it works</a>
+    </div>
+    <p class="mut" style="margin-top:18px">3 free fixes every month. No card required.</p>
+  </section>
+
+  <section class="scene" id="how">
+    <h2>How it works</h2>
+    <p class="mut">Four steps, one pull request.</p>
+    <div class="steps">
+      <div class="step"><div class="n">Step 1</div><h3>Connect your repo</h3>
+        <p class="mut">Sign in, then point Arachne at a repository. Read-only until you say otherwise.</p></div>
+      <div class="step"><div class="n">Step 2</div><h3>Find vulnerabilities</h3>
+        <p class="mut">A scan checks your dependencies against known advisories &mdash; KEV and EPSS ranked first.</p></div>
+      <div class="step"><div class="n">Step 3</div><h3>Auto-fix</h3>
+        <p class="mut">A resolver agent proposes safe version bumps and runs your tests before anything ships.</p></div>
+      <div class="step"><div class="n">Step 4</div><h3>PR with evidence</h3>
+        <p class="mut">Every PR carries the plan, the gates it passed, and the diff &mdash; proof, not alerts.</p></div>
+    </div>
+  </section>
+
+  <section class="scene" id="pricing">
+    <h2>Plans</h2>
+    <p class="mut">Hatchling is free forever. Everything else scales with how much fixing you need.</p>
+    <div class="plans">
+      <div class="plan">
+        <h3>Hatchling</h3>
+        <div class="price">Free<small> / month</small></div>
+        <ul><li>3 fixes / month</li><li>1 connected repo</li><li>Suggest-only or approve-to-create</li></ul>
+        <a class="cta primary" style="color:#fff;text-align:center" href="/auth/login">Get started</a>
+      </div>
+      <div class="plan">
+        <h3>Weaver</h3>
+        <div class="price">Pricing TBD<small> / month</small></div>
+        <ul><li>More fixes / month</li><li>Several repos</li><li>Priority queue</li></ul>
+        <a class="cta" style="text-align:center" href="/auth/login">Get started</a>
+      </div>
+      <div class="plan">
+        <h3>Warden</h3>
+        <div class="price">Pricing TBD<small> / month</small></div>
+        <ul><li>Team seats</li><li>Auto-safe mode</li><li>Dedicated runner</li></ul>
+        <a class="cta" style="text-align:center" href="/auth/login">Get started</a>
+      </div>
+      <div class="plan">
+        <h3>King</h3>
+        <div class="price">Talk to us</div>
+        <ul><li>SSO</li><li>Custom limits</li><li>Priority support</li></ul>
+        <a class="cta" style="text-align:center" href="/auth/login">Get started</a>
+      </div>
+    </div>
+  </section>
+
+  <footer class="footer">
+    &copy; Arachne. Built on proof, not alerts. &middot; <a href="/auth/login">Sign in</a>
+  </footer>
+</div>
+</body>
+</html>

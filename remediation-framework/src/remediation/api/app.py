@@ -3,7 +3,7 @@ from __future__ import annotations
 import json, logging, time
 from pathlib import Path
 from fastapi import FastAPI, Request, HTTPException, Depends, Response
-from fastapi.responses import HTMLResponse, JSONResponse
+from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
 from pydantic import BaseModel
 from sqlalchemy import text
 from .. import obs, webhooks, evidence
@@ -16,7 +16,10 @@ from ..metering.entitlements import Denied
 from ..secrets import tenant_secret_name, SecretNotFound
 
 log = logging.getLogger("remediation.api")
-UI = (Path(__file__).parent / "ui.html")
+WEB = Path(__file__).parent / "web"
+PUBLIC_HTML = WEB / "public" / "index.html"
+APP_HTML = WEB / "app" / "index.html"
+APP_CSS = WEB / "static" / "app.css"
 
 
 class ProjectIn(BaseModel):
@@ -104,7 +107,18 @@ def create_app(svc: Service, validator: TokenValidator, resource: str, secrets, 
     def prm(): return protected_resource_metadata(resource, issuer_public or validator.issuer, SCOPES)
 
     @app.get("/", response_class=HTMLResponse)
-    def ui(): return UI.read_text()
+    def public_site(): return PUBLIC_HTML.read_text()
+
+    @app.get("/app", response_class=HTMLResponse)
+    def app_shell(request: Request):
+        """Signed-in work mode: a valid session cookie only (a bearer token has no browser to redirect)."""
+        if browser_auth is not None:
+            try: browser_auth.session(request)
+            except AuthError: return RedirectResponse("/auth/login", 302)
+        return APP_HTML.read_text()
+
+    @app.get("/static/app.css")
+    def app_css(): return Response(APP_CSS.read_text(), media_type="text/css")
 
     # ---- projects
     @app.get("/api/projects")

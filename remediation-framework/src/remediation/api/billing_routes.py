@@ -55,7 +55,7 @@ def billing_router(billing: BillingService, authenticate: Callable[[Request], Pr
     @r.post("/v1/billing/checkout")
     def checkout(body: CheckoutIn, p: Principal = Depends(person)):
         if not billing.enabled: return off
-        try: s = billing.checkout(p.account_id, body.plan_code, CheckoutUrls(f"{base}/?billing=success", f"{base}/?billing=cancel"))
+        try: s = billing.checkout(p.account_id, body.plan_code, CheckoutUrls(f"{base}/app/?billing=success", f"{base}/app/?billing=cancel"))
         except PaymentsNotEnabled: return off
         except UnknownPlan: raise HTTPException(422, "unknown plan")
         return {"url": s.url, "id": s.id}
@@ -63,7 +63,7 @@ def billing_router(billing: BillingService, authenticate: Callable[[Request], Pr
     @r.get("/v1/billing/portal")
     def portal(p: Principal = Depends(person)):
         if not billing.enabled: return off
-        try: return {"url": billing.portal(p.account_id, f"{base}/")}
+        try: return {"url": billing.portal(p.account_id, f"{base}/app/")}
         except PaymentsNotEnabled: return off
 
     @r.post("/webhooks/billing/{provider}")
