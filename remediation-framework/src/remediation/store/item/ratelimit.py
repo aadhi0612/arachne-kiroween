@@ -11,6 +11,8 @@ A condition that fails because another take moved `tat` is re-read and decided a
 A daily cap (`per_day`) is a counter `A#a/RL#<bucket>#D#<yyyy-mm-dd>`: `ADD n 1` with condition `n < per_day`. When the
 day cap refuses, the minute token just taken is given back (`ADD tat -T`). TTLs: the bucket 1 h after the last take
 (an idle bucket is full after one window, at most a minute); the day counter 1 h after its UTC day ends.
+Clocks: a caller whose clock runs ahead by d may take the idle branch early and grant about d/T extra tokens;
+negligible with NTP-synchronised hosts.
 """
 from __future__ import annotations
 
@@ -20,7 +22,7 @@ from collections.abc import Callable
 
 from remediation.store import keys
 from remediation.store.errors import Busy, ConditionFailed
-from remediation.store.items import Add, And, Gt, ItemStore, Le, Lt, NotExists, Or, Set, Update
+from remediation.store.items import Add, And, Exists, Gt, ItemStore, Le, Lt, NotExists, Or, Set, Update
 from remediation.store.scopes import Scope, check_rate_limit_call
 
 BUCKET_TTL_S = 3600
@@ -74,7 +76,10 @@ class ItemRateLimiter:
                                     [Add("n", 1), Set("ttl", day_end + BUCKET_TTL_S)],
                                     Or(NotExists("n"), Lt("n", per_day))))
         except ConditionFailed:
-            self.items.write(Update(key, [Add("tat", -t)]))  # the day cap refused: give the minute token back
+            try:  # the day cap refused: give the minute token back (unless TTL removed the bucket meanwhile)
+                self.items.write(Update(key, [Add("tat", -t)], Exists("tat")))
+            except ConditionFailed:
+                pass
             return False
         return True
 

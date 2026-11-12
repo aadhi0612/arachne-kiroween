@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import datetime as dt
 import secrets
+import time
 import uuid
 from collections.abc import Callable
 
@@ -25,12 +26,13 @@ from remediation.accounts.sessions import DEFAULT_TTL_SECONDS, Session, hash_ses
 from remediation.accounts.store import AccountError
 from remediation.auth import ROLE_SCOPES, AuthError, Principal
 from remediation.store import keys
-from remediation.store.errors import TransactionConflict
-from remediation.store.item.accounts import _LIVE, _epoch, iso
+from remediation.store.errors import Busy, TransactionConflict
+from remediation.store.item.accounts import _LIVE, _epoch, _rng, iso
 from remediation.store.items import MAX_TRANSACT_ACTIONS, And, Check, Delete, Eq, ItemStore, NotExists, Put, Set, Update
 from remediation.store.scopes import Scope, check_session_call
 
 TTL_AFTER_EXPIRY_S = 24 * 3600
+CREATE_ATTEMPTS = 5
 
 
 def session_removal(account_id: str, id_hash: str) -> list[Delete]:
@@ -51,24 +53,28 @@ class ItemSessionRepo:
     def create(self, account_id: str) -> tuple[str, str]:
         """Returns (raw session id for the cookie, csrf token). AccountError when the account is not live."""
         check_session_call(self.scope, "create", account_id)
-        raw, csrf = secrets.token_urlsafe(32), secrets.token_urlsafe(32)
-        h, now = hash_session_id(raw), self.clock()
-        expires = now + dt.timedelta(seconds=self.ttl_seconds)
-        ttl = _epoch(expires) + TTL_AFTER_EXPIRY_S
-        try:
-            self.items.transact([
-                Check(keys.account_profile_key(account_id), _LIVE),
-                Put(keys.session_key(h), {"type": "session", "account_id": account_id, "csrf_token": csrf,
-                                          "created_at": iso(now), "expires_at": iso(expires), "ttl": ttl},
-                    NotExists("PK")),
-                Put(keys.session_person_key(account_id, h), {"type": "session", "expires_at": iso(expires),
-                                                             "ttl": ttl}, NotExists("PK")),
-            ])
-        except TransactionConflict:
-            if self._live(account_id) is None:
-                raise AccountError("account not found") from None
-            raise
-        return raw, csrf
+        for n in range(CREATE_ATTEMPTS):
+            raw, csrf = secrets.token_urlsafe(32), secrets.token_urlsafe(32)
+            h, now = hash_session_id(raw), self.clock()
+            expires = now + dt.timedelta(seconds=self.ttl_seconds)
+            ttl = _epoch(expires) + TTL_AFTER_EXPIRY_S
+            try:
+                self.items.transact([
+                    Check(keys.account_profile_key(account_id), _LIVE),
+                    Put(keys.session_key(h), {"type": "session", "account_id": account_id, "csrf_token": csrf,
+                                              "created_at": iso(now), "expires_at": iso(expires), "ttl": ttl},
+                        NotExists("PK")),
+                    Put(keys.session_person_key(account_id, h), {"type": "session", "expires_at": iso(expires),
+                                                                 "ttl": ttl}, NotExists("PK")),
+                ])
+                return raw, csrf
+            except TransactionConflict:
+                # a concurrent profile write (link / create_org / accept bump `v`) cancels the Check on DynamoDB:
+                # retry with fresh values unless the account is really gone
+                if self._live(account_id) is None:
+                    raise AccountError("account not found") from None
+                time.sleep(_rng.uniform(0, min(0.05, 0.002 * 2**n)))
+        raise Busy(1)
 
     def lookup(self, raw: str) -> Session | None:
         """Only a live, unrevoked, unexpired session of a live account matches."""
@@ -102,8 +108,9 @@ class ItemSessionRepo:
         return True
 
     def revoke_all(self, account_id: str) -> int:
-        """Remove every session of the person (both items, as account deletion does); returns how many could still
-        authenticate (unrevoked and unexpired; revoked ones have no person-side item any more)."""
+        """Remove every session the person has at call time (both items, as account deletion does; like the Postgres
+        DELETE, a session created concurrently may survive); returns how many could still authenticate (unrevoked and
+        unexpired; revoked ones have no person-side item any more)."""
         check_session_call(self.scope, "revoke_all", account_id)
         now = iso(self.clock())
         found, start = [], None

@@ -376,6 +376,8 @@ class ItemAccountRepo:
             ]
             if actor_id != target_id:
                 acts.append(Check(keys.membership_tenant_key(tenant_id, actor_id), Eq("role", actor)))
+            # the target must still be live at commit: a deletion core landing after the read must not be promoted
+            acts.append(Check(keys.account_profile_key(target_id), _LIVE))
             if demoting:  # an owner who stays must still be live when this commits (a deletion core does not touch META)
                 stays = actor_id if actor_id in others else others[0]
                 acts.append(Check(keys.account_profile_key(stays), _LIVE))
@@ -451,7 +453,9 @@ class ItemAccountRepo:
         return units
 
     def _finish_deletion(self, account_id: str) -> bool:
-        """Run (or resume) the cleanup of a deleted account; True when this call finished it (and audited)."""
+        """Run (or resume) the cleanup of a deleted account; True when this call removed the marker. The audit events
+        are written before the marker goes, so they are at-least-once: a crash or a concurrent finisher may repeat
+        them, never drop them."""
         prof = self.items.get(keys.account_profile_key(account_id))
         if prof is None or "deleted_at" not in prof or prof.get("GSI1PK") != DELETION_MARKER:
             return False
@@ -471,17 +475,18 @@ class ItemAccountRepo:
                 time.sleep(_rng.uniform(0, min(0.05, 0.002 * 2**n)))
         else:
             raise Busy(1)
-        try:
-            self.items.write(Update(keys.account_profile_key(account_id),
-                                    [Remove("GSI1PK"), Remove("GSI1SK"), Remove("del_identities"), Remove("del_owned")],
-                                    Eq("GSI1PK", DELETION_MARKER)))
-        except ConditionFailed:
-            return False  # a concurrent finisher completed it and audits
+        # audit before removing the marker: a crash in between re-audits on resume (at least once), never loses it
         frozen = [t for t in prof.get("del_owned", []) if self._owner_count(t) == 0]
         self._audit(None, _actor(account_id), "account.deleted", account_id,
                     {"identities": int(prof.get("del_identities", 0)), "frozen_tenants": frozen})
         for t in frozen:
             self._audit(t, _actor(account_id), "org.frozen", t, {"reason": "sole owner deleted account"})
+        try:
+            self.items.write(Update(keys.account_profile_key(account_id),
+                                    [Remove("GSI1PK"), Remove("GSI1SK"), Remove("del_identities"), Remove("del_owned")],
+                                    Eq("GSI1PK", DELETION_MARKER)))
+        except ConditionFailed:
+            return False  # a concurrent finisher removed it first (both audited: at least once)
         return True
 
     def finish_deletions(self) -> int:
