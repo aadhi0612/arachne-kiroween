@@ -42,7 +42,13 @@ from collections.abc import Callable
 from remediation.accounts.store import Forbidden
 from remediation.queue import BACKOFF_BASE_S, backoff
 from remediation.store import keys
-from remediation.store.errors import Busy, ConditionFailed, IdempotentParameterMismatch, TransactionConflict
+from remediation.store.errors import (
+    Busy,
+    ConditionFailed,
+    IdempotentParameterMismatch,
+    StoreError,
+    TransactionConflict,
+)
 from remediation.store.item.accounts import _epoch, iso
 from remediation.store.item.ledger import RETRY_BUDGET, full_jitter, tx_token
 from remediation.store.items import (
@@ -69,10 +75,39 @@ QUEUE_SHARDS = 8
 EVENT_TTL = dt.timedelta(days=180)
 MAX_ERROR = 2000
 MAX_MESSAGE = 1000
+# The JSON result kept on the job item (DynamoDB items are at most 400 KB, the rest of the job is small).
+# TODO(Task 34): the S3 blob store takes the full result; this cap then only guards a missing / failed blob write.
+MAX_RESULT_BYTES = 300_000
 LEASE_EXPIRED = " [lease expired]"
 DEFAULT_MAX_CONCURRENCY = 2
 _event_seq = itertools.count()
 _LEASE_FIELDS = [Remove("lease_owner"), Remove("lease_until"), Remove("GSI3PK"), Remove("GSI3SK")]
+
+
+class OversizedResult(StoreError):
+    """complete() got a result too large for the job item (and no blob store to put it in). The job was moved to the
+    terminal `dead` state in the same call, so it is never claimed or retried again (a retry would re-run the job and
+    could open a second PR); a later fail() of it is a no-op."""
+
+    def __init__(self, job_id: str, size: int):
+        super().__init__(f"job {job_id}: result of {size} bytes exceeds {MAX_RESULT_BYTES}; job dead-lettered")
+        self.job_id, self.size = job_id, size
+
+
+class JobIdInUse(StoreError):
+    """enqueue() was given a job_id that already names another job of the tenant (under another idempotency key)."""
+
+
+def retrying(attempt: Callable[[int], object], budget: int = RETRY_BUDGET,
+             jitter: Callable[[int], float] = full_jitter) -> object:
+    """Run `attempt(n)` (read, decide, one conditional transaction) until it does not lose a race; jittered backoff
+    between attempts, Busy after `budget`."""
+    for n in range(budget):
+        try:
+            return attempt(n)
+        except (TransactionConflict, IdempotentParameterMismatch):
+            time.sleep(jitter(n))
+    raise Busy(1)
 
 
 def _parse(ts: str | None) -> dt.datetime | None:
@@ -123,12 +158,7 @@ class ItemJobQueue:
 
     # ---- helpers ---------------------------------------------------------------------------------------------------
     def _retrying(self, attempt: Callable[[int], object]) -> object:
-        for n in range(self.retry_budget):
-            try:
-                return attempt(n)
-            except (TransactionConflict, IdempotentParameterMismatch):
-                time.sleep(self.jitter(n))
-        raise Busy(1)
+        return retrying(attempt, self.retry_budget, self.jitter)
 
     def _pages(self, pk: str, index: str | None = None, **kw):
         start = None
@@ -195,6 +225,8 @@ class ItemJobQueue:
                     raise Forbidden("organisation is frozen") from None
                 if _failed(e, 3):
                     raise LookupError("project not found") from None
+                if _failed(e, 1) and not _failed(e, 0):  # not a racing enqueue of this key: the id names another job
+                    raise JobIdInUse(f"job id {jid} is already in use") from None
                 raise  # the key was taken meanwhile, or a counter moved: re-read and decide again
             return jid, True
 
@@ -215,6 +247,8 @@ class ItemJobQueue:
         conditional transaction, losers move on."""
         check_queue_call(self.scope, "claim")
         now = self.clock()
+        # Reads the whole due backlog of all 8 shards per call: fine at today's queue sizes. Flag for the Task 47
+        # dispatcher tuning (page per shard and merge lazily, or let the stream dispatcher claim_specific instead).
         rows = [r for s in range(QUEUE_SHARDS) for r in self._pages(f"Q#{s}", index="GSI1", sk_lt=_due(now))]
         full: set[str] = set()
         for row in sorted(rows, key=lambda r: r["GSI1SK"]):
@@ -234,6 +268,8 @@ class ItemJobQueue:
     def _claim_one(self, t: str, j: str, worker: str, lease_seconds: int, now: dt.datetime, full: set) -> dict | None:
         def attempt(n: int) -> dict | None:
             job = self.items.get(keys.job_key(t, j))
+            # the run_after test is a cost guard (the Tx condition below is the correctness guard): without it a
+            # not-yet-due job would burn the whole retry budget on transactions doomed to cancel
             if job is None or job["status"] != "queued" or job["run_after"] > iso(now):
                 return None
             meta = self.items.get(keys.tenant_meta_key(t))
@@ -292,27 +328,39 @@ class ItemJobQueue:
         return And(Eq("status", "running"), Eq("lease_owner", worker), Eq("attempts", job["attempts"]))
 
     def complete(self, tenant_id, job_id, worker_id, outcome, result):
-        """running -> done by the lease holder; False when the lease was lost (another worker owns the job)."""
+        """running -> done by the lease holder; False when the lease was lost (another worker owns the job).
+        A result over MAX_RESULT_BYTES with no blob store to hold it cannot be kept: the job goes to the terminal
+        `dead` state instead (never re-claimed or retried) and OversizedResult is raised."""
         t, j, w = str(tenant_id), str(job_id), str(worker_id)
         check_queue_call(self.scope, "complete", t, j)
         summary = json.dumps(result, default=str)
+        size = len(summary.encode("utf-8"))
         ref = None
         if self.blobs is not None:
             ref = self.blobs.put(f"{t}/{j}.json", summary.encode("utf-8"), tenant_id=t)
+        oversized = size > MAX_RESULT_BYTES
+        if oversized:  # keep a stub on the item; the full result is in the blob (when there is one)
+            summary = json.dumps({"outcome": outcome, "result_truncated": True, "result_bytes": size})
+        terminal = oversized and ref is None
 
         def attempt(n: int) -> bool:
             job = self._held(t, j, w)
             if job is None:
                 return False
-            ops = [Set("status", "done"), Set("outcome", outcome), Set("result_summary", summary),
-                   Set("updated_at", iso(self.clock())), *_LEASE_FIELDS]
+            ops = [Set("status", "dead" if terminal else "done"), Set("outcome", outcome),
+                   Set("result_summary", summary), Set("updated_at", iso(self.clock())), *_LEASE_FIELDS]
+            if terminal:
+                ops.append(Set("error", f"result too large to store ({size} bytes)"))
             if ref is not None:
                 ops.append(Set("result_ref", ref))
             self.items.transact([Update(keys.job_key(t, j), ops, self._holder_cond(job, w)), self._release_slot(t)],
                                 tx_token(j, f"complete:{w}:{job['attempts']}", n))
             return True
 
-        return self._retrying(attempt)
+        landed = self._retrying(attempt)
+        if terminal and landed:
+            raise OversizedResult(j, size)
+        return landed
 
     def fail(self, tenant_id, job_id, worker_id, error: str):
         """Infrastructure failure: back to queued after backoff(attempts), or dead when attempts are used up.
@@ -420,7 +468,9 @@ class ItemJobQueue:
         t, j = str(tenant_id), str(job_id)
         check_queue_call(self.scope, "event", t, j)
         now = self.clock()
-        seq = f"{next(_event_seq):012d}"  # fixed width: SK order is emission order within one timestamp
+        # fixed width: SK order is emission order within one timestamp and process; the random suffix keeps two
+        # processes that emit for one job at the same instant with the same counter value from colliding
+        seq = f"{next(_event_seq):012d}-{uuid.uuid4().hex[:12]}"
         self.items.write(Put(keys.job_event_key(t, j, iso(now), seq),
                              {"type": "job_event", "stage": stage, "message": str(message)[:MAX_MESSAGE],
                               "ts": iso(now), "ttl": _epoch(now + EVENT_TTL)}, NotExists("PK")))
