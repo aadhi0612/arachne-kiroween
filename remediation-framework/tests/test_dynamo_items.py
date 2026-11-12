@@ -299,6 +299,19 @@ def test_throttling_budget_exhausted_raises_throttled_busy():
     assert client.calls == 3 and len(sleeps) == 2
 
 
+def test_transaction_in_progress_is_retried_then_busy():
+    """TransactionInProgressException (the same token still in flight) is retried with backoff like throttling, then
+    surfaces as the retryable Throttled (a Busy), never as a raw ClientError."""
+    from remediation.store.errors import Busy, Throttled
+    s, client, sleeps = _flaky_store(["TransactionInProgressException", None])
+    s.transact([Put(K("A"), {})], token="t")
+    assert client.calls == 2 and len(sleeps) == 1
+    s, client, _ = _flaky_store(["TransactionInProgressException"] * 5, attempts=3)
+    with pytest.raises(Throttled) as e:
+        s.transact([Put(K("A"), {})], token="t")
+    assert isinstance(e.value, Busy) and client.calls == 3
+
+
 def test_transaction_cancelled_by_throttling_is_retried():
     s, client, _ = _flaky_store(["TransactionCanceledException", None])
     s.transact([Put(K("A"), {})])

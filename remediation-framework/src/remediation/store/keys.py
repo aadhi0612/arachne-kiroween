@@ -182,6 +182,12 @@ def usage_request_key(ek: str, request_id: str) -> ItemKey:
     return ItemKey("ledger", f"U#E#{ek}", f"REQ#{request_id}")
 
 
+def usage_request_ref_key(request_id: str) -> ItemKey:
+    """Request id -> its email key (`ek`), so an admin's grant / decline (which only has the id) reads the request
+    strongly consistently instead of through the eventually consistent `REQS#` index. Not in spec 1.2 (Task 31)."""
+    return ItemKey("ledger", f"REQID#{request_id}", "REQID")
+
+
 def pending_request_keys(ek: str, ik: str) -> tuple[ItemKey, ItemKey]:
     """Both pending-request sentinels (at most one pending request per person, by either key)."""
     return ItemKey("ledger", f"U#E#{ek}", "REQPENDING"), ItemKey("ledger", f"U#I#{ik}", "REQPENDING")

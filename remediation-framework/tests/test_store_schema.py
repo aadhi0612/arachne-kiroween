@@ -98,6 +98,7 @@ def test_keys_match_spec_examples():
     )
     assert keys.usage_event_key("ek", "ts", "reserve", "j") == ItemKey("ledger", "U#E#ek", "EV#ts#reserve#j")
     assert keys.usage_request_key("ek", "r") == ItemKey("ledger", "U#E#ek", "REQ#r")
+    assert keys.usage_request_ref_key("r") == ItemKey("ledger", "REQID#r", "REQID")
     assert keys.pending_request_keys("ek", "ik") == (
         ItemKey("ledger", "U#E#ek", "REQPENDING"),
         ItemKey("ledger", "U#I#ik", "REQPENDING"),

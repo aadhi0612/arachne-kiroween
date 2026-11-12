@@ -72,15 +72,31 @@ class AccountHooks:
     def reservation_states(self, aid: str) -> list[str]: ...  # state of every reservation the person holds
     def usage_kinds(self, aid: str, job: str) -> list[str]: ...  # the job's append-only usage events, in order
     def counters(self, aid: str, period: str) -> dict | None: ...  # items: the E/I/P counters; None elsewhere
+    # usage ledger (Task 31): reaper, requests, grants, overage
+    def reserve_for_job(self, led, aid: str, job: str, tenant: str, now) -> None: ...  # reserve tied to a job's tenant
+    def plant_job(self, tenant: str, job: str, status: str, lease_until=None) -> None: ...  # a job in that state
+    def live_ids(self) -> list[str]: ...  # the reaper's `keep` (Postgres: live_job_ids(); items: [], unused there)
+    def plant_subscription(self, aid: str, plan: str, status: str) -> None: ...  # person's plan + subscription
+    def plant_plan_only(self, aid: str, plan: str) -> None: ...  # person's plan, subscription left as it is
 
 
 class PostgresHooks(AccountHooks):
     name = "postgres"
     eager_purge = True
 
-    def __init__(self, db):
+    def __init__(self, db, owner_url=None):
         from remediation.accounts.store import AccountStore
-        self.db, self.link_owner = db, AccountStore
+        self.db, self.link_owner, self.owner_url = db, AccountStore, owner_url
+
+    def _owner(self, sql, **p):
+        """Writes rem_app may not make (plans, subscriptions, raw jobs), as the schema owner."""
+        from sqlalchemy import create_engine, text
+        e = create_engine(self.owner_url)
+        try:
+            with e.begin() as c:
+                c.execute(text(sql), p)
+        finally:
+            e.dispose()
 
     def _q(self, scope, sql, **p):
         from sqlalchemy import text
@@ -189,6 +205,31 @@ class PostgresHooks(AccountHooks):
     def counters(self, aid, period):
         return None
 
+    def reserve_for_job(self, led, aid, job, tenant, now):
+        led.reserve(aid, job, now)  # the reaper's keep list (live_job_ids) finds the job by id alone
+
+    def plant_job(self, tenant, job, status, lease_until=None):
+        self._owner("INSERT INTO tenants(id, name) VALUES (CAST(:t AS uuid), :t) ON CONFLICT DO NOTHING", t=tenant)
+        self._owner("INSERT INTO projects(id, tenant_id, name, repo) VALUES (CAST(:t AS uuid), CAST(:t AS uuid), 'p', :t) "
+                    "ON CONFLICT DO NOTHING", t=tenant)
+        self._owner("INSERT INTO jobs(id, tenant_id, project_id, idempotency_key, status, locked_until) VALUES "
+                    "(CAST(:j AS uuid), CAST(:t AS uuid), CAST(:t AS uuid), :j, :s, :l)",
+                    j=job, t=tenant, s=status, l=lease_until)
+
+    def live_ids(self):
+        from remediation.queue import Queue
+        return Queue(self.db).live_ids()
+
+    def plant_plan_only(self, aid, plan):
+        self._owner("INSERT INTO account_plans(account_id, plan_code) VALUES (CAST(:a AS uuid), :p) "
+                    "ON CONFLICT (account_id) DO UPDATE SET plan_code = excluded.plan_code", a=aid, p=plan)
+
+    def plant_subscription(self, aid, plan, status):
+        self.plant_plan_only(aid, plan)
+        self._owner("INSERT INTO subscriptions(account_id, plan_code, status, provider_event_ts, last_event_id) "
+                    "VALUES (CAST(:a AS uuid), :p, :s, now(), 'e') ON CONFLICT (account_id) DO UPDATE SET "
+                    "plan_code = excluded.plan_code, status = excluded.status", a=aid, p=plan, s=status)
+
 
 class ItemHooks(AccountHooks):
     """Probes over the ItemStore the item-backed store was opened on (memory or DynamoDB Local)."""
@@ -296,9 +337,12 @@ class ItemHooks(AccountHooks):
     future_clock = True
 
     def seed_plans(self):
-        """Hatchling's allowance, written directly until Task 33's seed_plans lands (idempotent Put)."""
+        """Hatchling and Weaver as migration 0004 seeds them, written directly until Task 33's seed_plans lands
+        (idempotent Puts)."""
         from remediation.store.items import Put
-        self.items.write(Put(keys.plan_key("hatchling"), {"type": "plan", "code": "hatchling", "included_uses": 3}))
+        for code, uses, mode in (("hatchling", 3, "blocked"), ("weaver", 25, "metered")):
+            self.items.write(Put(keys.plan_key(code), {"type": "plan", "code": code, "included_uses": uses,
+                                                       "overage_mode": mode}))
 
     def _keys(self, aid):
         return self.store.bind(SystemScope("probe")).ledger.keys_for(aid)
@@ -327,6 +371,34 @@ class ItemHooks(AccountHooks):
             out[name] = {f: int(item.get(f, 0)) for f in ("consumed", "reserved", "granted", "v")}
         return out
 
+    def reserve_for_job(self, led, aid, job, tenant, now):
+        led.reserve(aid, job, now, tenant_id=tenant)  # the reaper ConditionChecks job_key(tenant, job)
+
+    def plant_job(self, tenant, job, status, lease_until=None):
+        from remediation.store.item.accounts import iso
+        from remediation.store.items import Put
+        item = {"type": "job", "status": status, "tenant_id": tenant, "job_id": job}
+        if lease_until is not None:
+            item["lease_until"] = iso(lease_until)
+        self.items.write(Put(keys.job_key(tenant, job), item))
+
+    def live_ids(self):
+        return []  # items ignore `keep` for jobs with a tenant: the job ConditionCheck alone must keep them
+
+    def plant_plan_only(self, aid, plan):
+        from remediation.store.items import Put
+        cur = self.items.get(keys.account_plan_key(aid))
+        v = int(cur["v"]) + 1 if cur else 1
+        self.items.write(Put(keys.account_plan_key(aid), {"type": "account_plan", "plan_code": plan, "v": v}))
+
+    def plant_subscription(self, aid, plan, status):
+        from remediation.store.items import Put
+        self.plant_plan_only(aid, plan)
+        cur = self.items.get(keys.subscription_key(aid))
+        v = int(cur["v"]) + 1 if cur else 1
+        self.items.write(Put(keys.subscription_key(aid), {"type": "subscription", "plan_code": plan, "status": status,
+                                                         "v": v}))
+
 
 @pytest.fixture(params=["postgres", "memory", pytest.param("dynamodb", marks=pytest.mark.needs_docker)])
 def store_backend(request):
@@ -335,7 +407,7 @@ def store_backend(request):
     from remediation.store.factory import open_store
     if request.param == "postgres":
         db = request.getfixturevalue("db")
-        return open_store("postgres", db=db, salt=SALT), PostgresHooks(db)
+        return open_store("postgres", db=db, salt=SALT), PostgresHooks(db, request.getfixturevalue("pg_urls")[0])
     if request.param == "memory":
         store = open_store("memory", salt=SALT)
         return store, ItemHooks("memory", store)
@@ -1269,7 +1341,7 @@ def run_sessions_contract(store, hooks: AccountHooks) -> None:
 # in the PAST: the ledger refuses a reserve time more than 5 minutes ahead of its clock (SQL now() on Postgres).
 # =====================================================================================================================
 from remediation import obs  # noqa: E402
-from remediation.metering.ledger import JobAlreadySettled, QuotaExhausted  # noqa: E402
+from remediation.metering.ledger import JobAlreadySettled, NoPendingRequest, QuotaExhausted, RequestPending  # noqa: E402
 from remediation.store.errors import Busy  # noqa: E402
 
 LNOW = dt.datetime(2026, 10, 15, 12, 0, tzinfo=UTC)
@@ -1609,6 +1681,308 @@ def test_ledger_scope_violations_refused(store, h):
     with pytest.raises(ScopeViolation):
         store.bind(TenantScope(str(uuid.uuid4()))).ledger.reserve(b, _job(), LNOW)
     assert h.reservation(b, j)["state"] == "RESERVED" and _led(store, b).status(b, LNOW).reserved == 1
+
+
+# Task 31: reaper, "request more uses", grants, metered overage -------------------------------------------------------
+REAPED_AT = LNOW + dt.timedelta(minutes=41)  # past the 40-minute max age of a reservation made at LNOW
+ADMIN = "ops@admin"
+
+
+def _sysled(store):
+    return store.bind(SystemScope("reaper")).ledger
+
+
+def _reap(store, h, now, **kw):
+    return _sysled(store).reap(now=now, keep=h.live_ids(), **kw)
+
+
+def _reserved_in(store, h, aid, tenant, status=None, lease_until=None, now=LNOW):
+    j = _job()
+    h.reserve_for_job(_led(store, aid), aid, j, tenant, now)
+    if status is not None:
+        h.plant_job(tenant, j, status, lease_until)
+    return j
+
+
+def test_reap_releases_stale_reservation_without_live_lease(store, h):
+    """Stale reservations whose job is finished, missing, or running on an expired lease are released (reason
+    `reaped`, the slot comes back); a fresh one stays; a consume after the reap is a lost consume (False)."""
+    aid, t = _payer(store, h), str(uuid.uuid4())
+    h.plant_plan_only(aid, "weaver")  # room for four held uses
+    led = _led(store, aid)
+    done = _reserved_in(store, h, aid, t, "done")
+    missing = _reserved_in(store, h, aid, t)
+    expired = _reserved_in(store, h, aid, t, "running", lease_until=LNOW)  # long gone, by any clock
+    fresh = _reserved_in(store, h, aid, t, now=LNOW + dt.timedelta(minutes=5))
+    assert _reap(store, h, REAPED_AT) >= 3
+    for j in (done, missing, expired):
+        r = h.reservation(aid, j)
+        assert (r["state"], r["reason"]) == ("RELEASED", "reaped")
+    assert h.reservation(aid, fresh)["state"] == "RESERVED"
+    s = led.status(aid, LNOW)
+    assert (s.consumed, s.reserved, s.remaining) == (0, 1, 24)
+    assert led.consume(aid, done, REAPED_AT) is False
+    assert h.usage_kinds(aid, done) == ["reserve", "release"]
+
+
+def test_reap_keeps_running_job_with_live_lease(store, h):
+    aid, t = _payer(store, h), str(uuid.uuid4())
+    live = _reserved_in(store, h, aid, t, "running", lease_until=dt.datetime.now(UTC) + dt.timedelta(hours=1))
+    _reap(store, h, REAPED_AT)
+    assert h.reservation(aid, live)["state"] == "RESERVED"
+    assert _led(store, aid).consume(aid, live, REAPED_AT) is True
+
+
+def test_reap_keeps_queued_job(store, h):
+    aid, t = _payer(store, h), str(uuid.uuid4())
+    queued = _reserved_in(store, h, aid, t, "queued")
+    _reap(store, h, LNOW + dt.timedelta(days=20))
+    assert h.reservation(aid, queued)["state"] == "RESERVED"
+    assert _led(store, aid).status(aid, LNOW).reserved == 1
+
+
+def test_reap_awaiting_uses_hold_age(store, h):
+    """A verified fix awaiting approval keeps its use for the 7-day hold, then is reaped like any other."""
+    aid, t = _payer(store, h), str(uuid.uuid4())
+    led = _led(store, aid)
+    j = _reserved_in(store, h, aid, t, "done")
+    led.mark_awaiting(aid, j)
+    _reap(store, h, LNOW + dt.timedelta(hours=2))
+    assert h.reservation(aid, j)["state"] == "RESERVED"
+    _reap(store, h, LNOW + dt.timedelta(days=6, hours=23))
+    assert h.reservation(aid, j)["state"] == "RESERVED"
+    _reap(store, h, LNOW + dt.timedelta(days=8))
+    assert (h.reservation(aid, j)["state"], h.reservation(aid, j)["reason"]) == ("RELEASED", "reaped")
+
+
+def test_reap_honours_the_ages_it_is_given(store, h):
+    """max_age / hold_age are the caller's (the SQL's p_max_age / p_hold_age), compared strictly with created_at."""
+    aid, t = _payer(store, h), str(uuid.uuid4())
+    led = _led(store, aid)
+    short, held = _reserved_in(store, h, aid, t, "done"), _reserved_in(store, h, aid, t, "done")
+    led.mark_awaiting(aid, held)
+    now = LNOW + dt.timedelta(minutes=15)
+    _reap(store, h, now, max_age=dt.timedelta(minutes=15), hold_age=dt.timedelta(minutes=10))
+    assert h.reservation(aid, short)["state"] == "RESERVED"  # exactly 15 minutes old: not older than max_age
+    assert h.reservation(aid, held)["state"] == "RELEASED"
+    _reap(store, h, now, max_age=dt.timedelta(minutes=14))
+    assert h.reservation(aid, short)["state"] == "RELEASED"
+
+
+def test_reap_keep_list_is_honoured(store, h):
+    """`keep` (the legacy live_job_ids) is never reaped, whatever the job item says."""
+    aid, t = _payer(store, h), str(uuid.uuid4())
+    kept, old = _reserved_in(store, h, aid, t), _reserved_in(store, h, aid, t)
+    _sysled(store).reap(now=REAPED_AT, keep=[kept])
+    assert h.reservation(aid, kept)["state"] == "RESERVED" and h.reservation(aid, old)["state"] == "RELEASED"
+
+
+def test_reap_refused_from_person_scope_and_future(store, h):
+    aid = _payer(store, h)
+    j = _job()
+    _led(store, aid).reserve(aid, j, LNOW)
+    with pytest.raises(ScopeViolation):
+        _led(store, aid).reap(now=REAPED_AT)
+    with pytest.raises(ScopeViolation):
+        store.bind(TenantScope(str(uuid.uuid4()))).ledger.reap(now=REAPED_AT)
+    with pytest.raises(h.future_error):
+        _sysled(store).reap(now=dt.datetime.now(UTC) + dt.timedelta(days=40))
+    assert h.reservation(aid, j)["state"] == "RESERVED"
+
+
+def _pending(store, rid):
+    return next((r for r in _sysled(store).list_requests("pending") if r["id"] == rid), None)
+
+
+def test_one_pending_request_per_person_either_key(store, h):
+    """At most one pending "request more uses" per person: a +tag account (same email key) and a re-sign-up with the
+    same identity (same identity key) are the same person; a decided request frees the slot."""
+    e, sub = _email("req"), _sub()
+    h.seed_plans()
+    a = Acc(store).sign_in("github", sub, e, True, "A").id
+    rid = _led(store, a).request_more(a, "more please")
+    variant = Acc(store).sign_in("gitlab", _sub(), e.replace("@", "+x@"), True, "V").id
+    assert variant != a
+    with pytest.raises(RequestPending):
+        _led(store, variant).request_more(variant, "me too")
+    with pytest.raises(RequestPending):
+        _led(store, a).request_more(a, "again")
+    Acc(store).delete_account(a)
+    again = Acc(store).sign_in("github", sub, _email("other"), True, "B").id  # same identity, new email
+    assert again != a
+    with pytest.raises(RequestPending):
+        _led(store, again).request_more(again, "new me")
+    _sysled(store).decline(rid, ADMIN)
+    rid2 = _led(store, again).request_more(again, "please")
+    rid3 = _led(store, variant).request_more(variant, "please")  # shares no key with `again`
+    assert len({rid, rid2, rid3}) == 3
+    assert _pending(store, rid2)["account_id"] == again and _pending(store, rid3)["account_id"] == variant
+
+
+def test_request_message_is_bounded(store, h):
+    aid = _payer(store, h)
+    with pytest.raises(h.future_error):
+        _led(store, aid).request_more(aid, "x" * 2001)
+    rid = _led(store, aid).request_more(aid, "x" * 2000)
+    assert _pending(store, rid)["message"] == "x" * 2000
+
+
+def test_grant_raises_allowance_this_period_only(store, h):
+    aid = _payer(store, h)
+    led = _led(store, aid)
+    for _ in range(3):
+        j = _job()
+        led.reserve(aid, j, LNOW)
+        led.consume(aid, j, LNOW)
+    with pytest.raises(QuotaExhausted):
+        led.reserve(aid, _job(), LNOW)
+    rid = led.request_more(aid, "more please")
+    _sysled(store).grant(rid, 2, ADMIN, LNOW)
+    assert led.status(aid, LNOW).allowance == 5
+    led.reserve(aid, _job(), LNOW)
+    led.reserve(aid, _job(), LNOW)
+    with pytest.raises(QuotaExhausted):
+        led.reserve(aid, _job(), LNOW)
+    nov = led.status(aid, dt.datetime(2026, 11, 3, tzinfo=UTC))
+    assert (nov.allowance, nov.consumed, nov.reserved, nov.remaining) == (3, 0, 0, 3)
+
+
+def test_grant_marks_the_request_granted_and_lists_it(store, h):
+    aid = _payer(store, h)
+    led, sysled = _led(store, aid), _sysled(store)
+    rid = led.request_more(aid, "for the release")
+    p = _pending(store, rid)
+    assert (p["account_id"], p["message"], p["status"], p["decided_by"], p["granted_qty"]) == (
+        aid, "for the release", "pending", None, None)
+    assert isinstance(p["created_at"], str)
+    sysled.grant(rid, 4, ADMIN, LNOW)
+    assert _pending(store, rid) is None
+    g = next(r for r in sysled.list_requests("granted") if r["id"] == rid)
+    assert (g["status"], g["granted_qty"], g["decided_by"]) == ("granted", 4, ADMIN)
+    assert led.status(aid, LNOW).allowance == 7
+
+
+def test_grant_needs_a_pending_request(store, h):
+    """A grant is minted only against a recorded pending request: an unknown id, a replay of a granted one, or a
+    declined one is refused, and the allowance moves exactly once."""
+    aid = _payer(store, h)
+    led, sysled = _led(store, aid), _sysled(store)
+    with pytest.raises(NoPendingRequest):
+        sysled.grant(str(uuid.uuid4()), 2, ADMIN, LNOW)
+    rid = led.request_more(aid, "more")
+    sysled.grant(rid, 2, ADMIN, LNOW)
+    with pytest.raises(NoPendingRequest):
+        sysled.grant(rid, 2, ADMIN, LNOW)  # already granted: cannot be replayed
+    with pytest.raises(NoPendingRequest):
+        sysled.decline(rid, ADMIN)
+    assert led.status(aid, LNOW).allowance == 5
+
+
+def test_grant_refused_from_person_scope(store, h):
+    aid = _payer(store, h)
+    led = _led(store, aid)
+    rid = led.request_more(aid, "more")
+    for call in (lambda: led.grant(rid, 50, "me", LNOW), lambda: led.decline(rid, "me"),
+                 lambda: led.list_requests("pending")):
+        with pytest.raises(ScopeViolation):
+            call()
+    with pytest.raises(ScopeViolation):
+        store.bind(TenantScope(str(uuid.uuid4()))).ledger.grant(rid, 50, "me", LNOW)
+    with pytest.raises(ScopeViolation):
+        _led(store, _payer(store, h)).request_more(aid, "for someone else")
+    assert led.status(aid, LNOW).allowance == 3 and _pending(store, rid) is not None
+
+
+def test_grant_refuses_future_time_and_bad_arguments(store, h):
+    aid = _payer(store, h)
+    rid = _led(store, aid).request_more(aid, "more")
+    sysled = _sysled(store)
+    for call in (lambda: sysled.grant(rid, 2, ADMIN, dt.datetime.now(UTC) + dt.timedelta(days=40)),
+                 lambda: sysled.grant(rid, 0, ADMIN, LNOW), lambda: sysled.grant(rid, -1, ADMIN, LNOW),
+                 lambda: sysled.grant(rid, 2, "", LNOW), lambda: sysled.decline(rid, "")):
+        with pytest.raises(h.future_error):
+            call()
+    assert _pending(store, rid) is not None and _led(store, aid).status(aid, LNOW).allowance == 3
+
+
+def test_decline_request(store, h):
+    """Declining records the admin, grants nothing, and lets the person file again; a replay is refused."""
+    aid = _payer(store, h)
+    led, sysled = _led(store, aid), _sysled(store)
+    rid = led.request_more(aid, "more")
+    sysled.decline(rid, ADMIN)
+    d = next(r for r in sysled.list_requests("declined") if r["id"] == rid)
+    assert (d["status"], d["decided_by"], d["granted_qty"]) == ("declined", ADMIN, None)
+    with pytest.raises(NoPendingRequest):
+        sysled.decline(rid, ADMIN)
+    with pytest.raises(NoPendingRequest):
+        sysled.grant(rid, 3, ADMIN, LNOW)
+    assert led.status(aid, LNOW).allowance == 3
+    rid2 = led.request_more(aid, "please, really")
+    assert _pending(store, rid2) is not None
+
+
+def _use_up(led, aid, n):
+    for _ in range(n):
+        led.reserve(aid, _job(), LNOW)
+
+
+def test_metered_plan_with_active_subscription_continues_as_overage(store, h):
+    """Ruling 19: a metered plan with an active (or trialing) subscription on that plan goes past the allowance; the
+    use is flagged overage on its reservation and its consume, and is_overage reports it only once consumed."""
+    for status in ("active", "trialing"):
+        aid = _payer(store, h)
+        h.plant_subscription(aid, "weaver", status)
+        led = _led(store, aid)
+        inside = _job()
+        led.reserve(aid, inside, LNOW)
+        _use_up(led, aid, 24)
+        j = _job()
+        led.reserve(aid, j, LNOW)  # the 26th: past the allowance
+        assert led.is_overage(aid, j) is False  # a reservation is not yet a consumed use
+        assert led.consume(aid, j, LNOW) is True
+        assert led.is_overage(aid, j) is True
+        assert led.consume(aid, j, LNOW) is True and led.is_overage(aid, j) is True  # idempotent
+        assert h.usage_kinds(aid, j) == ["reserve", "consume"]
+        led.consume(aid, inside, LNOW)
+        assert led.is_overage(aid, inside) is False
+        s = led.status(aid, LNOW)
+        assert (s.allowance, s.consumed, s.reserved, s.remaining, s.plan) == (25, 2, 24, 0, "weaver")
+
+
+def test_overage_needs_metered_plan_and_paying_subscription(store, h):
+    """No overage without an active/trialing subscription on the person's (metered) plan: past_due, canceled, no
+    subscription, or a subscription on another plan stop at the allowance; free users never overage."""
+    for status in ("past_due", "canceled", None, "other_plan"):
+        aid = _payer(store, h)
+        if status == "other_plan":
+            h.plant_subscription(aid, "warden", "active")
+            h.plant_plan_only(aid, "weaver")
+        elif status is not None:
+            h.plant_subscription(aid, "weaver", status)
+        else:
+            h.plant_plan_only(aid, "weaver")
+        led = _led(store, aid)
+        _use_up(led, aid, 25)
+        with pytest.raises(QuotaExhausted):
+            led.reserve(aid, _job(), LNOW)
+    free = _payer(store, h)
+    _use_up(_led(store, free), free, 3)
+    with pytest.raises(QuotaExhausted):
+        _led(store, free).reserve(free, _job(), LNOW)
+
+
+def test_is_overage_reads_consumed_reservation(store, h):
+    aid = _payer(store, h)
+    led = _led(store, aid)
+    j = _job()
+    led.reserve(aid, j, LNOW)
+    assert led.is_overage(aid, j) is False
+    led.consume(aid, j, LNOW)
+    assert led.is_overage(aid, j) is False
+    assert led.is_overage(aid, _job()) is False
+    with pytest.raises(ScopeViolation):
+        _led(store, _payer(store, h)).is_overage(aid, j)
 
 
 LEDGER_CASES: dict[str, Callable] = {
