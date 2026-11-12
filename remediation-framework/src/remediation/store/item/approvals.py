@@ -8,9 +8,10 @@ import datetime as dt
 from collections.abc import Callable
 
 from remediation.store import keys
-from remediation.store.errors import Busy, ConditionFailed, TransactionConflict
+from remediation.store.errors import ConditionFailed, TransactionConflict
 from remediation.store.item.accounts import iso
-from remediation.store.item.jobs import _parse
+from remediation.store.item.jobs import _failed, _parse, retrying
+from remediation.store.item.ledger import tx_token
 from remediation.store.items import Check, Eq, Exists, ItemStore, NotExists, Put, Remove, Set, Update
 from remediation.store.scopes import Scope, check_approval_call
 
@@ -43,17 +44,20 @@ class ItemApprovalRepo:
         kind = self._kind(kind)
         item = {"type": "approval", "tenant_id": t, "job_id": j, "kind": kind, "status": "pending",
                 "requested_by": requested_by, "created_at": iso(self.clock())}
-        for _ in range(25):
+
+        def attempt(n: int) -> bool:
             try:
                 self.items.transact([Put(keys.approval_key(t, j, kind), item, NotExists("PK")),
-                                     Check(keys.job_key(t, j), Exists("PK"))])
-                return True
+                                     Check(keys.job_key(t, j), Exists("PK"))], tx_token(j, f"approval:{kind}", n))
             except TransactionConflict as e:
-                if len(e.reasons) > 1 and e.reasons[1] == "ConditionalCheckFailed":
+                if _failed(e, 1):
                     raise LookupError("job not found") from None
-                if e.reasons and e.reasons[0] == "ConditionalCheckFailed":
+                if _failed(e, 0):
                     return False
-        raise Busy(1)
+                raise  # contended (not a condition): jittered retry, then Busy
+            return True
+
+        return bool(retrying(attempt))
 
     def _update(self, t: str, j: str, kind: str, ops: list, cond) -> bool:
         try:

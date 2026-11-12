@@ -519,3 +519,133 @@ def test_enqueue_racing_enqueue_of_the_same_key_one_job_one_reservation(item_env
         mine = q.enqueue(t, p, k)
     assert other[0][1] is True and mine == (other[0][0], False)
     assert store.items.query("main", keys.tenant_partition(t), sk_prefix="JOB#").count == 2
+
+
+# Fix round 1 ---------------------------------------------------------------------------------------------------------
+def test_oversized_result_dead_letters_the_job_and_never_loops(item_env):
+    """A result too large for the job item (no blob store yet, Task 34) must not leave the job running for the
+    worker's fail() to retry (a re-run could open a second PR): complete moves it to the terminal `dead` state in one
+    transaction and raises OversizedResult; nothing claims, retries or reaps it afterwards."""
+    from remediation.store.item.jobs import MAX_RESULT_BYTES, OversizedResult
+    store, h, clock = item_env
+    t, _, p = _qorg(store, h)
+    q = _q(store, t)
+    j, _ = q.enqueue(t, p, _key())
+    q.claim_specific(t, j, "w1", lease_seconds=10)
+    real, calls = store.items.transact, []
+
+    def counting(actions, token=None):
+        calls.append(token)
+        return real(actions, token)
+
+    store.items.transact = counting
+    try:
+        with pytest.raises(OversizedResult) as ei:
+            q.complete(t, j, "w1", "verified", {"outcome": "verified", "log": "x" * (MAX_RESULT_BYTES + 1)})
+    finally:
+        store.items.transact = real
+    assert len(calls) == 1 and ei.value.size > MAX_RESULT_BYTES
+    job = q.get(t, j)
+    assert (job["status"], job["outcome"], job["locked_by"]) == ("dead", "verified", None)
+    assert "too large" in job["error"] and job["result"]["result_truncated"] is True
+    assert q.fail(t, j, "w1", "OversizedResult") is None  # the worker's except-path: a no-op, not a retry
+    assert q.claim_specific(t, j, "w2") is None and _sys(store).claim("w2") is None
+    clock.advance(seconds=60)
+    assert _sys(store).reap() == 0
+    assert q.get(t, j)["status"] == "dead" and q.reconcile_running(t) == (0, 0)
+
+
+def test_oversized_result_with_a_blob_store_completes(item_env):
+    """With a blob store (Task 34) the full result goes to the blob; the item keeps a stub and the ref."""
+    from remediation.store.item.jobs import MAX_RESULT_BYTES, ItemJobQueue
+    store, h, _ = item_env
+    t, _, p = _qorg(store, h)
+    blobs = {}
+
+    class Blobs:
+        def put(self, key, data, *, tenant_id=None, content_type="application/json"):
+            assert key.startswith(f"{tenant_id}/")
+            blobs[key] = data
+            return f"s3://b/{key}"
+
+    q = ItemJobQueue(store.items, TenantScope(t), store.clock, Blobs())
+    j, _ = _q(store, t).enqueue(t, p, _key())
+    q.claim_specific(t, j, "w1")
+    big = {"outcome": "verified", "log": "x" * (MAX_RESULT_BYTES + 1)}
+    assert q.complete(t, j, "w1", "verified", big) is True
+    job = q.get(t, j)
+    assert (job["status"], job["result_ref"]) == ("done", f"s3://b/{t}/{j}.json")
+    assert job["result"]["result_truncated"] is True and len(blobs[f"{t}/{j}.json"]) > MAX_RESULT_BYTES
+
+
+def test_claim_after_an_aba_requeue_reports_the_stored_attempts(item_env):
+    """Between w1's read (attempts 0) and its write, w2 claims the job, its lease runs out and the reaper requeues
+    it (queued again, attempts 1). w1's claim must not land on the read it made: it re-reads and claims attempt 2,
+    and what it returns matches what is stored."""
+    store, h, clock = item_env
+    t, _, p = _qorg(store, h)
+    q = _q(store, t)
+    j, _ = q.enqueue(t, p, _key())
+
+    def aba():
+        assert q.claim_specific(t, j, "w2", lease_seconds=1) is not None
+        clock.advance(seconds=2)
+        assert _sys(store).reap() == 1
+
+    with _Interpose(store, aba):
+        got = q.claim_specific(t, j, "w1", lease_seconds=300)
+    stored = q.get(t, j)
+    assert got is not None and int(got["attempts"]) == int(stored["attempts"]) == 2
+    assert stored["locked_by"] == "w1" and h.running(t) == 1
+
+
+def test_job_events_from_two_processes_do_not_collide(item_env, monkeypatch):
+    """Two processes (each with its own sequence counter) emit for one job at the same instant: both are kept."""
+    import itertools
+    from remediation.store.item import jobs as jobs_mod
+    store, h, _ = item_env
+    t, _, p = _qorg(store, h)
+    q = _q(store, t)
+    j, _ = q.enqueue(t, p, _key())
+    monkeypatch.setattr(jobs_mod, "_event_seq", itertools.count(7))
+    q.event(t, j, "a", "from process A")
+    monkeypatch.setattr(jobs_mod, "_event_seq", itertools.count(7))  # process B: same counter value, same clock
+    q.event(t, j, "b", "from process B")
+    assert sorted(e["stage"] for e in q.events(t, j)) == ["a", "b"]
+
+
+def test_reused_job_id_is_a_clear_error_not_busy(item_env):
+    from remediation.store.item.jobs import JobIdInUse
+    store, h, _ = item_env
+    t, _, p = _qorg(store, h)
+    q = _q(store, t)
+    j, _ = q.enqueue(t, p, _key())
+    k = _key()
+    with pytest.raises(JobIdInUse):
+        q.enqueue(t, p, k, job_id=j)
+    assert q.find(t, k) is None
+    assert q.enqueue(t, p, k)[1] is True  # the key itself is still free
+
+
+def test_approval_insert_retries_contention_with_backoff_and_tokens(item_env, monkeypatch):
+    from remediation.store.errors import TransactionConflict
+    from remediation.store.item import jobs as jobs_mod
+    from remediation.store.item.ledger import tx_token
+    store, h, _ = item_env
+    t, owner, p = _qorg(store, h)
+    j, _ = _q(store, t).enqueue(t, p, _key())
+    sleeps, tokens, real = [], [], store.items.transact
+    monkeypatch.setattr(jobs_mod.time, "sleep", lambda s: sleeps.append(s))
+
+    def contended(actions, token=None):
+        tokens.append(token)
+        if len(tokens) <= 2:
+            raise TransactionConflict(["TransactionConflict", None])
+        return real(actions, token)
+
+    store.items.transact = contended
+    try:
+        assert store.bind(TenantScope(t, owner)).approvals.insert(t, j, "open_pr", "pipeline") is True
+    finally:
+        store.items.transact = real
+    assert tokens == [tx_token(str(j), "approval:open_pr", n) for n in range(3)] and len(sleeps) == 2
