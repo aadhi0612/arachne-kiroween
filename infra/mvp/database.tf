@@ -28,6 +28,8 @@ resource "aws_rds_cluster" "pg" {
   skip_final_snapshot         = false
   final_snapshot_identifier   = "${local.p}-pg-final"
 
+  lifecycle { ignore_changes = [engine_version] } # latest-minor lookup must not trigger surprise upgrades
+
   serverlessv2_scaling_configuration {
     min_capacity             = var.db_min_acu
     max_capacity             = var.db_max_acu
@@ -43,4 +45,5 @@ resource "aws_rds_cluster_instance" "writer" {
   engine_version       = aws_rds_cluster.pg.engine_version
   db_subnet_group_name = aws_db_subnet_group.this.name
   publicly_accessible  = false
+  lifecycle { ignore_changes = [engine_version] }
 }

@@ -67,6 +67,10 @@ Default budget alert = $100 (`monthly_budget_usd`); raise it if services run ful
 - **Two origins:** UI on *.cloudfront.net, API on the ALB with a self-signed cert -> browsers warn; cross-origin XHR/session cookies will break. Serve the signed-in shell from the API (it already serves ui.html) until a real domain puts both behind one host/CloudFront.
 - **MCP service not deployed** (scope was API + worker); needs a third service + ALB route.
 - `REGISTRY_URL` defaults to the compose-only mirror (won't resolve); `LLM_PROVIDER=mock`, `SCM=local` defaults; github/anthropic secrets not created.
+- **Secret reads not granted (by design for MVP defaults):** `github_token` (SCM=github, and the GHSA sync runner), `anthropic_api_key`
+  (LLM_PROVIDER=anthropic), and the API's per-tenant `remediation/tenants/<t>/github_webhook` (webhook route). These calls get AccessDenied until
+  secrets + task-role grants are added. `PROFILE=prod` does not refuse `LLM_PROVIDER=mock` / `SCM=local`, so the demo runs mock fixes against a local SCM.
+- Aurora engine resolved by `version="16", latest=true` is untested until the first plan; `ignore_changes=[engine_version]` prevents surprise upgrades.
 - `PROFILE=prod` and `BILLING_PROVIDER` unset (placeholder is refused in prod), so the billing webhook secret is created but unused.
 - Worker on Fargate Spot: interruptions rely on job lease expiry (300s) to retry.
 - `deletion_protection = true` on Aurora: teardown needs it flipped first.

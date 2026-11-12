@@ -42,6 +42,7 @@ resource "aws_acm_certificate" "selfsigned" {
   count            = var.certificate_arn == "" ? 1 : 0
   private_key      = tls_private_key.selfsigned[0].private_key_pem
   certificate_body = tls_self_signed_cert.selfsigned[0].cert_pem
+  lifecycle { create_before_destroy = true }
 }
 
 locals {
