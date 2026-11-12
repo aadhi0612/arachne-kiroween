@@ -208,6 +208,8 @@ def test_bad_arguments_are_structured_errors(w):
     assert call(w, h, "advisories_latest", limit=1000)[1]["error"] == "invalid_argument"
     assert rpc(w.mcp, h, "tools/call", {"name": "nope"}).json()["error"]["code"] == -32602
     assert rpc(w.mcp, h, "resources/list").json()["error"]["code"] == -32601
+    assert w.mcp.post("/mcp", headers=h, json={"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": [1]}).status_code == 400
+    assert w.mcp.post("/mcp", headers=h, json=[{"jsonrpc": "2.0", "id": 1, "method": "ping"}]).status_code == 400
 
 
 # ---------------------------------------------------------------- metered action tools
