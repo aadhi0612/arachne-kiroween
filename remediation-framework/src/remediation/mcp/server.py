@@ -114,10 +114,12 @@ def create_app(svc: Service, validator: TokenValidator, resource: str, *,
         except Exception: return err(None, -32700, "parse error", 400)
         if not isinstance(msg, dict): return err(None, -32600, "invalid request (batches are not supported)", 400)
         mid, method, params = msg.get("id"), msg.get("method"), msg.get("params") or {}
+        if not isinstance(params, dict): return err(mid, -32602, "params must be an object", 400)
         if mid is None and isinstance(method, str) and method.startswith("notifications/"): return Response(status_code=202)
         person = "acct:" + p.account_id
         if not limiter.allow(person):
-            obs.MCP_CALLS.labels(str(params.get("name") if method == "tools/call" else method), "rate_limited").inc()
+            label = params.get("name") if method == "tools/call" else method
+            obs.MCP_CALLS.labels(label if label in TOOLS or label in ("initialize", "ping", "tools/list") else "other", "rate_limited").inc()
             if method == "tools/call": return tool_err(mid, {"error": "rate_limited", "retry_after_seconds": int(limiter.per / limiter.rate) + 1})
             return err(mid, -32029, "rate_limited", 429, {"Retry-After": str(int(limiter.per / limiter.rate) + 1)})
         if method == "initialize":

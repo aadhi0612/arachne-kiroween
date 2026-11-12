@@ -48,13 +48,19 @@ Branch `feature/accounts-billing-scm-ui`. Code: `remediation-framework/src/remed
 - `approval_decide` over MCP is not built (spec Q3). Approvals stay in the web UI by design.
 - AgentCore Gateway, interceptor and `_ctx` signing are phase 2 and were not attempted.
 - Failed-auth attempts are not rate-limited per IP.
+- **MCP service is not deployed:** `infra-report.md` says only api and worker were deployed. Wiring
+  `remediation.bootstrap:mcp_app` into the stack is still needed (compose already runs it). No infra file references
+  the old scope names, so the rename breaks nothing deployed.
+- No real MCP client (Claude etc.) has been connected yet. Coverage is at the JSON-RPC level via TestClient.
+- `advisories_latest` order: 45 of the 56 KB advisories carry `modified`; the rest sort first (oldest).
 
 ## Tests
 
-- **Full suite** (`pytest remediation-framework/tests -q`): **1374 passed, 0 failed**. The baseline was 1265+.
+- **Full suite** (`pytest remediation-framework/tests -q`): **1374 passed, 0 failed**. The baseline was 1265+. The run
+  was on the shared working tree, so it includes other agents' uncommitted changes.
   Mid-run, `test_ui_has_stale_data_banner` failed briefly while another agent replaced `ui.html`; it passes in the
   final run.
-- **`test_mcp_server.py`, 25 tests:**
+- **`test_mcp_server.py`, 25 tests** (plus a follow-up check that non-object `params` and batches return 400):
   - **Auth:** 10 bad-token cases return 401 (missing, non-bearer, garbage, expired, Workbench audience, wrong issuer,
     attacker key, alg none, no account claim, malformed account). Non-member and nonexistent tenants return 403.
     A deleted account's token stops working.
@@ -73,3 +79,8 @@ Branch `feature/accounts-billing-scm-ui`. Code: `remediation-framework/src/remed
   `fix_submit`.
 - **Lint and security:** `ruff check remediation-framework/src` passes. `bandit -q -r remediation-framework/src -ll`
   is clean.
+
+## Process note
+
+The first commit picked up another agent's already-staged web-UI files. I soft-reset it and recommitted only the MCP
+paths with `git commit -- <paths>`. The other agent's staging is intact.

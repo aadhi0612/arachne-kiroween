@@ -3,13 +3,13 @@
 The MCP server speaks Streamable HTTP (JSON-RPC over `POST`) at:
 
 ```
-POST https://<MCP_PUBLIC_URL>/mcp
+POST <MCP_PUBLIC_URL>/mcp
 Authorization: Bearer <access token>
 Content-Type: application/json
 ```
 
 Any MCP client that can send a bearer header to a remote HTTP server can use it. Configure the server URL as
-`https://<MCP_PUBLIC_URL>/mcp` and add the `Authorization` header (in most clients this is a "headers" setting on a
+`<MCP_PUBLIC_URL>/mcp` (for example `https://mcp.example.com/mcp`) and add the `Authorization` header (in most clients this is a "headers" setting on a
 remote/HTTP server entry).
 
 ## The token
@@ -60,7 +60,7 @@ Rate limits are 60 requests a minute per person (all of your tokens share the bu
 ## Try it with curl
 
 ```sh
-MCP=https://<MCP_PUBLIC_URL>/mcp; H="Authorization: Bearer $TOKEN"
+MCP=<MCP_PUBLIC_URL>/mcp; H="Authorization: Bearer $TOKEN"
 curl -s $MCP -H "$H" -H 'Content-Type: application/json' -d '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}'
 curl -s $MCP -H "$H" -H 'Content-Type: application/json' -d '{"jsonrpc":"2.0","id":2,"method":"tools/list"}'
 curl -s $MCP -H "$H" -H 'Content-Type: application/json' -d '{"jsonrpc":"2.0","id":3,"method":"tools/call",
