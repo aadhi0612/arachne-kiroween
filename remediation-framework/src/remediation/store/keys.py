@@ -121,7 +121,8 @@ def job_idempotency_key(t: str, key: str) -> ItemKey:
     return _main(tenant_partition(t), f"IDEMP#{key}")
 
 
-def job_event_key(t: str, j: str, ts: str, seq: int) -> ItemKey:
+def job_event_key(t: str, j: str, ts: str, seq: int | str) -> ItemKey:
+    """`seq` orders events of one timestamp: pass it fixed-width (the queue uses 12 digits) so SK order holds."""
     return _main(f"T#{t}#JOB#{j}", f"EV#{ts}#{seq}")
 
 

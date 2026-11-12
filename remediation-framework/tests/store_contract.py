@@ -78,6 +78,12 @@ class AccountHooks:
     def live_ids(self) -> list[str]: ...  # the reaper's `keep` (Postgres: live_job_ids(); items: [], unused there)
     def plant_subscription(self, aid: str, plan: str, status: str) -> None: ...  # person's plan + subscription
     def plant_plan_only(self, aid: str, plan: str) -> None: ...  # person's plan, subscription left as it is
+    # job queue and approvals (Task 32)
+    project_missing_error: type = LookupError  # enqueue against a project the tenant does not have
+    def plant_project(self, tid: str) -> str: ...  # a project of the tenant; returns its id
+    def make_due(self, tid: str, jid: str) -> None: ...  # a queued job's run_after moved into the past
+    def running(self, tid: str) -> int | None: ...  # the tenant's stored running counter (None: not stored)
+    def job_reservation(self, aid: str, tid: str, jid: str) -> dict | None: ...  # as reservation(), via the job
 
 
 class PostgresHooks(AccountHooks):
@@ -229,6 +235,25 @@ class PostgresHooks(AccountHooks):
         self._owner("INSERT INTO subscriptions(account_id, plan_code, status, provider_event_ts, last_event_id) "
                     "VALUES (CAST(:a AS uuid), :p, :s, now(), 'e') ON CONFLICT (account_id) DO UPDATE SET "
                     "plan_code = excluded.plan_code, status = excluded.status", a=aid, p=plan, s=status)
+
+    # job queue and approvals
+    @property
+    def project_missing_error(self):
+        from sqlalchemy.exc import DBAPIError
+        return DBAPIError  # the composite foreign key jobs(tenant_id, project_id) -> projects
+
+    def plant_project(self, tid):
+        return self.db.add_project(tid, f"p-{uuid.uuid4().hex[:6]}", f"org/{uuid.uuid4().hex[:8]}")
+
+    def make_due(self, tid, jid):
+        self._q(self.db.tenant(tid), "UPDATE jobs SET run_after = now() - interval '1 second' WHERE id = CAST(:j AS uuid) "
+                                     "RETURNING id", j=jid)
+
+    def running(self, tid):
+        return None  # Postgres counts running jobs on demand
+
+    def job_reservation(self, aid, tid, jid):
+        return self.reservation(aid, jid)
 
 
 class ItemHooks(AccountHooks):
@@ -398,6 +423,31 @@ class ItemHooks(AccountHooks):
         v = int(cur["v"]) + 1 if cur else 1
         self.items.write(Put(keys.subscription_key(aid), {"type": "subscription", "plan_code": plan, "status": status,
                                                          "v": v}))
+
+    # job queue and approvals
+    def plant_project(self, tid):
+        from remediation.store.items import Put
+        pid = str(uuid.uuid4())
+        self.items.write(Put(keys.project_key(tid, pid), {"type": "project", "project_id": pid, "name": f"p-{pid[:6]}",
+                                                          "repo": f"org/{pid[:8]}"}))
+        return pid
+
+    def make_due(self, tid, jid):
+        from remediation.store.item.accounts import iso
+        from remediation.store.items import Set, Update
+        past = iso(dt.datetime.now(UTC) - dt.timedelta(seconds=1))
+        self.items.write(Update(keys.job_key(tid, jid), [Set("run_after", past), Set("GSI1SK", f"{past}#{jid}")]))
+
+    def running(self, tid):
+        return int(self.items.get(keys.tenant_meta_key(tid))["running"])
+
+    def job_reservation(self, aid, tid, jid):
+        job = self.items.get(keys.job_key(tid, jid))
+        item = self.items.get(keys.reservation_key(job["email_key"], jid))
+        if item is None or item["account_id"] != aid:
+            return None
+        return {"state": item["state"], "period": item["period"], "reason": item.get("reason"),
+                "awaiting": bool(item.get("awaiting_approval")), "reap_after": item.get("reap_after"), "item": item}
 
 
 @pytest.fixture(params=["postgres", "memory", pytest.param("dynamodb", marks=pytest.mark.needs_docker)])
@@ -1994,4 +2044,381 @@ LEDGER_CASES: dict[str, Callable] = {
 
 def run_ledger_contract(store, hooks: AccountHooks) -> None:
     for case in LEDGER_CASES.values():
+        case(store, hooks)
+
+
+# =====================================================================================================================
+# JobQueue and ApprovalRepo (Task 32): the lease-condition versions of test_db_queue.py's behaviours (that file keeps
+# the SKIP LOCKED / RLS mechanics against Postgres). Queue reads and writes go through TenantScope(t[, person]); claim,
+# reap and live_ids are system calls. Claim and reap span every tenant and the Postgres / DynamoDB Local stores are
+# shared across cases, so claim() callers skip jobs of other cases and reap counts are lower bounds.
+# =====================================================================================================================
+from remediation.queue import backoff  # noqa: E402
+
+
+def _jobs(store, tid, aid=None):
+    return store.bind(TenantScope(tid, aid)).jobs
+
+
+def _worker(store):
+    return store.bind(SystemScope("worker")).jobs
+
+
+def _approvals(store, tid, aid=None):
+    return store.bind(TenantScope(tid, aid)).approvals
+
+
+def _qorg(store, h):
+    """A fresh organisation (max_concurrency 2) with one project; returns (tenant, owner, project)."""
+    h.seed_plans()
+    acc = Acc(store)
+    owner = acc.sign_in("github", _sub(), _email("q"), True, "Q").id
+    t = acc.create_org(owner, f"org-{uuid.uuid4()}")
+    return t, owner, h.plant_project(t)
+
+
+def _key():
+    return f"k-{uuid.uuid4().hex[:10]}"
+
+
+def _claim_own(store, tid, worker, lease=300):
+    """claim() until it returns a job of `tid` (other cases' due jobs are taken and left) or nothing."""
+    while True:
+        j = _worker(store).claim(worker, lease)
+        if j is None or str(j["tenant_id"]) == tid:
+            return j
+
+
+def _assert_running(h, tid, n):
+    stored = h.running(tid)
+    assert stored is None or stored == n, (stored, n)
+
+
+def test_queue_enqueue_idempotent_returns_same_job(store, h):
+    t, owner, p = _qorg(store, h)
+    t2, _, p2 = _qorg(store, h)
+    q, k = _jobs(store, t), _key()
+    j1, c1 = q.enqueue(t, p, k)
+    j2, c2 = q.enqueue(t, p, k)
+    assert (c1, c2, str(j1) == str(j2)) == (True, False, True)
+    assert str(q.find(t, k)) == str(j1) and q.find(t, _key()) is None
+    j3, c3 = _jobs(store, t2).enqueue(t2, p2, k)  # same key, other tenant: independent
+    assert c3 and str(j3) != str(j1)
+    job = q.get(t, j1)
+    assert (job["status"], int(job["attempts"]), int(job["max_attempts"]), str(job["project_id"])) == ("queued", 0, 3, p)
+    assert job["params"] == {}
+
+
+def test_queue_enqueue_needs_the_tenants_project(store, h):
+    t, _, _ = _qorg(store, h)
+    _, _, other_project = _qorg(store, h)
+    with pytest.raises(h.project_missing_error):
+        _jobs(store, t).enqueue(t, other_project, "steal")
+    assert _jobs(store, t).find(t, "steal") is None
+
+
+def test_queue_scope_refuses_other_tenants(store, h):
+    a, _, pa = _qorg(store, h)
+    b, _, _ = _qorg(store, h)
+    j, _ = _jobs(store, a).enqueue(a, pa, _key())
+    with pytest.raises(ScopeViolation):
+        _jobs(store, b).get(a, j)
+    with pytest.raises(ScopeViolation):
+        _jobs(store, b).claim_specific(a, j, "w")
+    assert _jobs(store, b).get(b, j) is None  # A's job id under B's tenant: nothing
+    with pytest.raises(ScopeViolation):
+        _jobs(store, a).claim("w")  # claim, reap and live_ids are system calls
+    with pytest.raises(ScopeViolation):
+        _jobs(store, a).reap()
+    with pytest.raises(ScopeViolation):
+        _approvals(store, b).get(a, j, "open_pr")
+
+
+def test_claim_respects_tenant_max_concurrency(store, h):
+    """max_concurrency 2, five queued jobs, five concurrent claimers: exactly two of the tenant's jobs run."""
+    t, _, p = _qorg(store, h)
+    q = _jobs(store, t)
+    ids = {str(q.enqueue(t, p, _key())[0]) for _ in range(5)}
+    results, errors = _race([lambda i=i: _claim_own(store, t, f"w{i}") for i in range(5)])
+    assert errors == [None] * 5
+    won = [r for r in results if r is not None]
+    assert len(won) == 2 and {str(r["id"]) for r in won} <= ids
+    assert all(r["status"] == "running" and int(r["attempts"]) == 1 for r in won)
+    _assert_running(h, t, 2)
+    assert _claim_own(store, t, "late") is None
+    first = won[0]
+    assert q.complete(t, str(first["id"]), str(first["locked_by"]), "verified", {}) is True
+    _assert_running(h, t, 1)
+    nxt = _claim_own(store, t, "w9")
+    assert nxt is not None and str(nxt["id"]) in ids - {str(r["id"]) for r in won}
+
+
+def test_claim_specific_twice_second_none(store, h):
+    t, _, p = _qorg(store, h)
+    q = _jobs(store, t)
+    j, _ = q.enqueue(t, p, _key())
+    got = q.claim_specific(t, j, "w1")
+    assert got is not None and str(got["id"]) == str(j) and got["status"] == "running"
+    assert (got["locked_by"], int(got["attempts"])) == ("w1", 1)
+    assert q.claim_specific(t, j, "w2") is None
+    assert q.get(t, j)["locked_by"] == "w1"
+    assert q.claim_specific(t, str(uuid.uuid4()), "w2") is None  # unknown job
+    _assert_running(h, t, 1)
+
+
+def test_claim_specific_respects_tenant_max_concurrency(store, h):
+    t, _, p = _qorg(store, h)
+    q = _jobs(store, t)
+    ids = [str(q.enqueue(t, p, _key())[0]) for _ in range(4)]
+    results, errors = _race([lambda j=j: q.claim_specific(t, j, "w") for j in ids])
+    assert errors == [None] * 4
+    assert sum(r is not None for r in results) == 2
+    _assert_running(h, t, 2)
+
+
+def test_claim_waits_for_run_after(store, h):
+    t, _, p = _qorg(store, h)
+    q = _jobs(store, t)
+    j, _ = q.enqueue(t, p, _key())
+    assert q.claim_specific(t, j, "w", lease_seconds=300) is not None
+    assert q.fail(t, j, "w", "boom") == "retry"  # back to queued, run_after in the future
+    assert q.claim_specific(t, j, "w") is None
+    h.make_due(t, j)
+    assert q.claim_specific(t, j, "w") is not None
+
+
+def test_heartbeat_false_after_lease_lost(store, h):
+    import time as _time
+    t, _, p = _qorg(store, h)
+    q = _jobs(store, t)
+    j, _ = q.enqueue(t, p, _key())
+    assert q.claim_specific(t, j, "w1", lease_seconds=300) is not None
+    assert q.heartbeat(t, j, "w1") is True
+    assert q.heartbeat(t, j, "intruder") is False
+    assert q.claim_specific(t, j, "w1", lease_seconds=300) is None
+    # w1 stops heartbeating: its lease runs out, the reaper requeues the job and w2 takes it over
+    assert q.heartbeat(t, j, "w1", lease_seconds=0) is True
+    _time.sleep(0.05)
+    assert _worker(store).reap() >= 1
+    assert q.heartbeat(t, j, "w1") is False
+    assert q.get(t, j)["status"] == "queued"
+    _assert_running(h, t, 0)
+    assert q.claim_specific(t, j, "w2") is not None
+    assert q.heartbeat(t, j, "w1") is False
+    assert q.complete(t, j, "w1", "verified", {}) is False  # the stale holder cannot finish it
+    assert q.fail(t, j, "w1", "late") is None
+    assert q.heartbeat(t, j, "w2") is True
+    assert q.complete(t, j, "w2", "verified", {"outcome": "verified"}) is True
+    done = q.get(t, j)
+    assert (done["status"], done["outcome"], int(done["attempts"])) == ("done", "verified", 2)
+    assert done["result"] == {"outcome": "verified"}
+    _assert_running(h, t, 0)
+
+
+def test_fail_backoff_then_dead_and_running_decremented(store, h):
+    t, _, p = _qorg(store, h)
+    q = _jobs(store, t)
+    j, _ = q.enqueue(t, p, _key(), max_attempts=2)
+    assert q.claim_specific(t, j, "w1") is not None
+    _assert_running(h, t, 1)
+    before = dt.datetime.now(UTC)
+    assert q.fail(t, j, "w1", "boom") == "retry"
+    _assert_running(h, t, 0)
+    job = q.get(t, j)
+    assert (job["status"], job["error"], job["locked_by"]) == ("queued", "boom", None)
+    wait = (job["run_after"] - before).total_seconds()
+    assert backoff(1) - 3 <= wait <= backoff(1) + 3, wait
+    h.make_due(t, j)
+    again = q.claim_specific(t, j, "w2")
+    assert again is not None and int(again["attempts"]) == 2
+    assert q.fail(t, j, "w2", "x" * 3000) == "dead"
+    job = q.get(t, j)
+    assert (job["status"], len(job["error"]), job["locked_by"]) == ("dead", 2000, None)
+    _assert_running(h, t, 0)
+    assert q.fail(t, j, "w2", "again") is None  # not running any more
+    assert q.claim_specific(t, j, "w3") is None
+
+
+def test_lease_reaper_requeues_expired_with_suffix(store, h):
+    import time as _time
+    t, _, p = _qorg(store, h)
+    q = _jobs(store, t)
+    j, _ = q.enqueue(t, p, _key(), max_attempts=2)
+    live, _ = q.enqueue(t, p, _key())
+    assert q.claim_specific(t, j, "w1", lease_seconds=0) is not None
+    assert q.claim_specific(t, live, "w1", lease_seconds=300) is not None
+    _time.sleep(0.05)
+    assert _worker(store).reap() >= 1
+    job = q.get(t, j)
+    assert (job["status"], job["locked_by"]) == ("queued", None)
+    assert job["error"].endswith("[lease expired]")
+    assert q.get(t, live)["status"] == "running"  # a live lease is never reaped
+    _assert_running(h, t, 1)
+    assert q.complete(t, j, "w1", "verified", {}) is False
+    # second attempt also expires: attempts are used up, so the reaper dead-letters it
+    assert q.claim_specific(t, j, "w2", lease_seconds=0) is not None
+    _time.sleep(0.05)
+    assert _worker(store).reap() >= 1
+    job = q.get(t, j)
+    assert job["status"] == "dead" and job["error"].count("[lease expired]") == 2
+    _assert_running(h, t, 1)
+
+
+def test_live_ids_lists_queued_and_leased(store, h):
+    import time as _time
+    t, _, p = _qorg(store, h)
+    q = _jobs(store, t)
+    queued, _ = q.enqueue(t, p, _key())
+    leased, _ = q.enqueue(t, p, _key())
+    expired, _ = q.enqueue(t, p, _key())
+    done, _ = q.enqueue(t, p, _key())
+    assert q.claim_specific(t, done, "w2") is not None
+    assert q.complete(t, done, "w2", "failed", {}) is True
+    assert q.claim_specific(t, leased, "w", lease_seconds=300) is not None
+    assert q.claim_specific(t, expired, "w", lease_seconds=0) is not None
+    _time.sleep(0.05)
+    live = set(map(str, _worker(store).live_ids()))
+    assert {str(queued), str(leased)} <= live
+    assert not {str(expired), str(done)} & live
+
+
+def test_job_events_in_order_and_listing(store, h):
+    t, _, p = _qorg(store, h)
+    q = _jobs(store, t)
+    j, _ = q.enqueue(t, p, _key())
+    for i in range(5):
+        q.event(t, j, f"s{i}", f"m{i}" + "x" * 1200)
+    evs = q.events(t, j)
+    assert [e["stage"] for e in evs] == [f"s{i}" for i in range(5)]
+    assert all(len(e["message"]) == 1000 for e in evs)
+    j2, _ = q.enqueue(t, p, _key())
+    listed = q.list(t)
+    assert {str(r["id"]) for r in listed} >= {str(j), str(j2)}
+    assert all(r["project_name"] for r in listed)
+
+
+def test_enqueue_reserves_in_same_tx(store, h):
+    """With an account the job and its reservation land together; at the allowance nothing is written."""
+    t, owner, p = _qorg(store, h)
+    q = _jobs(store, t, owner)
+    jobs = []
+    for _ in range(3):
+        j, created = q.enqueue(t, p, _key(), account_id=owner)
+        assert created
+        jobs.append(str(j))
+        assert h.job_reservation(owner, t, str(j))["state"] == "RESERVED"
+        assert str(q.get(t, j)["account_id"]) == owner
+    k = _key()
+    with pytest.raises(QuotaExhausted):
+        q.enqueue(t, p, k, account_id=owner)
+    assert q.find(t, k) is None  # no job item, no idempotency sentinel
+    assert sorted(h.reservation_states(owner)) == ["RESERVED"] * 3
+    # a retry of a landed enqueue returns the same job without a second reservation
+    first_key = q.get(t, jobs[0])["idempotency_key"]
+    same, created = q.enqueue(t, p, first_key, account_id=owner)
+    assert (str(same), created) == (jobs[0], False)
+    assert sorted(h.reservation_states(owner)) == ["RESERVED"] * 3
+    # a reservation the person already holds for the given job id is kept, not doubled
+    _led(store, owner).release(owner, jobs[1], "test")
+    pre = str(uuid.uuid4())
+    _led(store, owner).reserve(owner, pre)
+    j, created = q.enqueue(t, p, _key(), job_id=pre, account_id=owner)
+    assert (str(j), created) == (pre, True)
+    assert sorted(h.reservation_states(owner)) == ["RELEASED", "RESERVED", "RESERVED", "RESERVED"]
+
+
+def test_enqueue_for_another_person_refused(store, h):
+    t, owner, p = _qorg(store, h)
+    other = Acc(store).sign_in("github", _sub(), _email("o"), True, "O").id
+    k = _key()
+    with pytest.raises(ScopeViolation):
+        _jobs(store, t, other).enqueue(t, p, k, account_id=owner)
+    with pytest.raises(ScopeViolation):
+        _jobs(store, t).enqueue(t, p, k, account_id=owner)  # a tenant scope with no person cannot charge one
+    assert _jobs(store, t).find(t, k) is None
+    assert h.reservation_states(owner) == []
+
+
+def test_enqueue_refused_on_frozen_org(store, h):
+    t, owner, p = _qorg(store, h)
+    Acc(store).delete_account(owner)  # sole owner gone: the organisation is frozen
+    k = _key()
+    with pytest.raises(Forbidden):
+        _jobs(store, t).enqueue(t, p, k)
+    assert _jobs(store, t).find(t, k) is None
+
+
+def _ek(job):
+    """What a settle passes from the job: the email key stored at enqueue (Postgres jobs have none; its ledger
+    accepts and ignores the argument)."""
+    return job.get("email_key")
+
+
+def test_job_settles_after_account_deletion(store, h):
+    """Ruling 23: a job's settles never depend on the live profile. Enqueue, delete the account mid-run, then consume,
+    release and mark_awaiting still settle the job's reservation (items: through the email key stored on the job)."""
+    t, owner, p = _qorg(store, h)
+    q = _jobs(store, t, owner)
+    j1, j2, j3 = (str(q.enqueue(t, p, _key(), account_id=owner)[0]) for _ in range(3))
+    Acc(store).delete_account(owner)
+    sys_q = _jobs(store, t)
+    led = store.bind(SystemScope("worker")).ledger
+    jobs = {j: sys_q.get(t, j) for j in (j1, j2, j3)}
+    assert led.consume(owner, j1, email_key=_ek(jobs[j1])) is True
+    assert led.is_overage(owner, j1, email_key=_ek(jobs[j1])) is False
+    led.release(owner, j2, "dead", email_key=_ek(jobs[j2]))
+    led.mark_awaiting(owner, j3, email_key=_ek(jobs[j3]))
+    assert h.job_reservation(owner, t, j1)["state"] == "CONSUMED"
+    assert (h.job_reservation(owner, t, j2)["state"], h.job_reservation(owner, t, j2)["reason"]) == ("RELEASED", "dead")
+    r3 = h.job_reservation(owner, t, j3)
+    assert (r3["state"], r3["awaiting"]) == ("RESERVED", True)
+    assert led.consume(owner, j3, email_key=_ek(jobs[j3])) is True
+    assert led.consume(owner, j2, email_key=_ek(jobs[j2])) is False  # released first: lost consume
+
+
+def test_approval_insert_once_decide_pending_only(store, h):
+    t, owner, p = _qorg(store, h)
+    j, _ = _jobs(store, t).enqueue(t, p, _key())
+    ap = _approvals(store, t, owner)
+    assert ap.get(t, j, "open_pr") is None
+    assert ap.insert(t, j, "open_pr", "pipeline") is True
+    assert ap.insert(t, j, "open_pr", "pipeline") is False  # one approval per (job, kind)
+    assert ap.insert(t, j, "major_bump", "pipeline") is True
+    a = ap.get(t, j, "open_pr")
+    assert (a["status"], a["requested_by"], a["decided_by"]) == ("pending", "pipeline", None)
+    assert ap.decide(t, j, "open_pr", "approved", owner, "ok") is True
+    assert ap.decide(t, j, "open_pr", "rejected", owner, "changed my mind") is False  # pending only
+    a = ap.get(t, j, "open_pr")
+    assert (a["status"], a["decided_by"], a["note"]) == ("approved", owner, "ok") and a["decided_at"] is not None
+    assert ap.decide(t, str(uuid.uuid4()), "open_pr", "approved", owner, "") is False
+    assert ap.decide(t, j, "major_bump", "rejected", owner, "no") is True
+    assert ap.reopen(t, j, "major_bump") is False  # only an approved decision can be reopened
+    assert [str(x["job_id"]) for x in ap.list(t, "approved")] == [str(j)]
+    assert [str(x["job_id"]) for x in ap.list(t, "rejected")] == [str(j)]
+    assert ap.list(t, "pending") == []
+
+
+def test_approval_reopen_returns_to_pending(store, h):
+    t, owner, p = _qorg(store, h)
+    j, _ = _jobs(store, t).enqueue(t, p, _key())
+    ap = _approvals(store, t, owner)
+    ap.insert(t, j, "major_bump", "pipeline")
+    assert ap.reopen(t, j, "major_bump") is False
+    assert ap.decide(t, j, "major_bump", "approved", owner, "") is True
+    assert ap.reopen(t, j, "major_bump") is True
+    a = ap.get(t, j, "major_bump")
+    assert (a["status"], a["decided_by"], a["decided_at"]) == ("pending", None, None)
+    assert [str(x["job_id"]) for x in ap.list(t, "pending")] == [str(j)]
+    assert ap.decide(t, j, "major_bump", "approved", owner, "again") is True
+
+
+QUEUE_CASES: dict[str, Callable] = {
+    name: fn for name, fn in globals().items()
+    if name.startswith("test_") and callable(fn) and fn.__module__ == __name__
+    and name not in ACCOUNT_CASES and name not in SESSION_CASES and name not in LEDGER_CASES
+}
+
+
+def run_queue_contract(store, hooks: AccountHooks) -> None:
+    for case in QUEUE_CASES.values():
         case(store, hooks)
