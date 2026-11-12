@@ -94,10 +94,16 @@ def open_store(backend: str | None = None, **cfg) -> Store:
         from remediation.store.memory_items import MemoryItemStore
         items = cfg.get("items") or MemoryItemStore()
     else:
-        from remediation.store.dynamo_items import DynamoItemStore
-        client = cfg.get("client")
-        if client is None:
-            import boto3
-            client = boto3.client("dynamodb", region_name=cfg.get("region"), endpoint_url=cfg.get("endpoint_url"))
-        items = DynamoItemStore(client, cfg["env"])
+        items = open_dynamo_items(cfg["env"], client=cfg.get("client"), region=cfg.get("region"),
+                                  endpoint_url=cfg.get("endpoint_url"))
     return ItemBackedStore(items, cfg["salt"], backend=backend, clock=cfg.get("clock"), audit=cfg.get("audit"))
+
+
+def open_dynamo_items(env: str, *, client=None, region: str | None = None, endpoint_url: str | None = None):
+    """The DynamoDB ItemStore of one environment (tables `arachne-<env>-*`); a boto3 client is made when none is given
+    (default credential chain)."""
+    from remediation.store.dynamo_items import DynamoItemStore
+    if client is None:
+        import boto3
+        client = boto3.client("dynamodb", region_name=region, endpoint_url=endpoint_url)
+    return DynamoItemStore(client, env)

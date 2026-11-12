@@ -114,11 +114,28 @@ class FindingRepo(Protocol):
 
 
 class PlanRepo(Protocol):
-    """Later task."""
+    """Scope rules: store.scopes.check_plan_call. Plans are dicts of code, name, included_uses, repo_limit,
+    seat_limit, overage_mode (blocked | metered | prepaid), price_note, features (items add their version `v`)."""
+
+    def get(self, code: str) -> dict | None: ...
+    def list(self) -> list[dict]: ...
+    def account_plan(self, account_id: str) -> tuple[str, int]: ...  # (code, v); no plan = ("hatchling", 0)
+    def seed_plans(self, items) -> int: ...  # the catalog (store.item.billing.PLANS); returns plans written
 
 
 class BillingRepo(Protocol):
-    """Task 33."""
+    """Scope rules: store.scopes.check_billing_call (system only, except a person's own get_customer)."""
+
+    def get_customer(self, account_id: str) -> str | None: ...
+    def put_customer(self, account_id: str, provider: str, provider_customer_id: str) -> None: ...
+    def record_event(self, provider: str, event_id: str, payload: dict, received_at: dt.datetime) -> bool: ...
+    def mark_processed(self, provider: str, event_id: str, at: dt.datetime) -> None: ...
+    def apply_subscription(self, account_id: str, provider: str, event_id: str, event_ts: dt.datetime,
+                           plan_code: str | None, status: str, period_end: dt.datetime | None,
+                           effective_plan, *, grace: dt.timedelta = ...) -> str: ...  # applied | stale | duplicate
+    def expire(self, now: dt.datetime, *, on_expired=None) -> int: ...
+    def record_invoice(self, account_id: str, invoice: dict) -> None: ...
+    def usage_report(self, idempotency_key: str, account_id: str, qty: int) -> bool: ...
 
 
 class AuditLog(Protocol):

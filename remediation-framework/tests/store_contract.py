@@ -84,6 +84,11 @@ class AccountHooks:
     def make_due(self, tid: str, jid: str) -> None: ...  # a queued job's run_after moved into the past
     def running(self, tid: str) -> int | None: ...  # the tenant's stored running counter (None: not stored)
     def job_reservation(self, aid: str, tid: str, jid: str) -> dict | None: ...  # as reservation(), via the job
+    # plans and billing (Task 33)
+    def subscription(self, aid: str) -> dict | None: ...  # plan_code, status, grace_until (aware datetime or None)
+    def event_processed(self, provider: str, event_id: str) -> bool | None: ...  # None: never recorded
+    def invoice(self, aid: str, provider_invoice_id: str) -> dict | None: ...  # amount_minor, currency, status, url
+    def usage_report_qty(self, key: str) -> int | None: ...  # qty of the stored report, None if none
 
 
 class PostgresHooks(AccountHooks):
@@ -255,6 +260,36 @@ class PostgresHooks(AccountHooks):
     def job_reservation(self, aid, tid, jid):
         return self.reservation(aid, jid)
 
+    # plans and billing: rem_app cannot read the webhook inbox or usage reports, so these read as the schema owner
+    def _owner_row(self, sql, **p):
+        from sqlalchemy import create_engine, text
+        e = create_engine(self.owner_url)
+        try:
+            with e.begin() as c:
+                r = c.execute(text(sql), p).first()
+                return tuple(r) if r else None
+        finally:
+            e.dispose()
+
+    def subscription(self, aid):
+        r = self._owner_row("SELECT plan_code, status, grace_until FROM subscriptions WHERE account_id = CAST(:a AS uuid)",
+                            a=aid)
+        return {"plan_code": r[0], "status": r[1], "grace_until": r[2]} if r else None
+
+    def event_processed(self, provider, event_id):
+        r = self._owner_row("SELECT processed_at IS NOT NULL FROM billing_events WHERE provider = :p AND event_id = :e",
+                            p=provider, e=event_id)
+        return r[0] if r else None
+
+    def invoice(self, aid, provider_invoice_id):
+        r = self._owner_row("SELECT amount_minor, currency, status, url FROM invoices WHERE account_id = CAST(:a AS uuid) "
+                            "AND provider_invoice_id = :i", a=aid, i=provider_invoice_id)
+        return dict(zip(("amount_minor", "currency", "status", "url"), r)) if r else None
+
+    def usage_report_qty(self, key):
+        r = self._owner_row("SELECT qty FROM billing_usage_reports WHERE idempotency_key = :k", k=key)
+        return r[0] if r else None
+
 
 class ItemHooks(AccountHooks):
     """Probes over the ItemStore the item-backed store was opened on (memory or DynamoDB Local)."""
@@ -362,12 +397,9 @@ class ItemHooks(AccountHooks):
     future_clock = True
 
     def seed_plans(self):
-        """Hatchling and Weaver as migration 0004 seeds them, written directly until Task 33's seed_plans lands
-        (idempotent Puts)."""
-        from remediation.store.items import Put
-        for code, uses, mode in (("hatchling", 3, "blocked"), ("weaver", 25, "metered")):
-            self.items.write(Put(keys.plan_key(code), {"type": "plan", "code": code, "included_uses": uses,
-                                                       "overage_mode": mode}))
+        """The plans of migrations 0004/0005 through PlanRepo.seed_plans (idempotent)."""
+        from remediation.store.item.billing import PLANS
+        self.store.bind(SystemScope("seed")).plans.seed_plans(PLANS)
 
     def _keys(self, aid):
         return self.store.bind(SystemScope("probe")).ledger.keys_for(aid)
@@ -448,6 +480,28 @@ class ItemHooks(AccountHooks):
             return None
         return {"state": item["state"], "period": item["period"], "reason": item.get("reason"),
                 "awaiting": bool(item.get("awaiting_approval")), "reap_after": item.get("reap_after"), "item": item}
+
+    # plans and billing
+    def subscription(self, aid):
+        s = self.items.get(keys.subscription_key(aid))
+        if s is None:
+            return None
+        g = s.get("grace_until")
+        return {"plan_code": s["plan_code"], "status": s["status"],
+                "grace_until": dt.datetime.fromisoformat(g.replace("Z", "+00:00")) if g else None}
+
+    def event_processed(self, provider, event_id):
+        e = self.items.get(keys.billing_event_key(provider, event_id))
+        return None if e is None else "processed_at" in e
+
+    def invoice(self, aid, provider_invoice_id):
+        i = self.items.get(keys.invoice_key(aid, provider_invoice_id))
+        return None if i is None else {"amount_minor": int(i["amount_minor"]), "currency": i["currency"],
+                                       "status": i["status"], "url": i.get("url")}
+
+    def usage_report_qty(self, key):
+        r = self.items.get(keys.usage_report_key(key))
+        return None if r is None else int(r["qty"])
 
 
 @pytest.fixture(params=["postgres", "memory", pytest.param("dynamodb", marks=pytest.mark.needs_docker)])
@@ -2421,4 +2475,295 @@ QUEUE_CASES: dict[str, Callable] = {
 
 def run_queue_contract(store, hooks: AccountHooks) -> None:
     for case in QUEUE_CASES.values():
+        case(store, hooks)
+
+
+# =====================================================================================================================
+# PlanRepo and BillingRepo (Task 33): the repo-level behaviours of test_billing_service.py (that file keeps the service,
+# HTTP and lock-thread tests against Postgres). Webhook-side calls are system scope; a person reads only their own
+# customer id and account plan. Postgres and DynamoDB Local are shared across cases, so expire() counts are lower
+# bounds: cases look at their own account through `on_expired` and the hooks.
+# =====================================================================================================================
+from remediation.billing.service import _entitled  # noqa: E402
+from remediation.store.item.billing import PLANS, UnknownAccountOrPlan  # noqa: E402
+
+BT0 = dt.datetime(2026, 11, 10, 12, 0, tzinfo=UTC)
+BPROV = "placeholder"
+PERIOD = dt.timedelta(days=30)
+
+
+def _bill(store):
+    return store.bind(SystemScope("billing")).billing
+
+
+def _payer_acct(store):
+    return Acc(store).sign_in("github", _sub(), _email("pay"), True, "P").id
+
+
+def _eid(tag):
+    return f"{tag}_{uuid.uuid4().hex}"
+
+
+def _effective(now):
+    """The service's rule (billing/service.py _entitled): the plan while entitled, else Hatchling."""
+    return lambda s: s["plan_code"] if _entitled(s["status"], s["current_period_end"], s["grace_until"], now) else "hatchling"
+
+
+def _deliver(store, aid, eid, at, status, plan="weaver", period_end=None, now=None):
+    """Record then apply one provider event created at `at`, processed at `now` (default `at`)."""
+    b, now = _bill(store), now or at
+    if not b.record_event(BPROV, eid, {"id": eid, "status": status, "plan_code": plan}, now):
+        return "not-recorded"
+    return b.apply_subscription(aid, BPROV, eid, at, plan, status, period_end, _effective(now))
+
+
+def _plan_of(store, aid):
+    return store.bind(PersonScope(aid)).plans.account_plan(aid)[0]
+
+
+def _expired(store, now):
+    seen: list[str] = []
+    n = _bill(store).expire(now, on_expired=seen.append)
+    assert n >= len(set(seen))
+    return seen
+
+
+def test_seed_plans_idempotent(store, h):
+    plans = store.bind(SystemScope("seed")).plans
+    plans.seed_plans(PLANS)
+    before = {p["code"]: p for p in plans.list()}
+    plans.seed_plans(PLANS)
+    after = {p["code"]: p for p in plans.list()}
+    assert before == after  # nothing rewritten (items: no version bump either)
+    assert set(after) >= {"hatchling", "weaver", "warden", "king"}
+    with pytest.raises(ScopeViolation):
+        store.bind(PersonScope(_payer_acct(store))).plans.seed_plans(PLANS)
+
+
+def test_plan_catalog_values(store, h):
+    h.seed_plans()
+    plans = store.bind(PersonScope(_payer_acct(store))).plans  # the catalog is readable from any scope
+    want = {  # migrations 0004 + 0005 (0008 adds no plans)
+        "hatchling": ("Hatchling", 3, 3, 1, "blocked", "free", {"auto_safe": False}),
+        "weaver": ("Weaver", 25, 10, 1, "metered", "TBD", {"auto_safe": False}),
+        "warden": ("Warden", 100, 50, 10, "metered", "TBD", {"sso": True, "auto_safe": True}),
+        "king": ("King", 500, 200, 50, "metered", "TBD", {"sso": True, "dedicated_runner": True, "auto_safe": True}),
+    }
+    for code, (name, uses, repos, seats, mode, price, features) in want.items():
+        p = plans.get(code)
+        assert (p["code"], p["name"], p["included_uses"], p["repo_limit"], p["seat_limit"], p["overage_mode"],
+                p["price_note"], p["features"]) == (code, name, uses, repos, seats, mode, price, features)
+        assert all(type(p[f]) is int for f in ("included_uses", "repo_limit", "seat_limit"))
+    assert plans.get("no-such-plan") is None
+
+
+def test_account_plan_defaults_to_hatchling_and_follows_subscription(store, h):
+    h.seed_plans()
+    aid = _payer_acct(store)
+    code, v = store.bind(PersonScope(aid)).plans.account_plan(aid)
+    assert (code, v) == ("hatchling", 0)
+    assert _deliver(store, aid, _eid("e"), BT0, "active", "warden", BT0 + PERIOD) == "applied"
+    assert _plan_of(store, aid) == "warden"
+    assert h.subscription(aid)["plan_code"] == "warden" and h.subscription(aid)["status"] == "active"
+    with pytest.raises(ScopeViolation):
+        store.bind(PersonScope(_payer_acct(store))).plans.account_plan(aid)
+
+
+def test_duplicate_event_processed_once(store, h):
+    h.seed_plans()
+    aid, b, eid = _payer_acct(store), _bill(store), _eid("dup")
+    assert b.record_event(BPROV, eid, {"id": eid}, BT0) is True
+    assert b.apply_subscription(aid, BPROV, eid, BT0, "weaver", "active", BT0 + PERIOD, _effective(BT0)) == "applied"
+    assert h.event_processed(BPROV, eid) is True
+    for _ in range(2):  # redeliveries: already processed, nothing to do
+        assert b.record_event(BPROV, eid, {"id": eid}, BT0) is False
+    # a second delivery that raced past the inbox check is recognised as the same event
+    assert b.apply_subscription(aid, BPROV, eid, BT0, "weaver", "active", BT0 + PERIOD, _effective(BT0)) == "duplicate"
+    assert _plan_of(store, aid) == "weaver"
+
+
+def test_recorded_unprocessed_event_reprocessed(store, h):
+    h.seed_plans()
+    aid, b, eid = _payer_acct(store), _bill(store), _eid("crash")
+    assert b.record_event(BPROV, eid, {"id": eid}, BT0) is True  # then the process crashed
+    assert h.event_processed(BPROV, eid) is False and _plan_of(store, aid) == "hatchling"
+    assert b.record_event(BPROV, eid, {"id": eid}, BT0) is True  # the provider retries: still to do
+    assert b.apply_subscription(aid, BPROV, eid, BT0, "weaver", "active", BT0 + PERIOD, _effective(BT0)) == "applied"
+    assert h.event_processed(BPROV, eid) is True and _plan_of(store, aid) == "weaver"
+    assert b.record_event(BPROV, eid, {"id": eid}, BT0) is False
+
+
+def test_mark_processed_is_idempotent(store, h):
+    b, eid = _bill(store), _eid("ign")
+    assert b.record_event(BPROV, eid, {"id": eid}, BT0) is True
+    b.mark_processed(BPROV, eid, BT0)
+    b.mark_processed(BPROV, eid, BT0 + dt.timedelta(minutes=1))
+    assert h.event_processed(BPROV, eid) is True
+    assert b.record_event(BPROV, eid, {"id": eid}, BT0) is False
+    b.mark_processed(BPROV, _eid("never"), BT0)  # an event never recorded: nothing to mark, no error
+
+
+def test_out_of_order_canceled_then_older_active_stays_canceled(store, h):
+    h.seed_plans()
+    aid = _payer_acct(store)
+    assert _deliver(store, aid, _eid("cancel"), BT0 + dt.timedelta(minutes=2), "canceled") == "applied"
+    late = _eid("active")
+    assert _deliver(store, aid, late, BT0, "active", period_end=BT0 + PERIOD,
+                    now=BT0 + dt.timedelta(minutes=3)) == "stale"  # older, delivered late
+    assert h.event_processed(BPROV, late) is True  # a stale event is still marked processed
+    s = h.subscription(aid)
+    assert (s["plan_code"], s["status"]) == ("weaver", "canceled")
+    assert _plan_of(store, aid) == "hatchling"  # canceled with no paid period left
+    assert aid not in _expired(store, BT0 + dt.timedelta(days=40))  # nothing left to expire
+    assert _plan_of(store, aid) == "hatchling"
+
+
+def test_equal_timestamp_orders_by_event_id_bytes(store, h):
+    """Same instant: the higher event id wins. The ids here order alike in byte order and in a database collation;
+    the byte-order-only case (upper vs lower case) is pinned in test_store_billing.py on the item backends."""
+    h.seed_plans()
+    aid, u = _payer_acct(store), uuid.uuid4().hex
+    assert _deliver(store, aid, f"e2_{u}", BT0, "active", period_end=BT0 + PERIOD) == "applied"
+    assert _deliver(store, aid, f"e1_{u}", BT0, "canceled") == "stale"
+    assert h.subscription(aid)["status"] == "active" and _plan_of(store, aid) == "weaver"
+    assert _deliver(store, aid, f"e3_{u}", BT0, "canceled") == "applied"
+    assert h.subscription(aid)["status"] == "canceled"
+
+
+def test_past_due_keeps_plan_for_grace_then_expires(store, h):
+    """Grace is 7 days from the first failure; a repeated failure does not extend it."""
+    h.seed_plans()
+    aid = _payer_acct(store)
+    _deliver(store, aid, _eid("a"), BT0, "active", period_end=BT0 + PERIOD)
+    first = BT0 + dt.timedelta(days=1)
+    assert _deliver(store, aid, _eid("f1"), first, "past_due") == "applied"
+    assert _plan_of(store, aid) == "weaver"
+    assert _deliver(store, aid, _eid("f2"), BT0 + dt.timedelta(days=5), "past_due") == "applied"
+    assert h.subscription(aid)["grace_until"] == first + dt.timedelta(days=7)
+    assert aid not in _expired(store, first + dt.timedelta(days=6, hours=23))
+    assert _plan_of(store, aid) == "weaver"
+    assert aid in _expired(store, first + dt.timedelta(days=7, hours=1))
+    assert _plan_of(store, aid) == "hatchling"
+    assert aid not in _expired(store, first + dt.timedelta(days=8))  # once only
+
+
+def test_past_due_event_after_grace_applies_hatchling_at_once(store, h):
+    h.seed_plans()
+    aid = _payer_acct(store)
+    _deliver(store, aid, _eid("a"), BT0, "active", period_end=BT0 + PERIOD)
+    _deliver(store, aid, _eid("f"), BT0 + dt.timedelta(days=1), "past_due", now=BT0 + dt.timedelta(days=10))
+    assert _plan_of(store, aid) == "hatchling"
+
+
+def test_canceled_keeps_plan_until_period_end(store, h):
+    h.seed_plans()
+    aid = _payer_acct(store)
+    _deliver(store, aid, _eid("a"), BT0, "active", "king", BT0 + PERIOD)
+    _deliver(store, aid, _eid("c"), BT0 + dt.timedelta(days=2), "canceled", "king")  # period end carried over
+    assert (h.subscription(aid)["status"], _plan_of(store, aid)) == ("canceled", "king")
+    assert aid not in _expired(store, BT0 + dt.timedelta(days=29))
+    assert _plan_of(store, aid) == "king"
+    assert aid in _expired(store, BT0 + PERIOD + dt.timedelta(minutes=1))
+    assert _plan_of(store, aid) == "hatchling"
+
+
+def test_reactivation_after_cancel_is_not_expired(store, h):
+    h.seed_plans()
+    aid = _payer_acct(store)
+    _deliver(store, aid, _eid("c"), BT0, "canceled")
+    _deliver(store, aid, _eid("r"), BT0 + dt.timedelta(minutes=5), "active", "warden", BT0 + PERIOD)
+    assert _plan_of(store, aid) == "warden"
+    assert aid not in _expired(store, BT0 + dt.timedelta(days=60))
+    assert _plan_of(store, aid) == "warden"
+
+
+def test_apply_unknown_account_or_plan_raises_and_writes_nothing(store, h):
+    h.seed_plans()
+    aid, b = _payer_acct(store), _bill(store)
+    for who, plan in ((aid, "no-such-plan"), (str(uuid.uuid4()), "weaver")):
+        eid = _eid("bad")
+        b.record_event(BPROV, eid, {"id": eid}, BT0)
+        with pytest.raises(UnknownAccountOrPlan):
+            b.apply_subscription(who, BPROV, eid, BT0, plan, "active", BT0 + PERIOD, _effective(BT0))
+        assert h.subscription(who) is None and h.event_processed(BPROV, eid) is False
+    assert _plan_of(store, aid) == "hatchling"
+
+
+def test_apply_refuses_bad_arguments(store, h):
+    h.seed_plans()
+    aid, b = _payer_acct(store), _bill(store)
+    for args in ((_eid("n"), BT0.replace(tzinfo=None), "active"), ("", BT0, "active"), (_eid("s"), BT0, "paused")):
+        with pytest.raises(ValueError):
+            b.apply_subscription(aid, BPROV, args[0], args[1], "weaver", args[2], None, _effective(BT0))
+    with pytest.raises(ValueError):  # the effective plan is the subscription's plan or Hatchling, nothing else
+        b.apply_subscription(aid, BPROV, _eid("x"), BT0, "weaver", "active", None, lambda s: "king")
+    assert h.subscription(aid) is None
+
+
+def test_customer_put_and_get(store, h):
+    aid = _payer_acct(store)
+    assert store.bind(PersonScope(aid)).billing.get_customer(aid) is None
+    _bill(store).put_customer(aid, BPROV, f"plc_{aid}")
+    _bill(store).put_customer(aid, BPROV, f"plc2_{aid}")  # an upsert, one customer per person
+    assert store.bind(PersonScope(aid)).billing.get_customer(aid) == f"plc2_{aid}"
+    with pytest.raises(ScopeViolation):
+        store.bind(PersonScope(_payer_acct(store))).billing.get_customer(aid)
+    with pytest.raises(ScopeViolation):
+        store.bind(PersonScope(aid)).billing.put_customer(aid, BPROV, "x")
+
+
+def test_invoice_sentinel_other_account_refused(store, h):
+    a, other, inv = _payer_acct(store), _payer_acct(store), f"in_{uuid.uuid4().hex}"
+    b = _bill(store)
+    b.record_invoice(a, {"provider_invoice_id": inv, "amount_minor": 1500, "currency": "USD", "status": "open",
+                         "url": "https://x/i"})
+    b.record_invoice(a, {"provider_invoice_id": inv, "amount_minor": 1600, "currency": "USD", "status": "paid",
+                         "url": "https://x/i"})  # the same account updates its mirror
+    assert h.invoice(a, inv) == {"amount_minor": 1600, "currency": "USD", "status": "paid", "url": "https://x/i"}
+    with pytest.raises(ScopeViolation):
+        b.record_invoice(other, {"provider_invoice_id": inv, "amount_minor": 1, "currency": "USD", "status": "paid",
+                                 "url": None})
+    assert h.invoice(other, inv) is None
+    assert h.invoice(a, inv)["amount_minor"] == 1600
+
+
+def test_usage_report_idempotent(store, h):
+    aid, key = _payer_acct(store), f"job:{uuid.uuid4()}"
+    b = _bill(store)
+    assert b.usage_report(key, aid, 1) is True
+    assert b.usage_report(key, aid, 1) is False
+    assert b.usage_report(key, aid, 5) is False  # the first report stands
+    assert h.usage_report_qty(key) == 1
+    for bad in (0, -1):
+        with pytest.raises(ValueError):
+            b.usage_report(f"job:{uuid.uuid4()}", aid, bad)
+
+
+def test_billing_system_calls_refused_outside_system_scope(store, h):
+    h.seed_plans()
+    aid = _payer_acct(store)
+    mine = store.bind(PersonScope(aid)).billing
+    calls = (lambda: mine.record_event(BPROV, _eid("p"), {}, BT0), lambda: mine.mark_processed(BPROV, "x", BT0),
+             lambda: mine.apply_subscription(aid, BPROV, _eid("p"), BT0, "weaver", "active", None, _effective(BT0)),
+             lambda: mine.expire(BT0), lambda: mine.usage_report(f"job:{uuid.uuid4()}", aid, 1),
+             lambda: mine.record_invoice(aid, {"provider_invoice_id": "i", "amount_minor": 1, "currency": "USD",
+                                               "status": "paid", "url": None}))
+    for call in calls:
+        with pytest.raises(ScopeViolation):
+            call()
+    with pytest.raises(ScopeViolation):  # ids land in keys: no '#'
+        _bill(store).record_event(BPROV, "a#b", {}, BT0)
+    assert h.subscription(aid) is None
+
+
+BILLING_CASES: dict[str, Callable] = {
+    name: fn for name, fn in globals().items()
+    if name.startswith("test_") and callable(fn) and fn.__module__ == __name__
+    and name not in ACCOUNT_CASES and name not in SESSION_CASES and name not in LEDGER_CASES
+    and name not in QUEUE_CASES
+}
+
+
+def run_billing_contract(store, hooks: AccountHooks) -> None:
+    for case in BILLING_CASES.values():
         case(store, hooks)

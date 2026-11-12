@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import datetime as dt
 import inspect
+import json
 import threading
 import uuid
 from collections.abc import Callable
@@ -16,11 +17,24 @@ from remediation.accounts.store import Account, AccountError, AccountStore, Forb
 from remediation.auth import Principal
 from remediation.metering.ledger import Ledger
 from remediation.queue import Queue
+from remediation.store.errors import ScopeViolation
 from remediation.store.factory import Repos
+from remediation.store.item.billing import (
+    FREE_PLAN,
+    GRACE,
+    PLANS,
+    UnknownAccountOrPlan,
+    checked_effective,
+    merge_subscription,
+    validate_plan,
+    validate_subscription_args,
+)
 from remediation.store.item.ratelimit import epoch_us, interval_us, utc_day, validate_limits
 from remediation.store.scopes import (
     Scope,
     check_account_call,
+    check_billing_call,
+    check_plan_call,
     check_rate_limit_call,
     check_session_call,
     require_person,
@@ -390,6 +404,146 @@ class PgApprovalRepo:
             return dict(r._mapping) if r else None
 
 
+class PgPlanRepo:
+    """PlanRepo over the plans / account_plans tables (migrations 0004/0005). Postgres keeps no plan versions: the
+    ledger serialises on its advisory lock instead, so account_plan reports version 0. seed_plans writes nothing:
+    the migrations seed the catalog (the entries are still validated, so a bad catalog fails alike everywhere)."""
+
+    def __init__(self, db, scope: Scope):
+        self._db, self.scope = db, scope
+
+    _SELECT = "SELECT code, name, included_uses, repo_limit, seat_limit, overage_mode, price_note, features FROM plans"
+
+    def _row(self, r) -> dict:
+        return dict(zip(("code", "name", "included_uses", "repo_limit", "seat_limit", "overage_mode", "price_note",
+                         "features"), r))
+
+    def get(self, code: str) -> dict | None:
+        check_plan_call(self.scope, "get", code)
+        with self._db.system() as c:
+            r = c.execute(text(self._SELECT + " WHERE code = :c"), {"c": code}).first()
+        return self._row(r) if r else None
+
+    def list(self) -> list[dict]:
+        check_plan_call(self.scope, "list")
+        with self._db.system() as c:
+            return [self._row(r) for r in c.execute(text(self._SELECT + " ORDER BY included_uses, code"))]
+
+    def account_plan(self, account_id: str) -> tuple[str, int]:
+        aid = str(account_id)
+        check_plan_call(self.scope, "account_plan", aid)
+        with self._db.account(aid) as c:
+            code = c.execute(text("SELECT plan_code FROM account_plans WHERE account_id = :a"), {"a": aid}).scalar()
+        return (code or FREE_PLAN, 0)
+
+    def seed_plans(self, items=tuple(PLANS)) -> int:
+        check_plan_call(self.scope, "seed_plans")
+        for p in items:
+            validate_plan(p)
+        return 0
+
+
+class PgBillingRepo:
+    """BillingRepo over the migration 0007/0008 SECURITY DEFINER functions (the SQL BillingService runs today). The
+    whole apply runs in one database transaction under billing_subscription_lock, exactly as BillingService._process
+    does; the inbox's timestamps are the database's now() (received_at / at are not passed through)."""
+
+    def __init__(self, db, scope: Scope, clock: Callable[[], dt.datetime] | None = None):
+        self._db, self.scope = db, scope
+        self.clock = clock or (lambda: dt.datetime.now(dt.timezone.utc))
+
+    def get_customer(self, account_id: str) -> str | None:
+        aid = str(account_id)
+        check_billing_call(self.scope, "get_customer", aid)
+        with self._db.account(aid) as c:
+            return c.execute(text("SELECT provider_customer_id FROM billing_customers WHERE account_id = :a"),
+                             {"a": aid}).scalar()
+
+    def put_customer(self, account_id: str, provider: str, provider_customer_id: str) -> None:
+        aid = str(account_id)
+        check_billing_call(self.scope, "put_customer", aid, provider)
+        if not isinstance(provider_customer_id, str) or not provider_customer_id:
+            raise ValueError("provider customer id required")
+        with self._db.system() as c:
+            c.execute(text("SELECT billing_upsert_customer(CAST(:a AS uuid), :p, :c)"),
+                      {"a": aid, "p": provider, "c": provider_customer_id})
+
+    def record_event(self, provider: str, event_id: str, payload: dict, received_at: dt.datetime) -> bool:
+        check_billing_call(self.scope, "record_event", provider, event_id)
+        with self._db.system() as c:
+            return bool(c.execute(text("SELECT billing_record_event(:p, :e, CAST(:d AS jsonb))"),
+                                  {"p": provider, "e": event_id, "d": json.dumps(payload)}).scalar())
+
+    def mark_processed(self, provider: str, event_id: str, at: dt.datetime) -> None:
+        check_billing_call(self.scope, "mark_processed", provider, event_id)
+        with self._db.system() as c:
+            c.execute(text("SELECT billing_mark_event_processed(:p, :e)"), {"p": provider, "e": event_id})
+
+    def apply_subscription(self, account_id: str, provider: str, event_id: str, event_ts: dt.datetime,
+                           plan_code: str | None, status: str, period_end: dt.datetime | None,
+                           effective_plan: Callable[[dict], str], *, grace: dt.timedelta = GRACE) -> str:
+        from sqlalchemy.exc import DBAPIError
+        aid = str(account_id)
+        validate_subscription_args(event_id, event_ts, plan_code, status)
+        if period_end is not None and (period_end.tzinfo is None or period_end.utcoffset() is None):
+            raise ValueError("period end must be timezone-aware")
+        check_billing_call(self.scope, "apply_subscription", aid, provider, event_id)
+        try:
+            with self._db.system() as c:
+                row = c.execute(text("SELECT * FROM billing_subscription_lock(CAST(:a AS uuid))"),
+                                {"a": aid}).mappings().first()
+                cur = dict(row) if row else None
+                merged = merge_subscription(cur, event_ts, plan_code, status, period_end, grace)
+                eff = checked_effective(merged, effective_plan)
+                applied = c.execute(text(
+                    "SELECT billing_apply_subscription(CAST(:a AS uuid), :p, :s, :pe, NULL, :ts, :eid, :g)"),
+                    {"a": aid, "p": merged["plan_code"], "s": status, "pe": merged["current_period_end"],
+                     "ts": event_ts, "eid": event_id, "g": merged["grace_until"]}).scalar()
+                if applied:
+                    c.execute(text("SELECT billing_set_plan(CAST(:a AS uuid), :p)"), {"a": aid, "p": eff})
+                c.execute(text("SELECT billing_mark_event_processed(:p, :e)"), {"p": provider, "e": event_id})
+        except DBAPIError as e:
+            if getattr(getattr(e, "orig", None), "sqlstate", None) in ("23503", "22P02"):  # foreign key / not a uuid
+                raise UnknownAccountOrPlan(f"unknown account or plan {plan_code!r}") from None
+            raise
+        if applied:
+            return "applied"
+        return "duplicate" if cur and cur["last_event_id"] == event_id else "stale"
+
+    def expire(self, now: dt.datetime, *, on_expired: Callable[[str], None] | None = None) -> int:
+        check_billing_call(self.scope, "expire")
+        with self._db.system() as c:
+            ids = [str(r[0]) for r in c.execute(text("SELECT billing_expire(:n)"), {"n": now})]
+        for aid in ids:
+            if on_expired is not None:
+                on_expired(aid)
+        return len(ids)
+
+    def record_invoice(self, account_id: str, invoice: dict) -> None:
+        """billing_record_invoice silently skips another account's invoice id; the port refuses it, so the row is
+        looked up afterwards in the person's own scope (RLS) and its absence raises ScopeViolation."""
+        aid = str(account_id)
+        inv_id = invoice.get("provider_invoice_id")
+        check_billing_call(self.scope, "record_invoice", aid, inv_id)
+        with self._db.system() as c:
+            c.execute(text("SELECT billing_record_invoice(CAST(:a AS uuid), :i, :m, :c, :s, :u)"),
+                      {"a": aid, "i": inv_id, "m": invoice["amount_minor"], "c": invoice["currency"],
+                       "s": invoice["status"], "u": invoice.get("url")})
+        with self._db.account(aid) as c:
+            mine = c.execute(text("SELECT 1 FROM invoices WHERE provider_invoice_id = :i"), {"i": inv_id}).first()
+        if mine is None:
+            raise ScopeViolation("invoice belongs to another account")
+
+    def usage_report(self, idempotency_key: str, account_id: str, qty: int) -> bool:
+        aid = str(account_id)
+        check_billing_call(self.scope, "usage_report", idempotency_key, aid)
+        if isinstance(qty, bool) or not isinstance(qty, int) or qty <= 0:
+            raise ValueError("qty must be a positive int")
+        with self._db.system() as c:
+            return bool(c.execute(text("SELECT billing_usage_report(:k, CAST(:a AS uuid), :q)"),
+                                  {"k": idempotency_key, "a": aid, "q": qty}).scalar())
+
+
 class PostgresStore:
     def __init__(self, db, salt: bytes, clock: Callable[[], dt.datetime] | None = None):
         self.db, self.salt, self.clock = db, salt, clock
@@ -409,4 +563,6 @@ class PostgresStore:
             ledger=PgLedger(self._ledger, scope),
             jobs=PgJobQueue(self._queue, self._ledger, self._accounts, scope),
             approvals=PgApprovalRepo(self.db, scope),
+            plans=PgPlanRepo(self.db, scope),
+            billing=PgBillingRepo(self.db, scope, self.clock),
         )
