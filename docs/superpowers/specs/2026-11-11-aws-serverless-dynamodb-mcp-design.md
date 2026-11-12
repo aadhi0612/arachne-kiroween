@@ -176,10 +176,10 @@ Full table in Appendix B; the patterns that change semantics or are easy to drop
   at most 100 actions: per membership both sides plus tenant meta `v += 1` (`owner_count -= 1` for an owner) as one
   unit whose person-side delete is conditioned `attribute_exists` (the done-marker: a unit never applies twice), per
   session both items. Nothing can be added behind it (every person-side writer requires a live profile). The marker
-  is removed when the cleanup is done; a crash in between leaves no dangling sentinel or identity, and the cleanup
+  is removed when the cleanup is done, after the `account.deleted` / `org.frozen` audits (at-least-once); a crash in between leaves no dangling sentinel or identity, and the cleanup
   is resumed by `delete_account` (which still answers "account not found") or the system sweep `finish_deletions`
   (Query GSI1 `ACCTDEL`). Until then the dead person's memberships exist: `set_role` counts only live owners and
-  adds a ConditionCheck that a remaining owner's profile is still live; `is_frozen`/invite/accept see the old
+  adds ConditionChecks that the target's and a remaining owner's profiles are still live; `is_frozen`/invite/accept see the old
   `owner_count` until the cleanup runs (documented window).
 - `accept_invitation`: Tx = update `INVTOK#h` set `accepted_at` with condition `attribute_not_exists(accepted_at) AND
   expires_at > :now AND email_exact = :caller_exact`; ConditionCheck tenant meta `owner_count > :0` (frozen org refuses

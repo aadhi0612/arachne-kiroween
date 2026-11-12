@@ -73,3 +73,65 @@ def test_item_session_create_between_core_and_cleanup_is_refused(item_store):
     fired = _before_first(item_store, _is_cleanup, create)
     acc.delete_account(a.id)
     assert fired == [True] and h.session_text(a.id) == "[[], []]"
+
+
+class Crash(Exception):
+    pass
+
+
+def _crash_first_cleanup(store):
+    real, crashed = store.items.transact, []
+
+    def transact(actions, token=None):
+        if not crashed and _is_cleanup(actions):
+            crashed.append(True)
+            raise Crash()
+        return real(actions, token)
+
+    store.items.transact = transact
+    return crashed
+
+
+def test_item_lookup_refuses_a_dead_persons_session_while_cleanup_is_pending(item_store):
+    """After the deletion core, before the cleanup (crash), the session items still exist: only lookup's live-profile
+    re-check keeps them from authenticating (spec 1.3)."""
+    from remediation.accounts.sessions import hash_session_id
+    from remediation.auth import AuthError
+    from store_contract import Acc, ItemHooks, Ses, _person
+    acc, ses, h = Acc(item_store), Ses(item_store), ItemHooks("items", item_store)
+    a = _person(item_store)
+    raw, _ = ses.create(a.id)
+    _crash_first_cleanup(item_store)
+    with pytest.raises(Crash):
+        acc.delete_account(a.id)
+    assert h.session_stored(a.id, hash_session_id(raw))  # not swept yet
+    assert ses.lookup(raw) is None
+    for header in (None, a.personal_tenant_id):
+        with pytest.raises(AuthError):
+            ses.principal(a.id, header)
+
+
+def test_item_session_create_retries_a_cancelled_transaction(item_store):
+    """A concurrent profile write cancels create's live-profile Check on DynamoDB; create retries (bounded) instead of
+    surfacing TransactionConflict, and gives up with Busy."""
+    from remediation.store.errors import Busy, TransactionConflict
+    from store_contract import Ses, _person
+    ses, a = Ses(item_store), _person(item_store)
+    real, calls = item_store.items.transact, []
+
+    def flaky(limit):
+        def transact(actions, token=None):
+            if any(a.key.pk.startswith("SESS#") for a in actions):
+                calls.append(True)
+                if len(calls) <= limit:
+                    raise TransactionConflict(["TransactionConflict", None, None])
+            return real(actions, token)
+        return transact
+
+    item_store.items.transact = flaky(2)
+    raw, _ = ses.create(a.id)
+    assert len(calls) == 3 and ses.lookup(raw) is not None
+    calls.clear()
+    item_store.items.transact = flaky(1000)
+    with pytest.raises(Busy):
+        ses.create(a.id)

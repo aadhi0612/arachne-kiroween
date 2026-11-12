@@ -231,6 +231,55 @@ def test_item_owner_demotion_re_checks_when_the_other_owner_is_deleted_after_its
     assert fired and h.role(t, a) == "owner"
 
 
+def test_item_deletion_audit_survives_a_crash_before_the_marker_is_removed(item_store):
+    """The audit events are written before the deletion marker is removed: a crash in between keeps them, and the
+    sweep then finishes (at-least-once audit, never lost)."""
+    from remediation.store import keys
+    from remediation.store.items import Update
+    from remediation.store.scopes import SystemScope
+    from store_contract import Acc, ItemHooks, _org_with
+    store = item_store
+    acc, h = Acc(store), ItemHooks("items", store)
+    t, owner, (victim,) = _org_with(acc, ["admin"])
+    real, crashed = store.items.write, []
+
+    def write(action):
+        if not crashed and isinstance(action, Update) and any(getattr(op, "attr", None) == "GSI1PK" for op in action.ops) \
+                and action.key.pk == f"A#{victim}":
+            crashed.append(True)
+            raise Crash()
+        return real(action)
+
+    store.items.write = write
+    with pytest.raises(Crash):
+        acc.delete_account(victim)
+    actions = lambda: [a for a, _ in h.audit_rows(f"account:{victim}", [])]  # noqa: E731
+    assert "account.deleted" in actions() and "org.frozen" in actions()  # its personal org
+    assert store.bind(SystemScope("deletions")).accounts.finish_deletions() >= 1
+    assert "GSI1PK" not in store.items.get(keys.account_profile_key(victim))
+    assert actions().count("account.deleted") >= 1 and h.memberships(victim) == {}
+
+
+def test_item_promotion_re_checks_that_the_target_is_still_live(item_store):
+    """A deletion core landing between set_role's read and its transaction must not let a deleted person be promoted
+    (the target's live profile is checked in the same transaction)."""
+    from remediation.accounts.store import AccountError
+    from store_contract import Acc, ItemHooks, _org_with
+    store = item_store
+    acc, h = Acc(store), ItemHooks("items", store)
+    t, a, (b,) = _org_with(acc, ["admin"])
+
+    def delete_b_core_only():
+        _crash_cleanup(store)
+        with pytest.raises(Crash):
+            acc.delete_account(b)
+
+    fired = _interpose(store, lambda acts: len(acts) >= 3 and acts[0].key.sk == f"MEM#{b}", delete_b_core_only)
+    with pytest.raises(AccountError):
+        acc.set_role(t, a, b, "owner")
+    assert fired and h.role(t, b) == "admin"
+
+
 def test_item_delete_core_over_one_transaction_fails_closed(item_store):
     """Only the identities are bounded by one transaction (3 items each): 33 linked identities refuse deletion with
     StoreError before any write, and the account stays whole."""
