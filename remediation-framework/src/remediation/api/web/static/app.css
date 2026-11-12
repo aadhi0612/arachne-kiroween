@@ -1,0 +1,95 @@
+/* Arachne shared stylesheet: public marketing site + signed-in work app. One file, no build step. */
+:root{
+  --bg:#0b0d12;--fg:#e6e8ee;--mut:#8a91a3;--card:#141720;--card2:#191c26;--line:#262b38;
+  --acc:#6ea8fe;--acc2:#9b7bff;--ok:#4cc38a;--bad:#ef6a6a;--warn:#e5b94e;--thread:#4a5368;
+}
+@media (prefers-color-scheme:light){
+  :root{--bg:#f6f7fb;--fg:#15171c;--mut:#5a6275;--card:#fff;--card2:#f1f2f6;--line:#dde1e8;
+    --acc:#1f5fd1;--acc2:#6a3fd1;--ok:#14804a;--bad:#c23333;--warn:#9a6b00;--thread:#b8bdca;}
+}
+*{box-sizing:border-box}
+html,body{margin:0;padding:0}
+body{background:var(--bg);color:var(--fg);font:15px/1.5 -apple-system,system-ui,"Segoe UI",Roboto,sans-serif;min-height:100vh}
+a{color:var(--acc);text-decoration:none}
+h1,h2,h3{line-height:1.15;margin:0 0 .4em}
+p{margin:0 0 1em}
+.mut{color:var(--mut)}
+.wrap{max-width:1100px;margin:0 auto;padding:0 20px}
+button,input,select,textarea{font:inherit}
+input,select,textarea{background:var(--card);color:var(--fg);border:1px solid var(--line);border-radius:6px;padding:8px 10px}
+button{cursor:pointer;border-radius:6px;border:1px solid var(--line);background:var(--card2);color:var(--fg);padding:8px 14px}
+button.primary{background:linear-gradient(135deg,var(--acc),var(--acc2));color:#fff;border:0}
+button.danger{border-color:var(--bad);color:var(--bad);background:transparent}
+button:disabled{opacity:.5;cursor:not-allowed}
+.pill{display:inline-block;padding:2px 9px;border-radius:999px;border:1px solid var(--line);font-size:12px}
+.pill.ok,.pill.verified,.pill.approved,.pill.done{color:var(--ok);border-color:var(--ok)}
+.pill.bad,.pill.failed,.pill.error,.pill.rejected,.pill.dead{color:var(--bad);border-color:var(--bad)}
+.pill.warn,.pill.needs_approval,.pill.pending,.pill.unverifiable,.pill.queued,.pill.running{color:var(--warn);border-color:var(--warn)}
+.card{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:18px}
+table{width:100%;border-collapse:collapse}
+th,td{padding:8px 10px;border-bottom:1px solid var(--line);text-align:left;vertical-align:top;font-size:14px}
+th{color:var(--mut);font-weight:500}
+tr.click{cursor:pointer}
+tr.click:hover{background:rgba(110,168,254,.08)}
+pre{background:var(--card2);border:1px solid var(--line);border-radius:8px;padding:10px;overflow:auto;max-height:320px;font-size:12.5px}
+.row{display:flex;gap:10px;flex-wrap:wrap;align-items:center}
+.grid4{display:grid;grid-template-columns:repeat(4,1fr);gap:14px}
+.grid2{display:grid;grid-template-columns:1fr 1fr;gap:14px}
+@media (max-width:860px){.grid4{grid-template-columns:1fr 1fr}.grid2{grid-template-columns:1fr}}
+@media (max-width:520px){.grid4{grid-template-columns:1fr}}
+
+/* ---- spider / web motif (placeholder, pure SVG/CSS, no external assets) ---- */
+.web-bg{position:absolute;inset:0;overflow:hidden;z-index:0;pointer-events:none;opacity:.5}
+.web-bg svg{width:100%;height:100%}
+.web-bg .strand{stroke:var(--thread);stroke-width:1;fill:none;opacity:.55}
+.spider{display:inline-block;width:46px;height:46px}
+.spider .body{fill:var(--acc2)}
+.spider .leg{stroke:var(--fg);stroke-width:2;fill:none;opacity:.8}
+@media (prefers-reduced-motion:no-preference){
+  .spider{animation:bob 3.2s ease-in-out infinite}
+}
+@keyframes bob{0%,100%{transform:translateY(0)}50%{transform:translateY(4px)}}
+
+/* ---- public marketing page ---- */
+.topbar{display:flex;align-items:center;gap:18px;padding:16px 0}
+.brand{display:flex;align-items:center;gap:10px;font-weight:700;font-size:18px}
+.topbar nav{display:flex;gap:18px;margin-left:auto;align-items:center}
+.topbar nav a{color:var(--mut)}
+.topbar nav a:hover{color:var(--fg)}
+.cta{padding:9px 16px;border-radius:7px}
+.hero{position:relative;padding:72px 0 56px;text-align:center}
+.hero h1{font-size:clamp(32px,6vw,56px);margin-bottom:.3em}
+.hero p.lead{font-size:18px;color:var(--mut);max-width:620px;margin:0 auto 1.6em}
+.hero .ctas{display:flex;gap:12px;justify-content:center;flex-wrap:wrap}
+.scene{padding:64px 0;border-top:1px solid var(--line)}
+.scene h2{font-size:28px}
+.steps{display:grid;grid-template-columns:repeat(4,1fr);gap:16px;margin-top:28px}
+@media (max-width:860px){.steps{grid-template-columns:1fr 1fr}}
+@media (max-width:520px){.steps{grid-template-columns:1fr}}
+.step{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:20px;position:relative}
+.step .n{font-size:12px;color:var(--mut);letter-spacing:.08em;text-transform:uppercase}
+.plans{display:grid;grid-template-columns:repeat(4,1fr);gap:16px;margin-top:28px}
+@media (max-width:860px){.plans{grid-template-columns:1fr 1fr}}
+@media (max-width:520px){.plans{grid-template-columns:1fr}}
+.plan{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:20px;display:flex;flex-direction:column;gap:10px}
+.plan .price{font-size:26px;font-weight:700}
+.plan .price small{font-size:13px;color:var(--mut);font-weight:400}
+.plan ul{margin:0;padding-left:18px;color:var(--mut);font-size:13px}
+.footer{padding:40px 0;border-top:1px solid var(--line);color:var(--mut);font-size:13px;text-align:center}
+
+/* ---- signed-in app shell ---- */
+header.app{display:flex;gap:16px;align-items:center;padding:12px 20px;border-bottom:1px solid var(--line)}
+header.app b{font-size:15px}
+header.app nav{display:flex;gap:4px}
+header.app nav button{background:none;border:0;color:var(--mut);padding:6px 10px}
+header.app nav button.on{color:var(--fg);border-bottom:2px solid var(--acc)}
+header.app .meter{font-size:12.5px;color:var(--mut)}
+main.app{padding:22px;max-width:1100px;margin:0 auto}
+.banner{padding:10px 20px;font-size:13.5px}
+.banner.warn{background:#5a4300;color:#fff}
+.banner.bad{background:#5a1f1f;color:#fff}
+.modal-bg{position:fixed;inset:0;background:rgba(0,0,0,.55);display:flex;align-items:center;justify-content:center;z-index:50}
+.modal{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:24px;max-width:420px;width:90%}
+.modal h3{margin-top:0}
+.modal .opt{display:block;width:100%;text-align:left;margin:8px 0;padding:10px 12px}
+.empty{color:var(--mut);padding:30px 0;text-align:center}

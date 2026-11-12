@@ -1,0 +1,262 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Arachne — Work mode</title>
+<link rel="stylesheet" href="/static/app.css">
+</head>
+<body>
+<header class="app">
+  <!-- PLACEHOLDER: swap for real media when available -->
+  <svg class="spider" viewBox="0 0 48 48" aria-hidden="true" style="width:28px;height:28px">
+    <circle class="body" cx="24" cy="26" r="7"/><circle class="body" cx="24" cy="16" r="4"/>
+    <g class="leg"><path d="M18 23 L4 16 M18 23 L4 28 M18 23 L8 36"/><path d="M30 23 L44 16 M30 23 L44 28 M30 23 L40 36"/></g>
+  </svg>
+  <b>Arachne</b>
+  <nav id="nav"></nav>
+  <span style="flex:1"></span>
+  <span id="meter" class="meter"></span>
+  <span id="who" class="mut" style="margin-left:10px"></span>
+  <button id="logout" class="danger" style="margin-left:10px">Sign out</button>
+</header>
+<div id="banner"></div>
+<main class="app" id="main"></main>
+<div id="modalRoot"></div>
+<script>
+// All dynamic/untrusted text (repo names, advisory text, messages) is set via textContent/DOM nodes only.
+const $ = s => document.querySelector(s);
+function h(tag, attrs = {}, ...kids) {
+  const e = document.createElement(tag);
+  for (const [k, v] of Object.entries(attrs)) {
+    if (k === 'class') e.className = v;
+    else if (k.startsWith('on')) e.addEventListener(k.slice(2), v);
+    else e.setAttribute(k, v);
+  }
+  for (const c of kids.flat()) e.append(c instanceof Node ? c : document.createTextNode(c ?? ''));
+  return e;
+}
+const pill = t => h('span', { class: 'pill ' + t }, t);
+
+let csrf = '';
+let me = null;
+const prCache = {}; // job_id -> {url, number} opened this session (TODO: persist server-side once a PR-history store exists)
+
+class ApiError extends Error {
+  constructor(status, body) { super(body.error || ('http_' + status)); this.status = status; this.body = body; }
+}
+
+async function api(path, opt = {}) {
+  const method = (opt.method || 'GET').toUpperCase();
+  const headers = { 'content-type': 'application/json', ...(opt.headers || {}) };
+  if (method !== 'GET' && method !== 'HEAD') headers['x-csrf-token'] = csrf;
+  const r = await fetch(path, { ...opt, headers, credentials: 'same-origin' });
+  if (r.status === 401) { location.href = '/auth/login'; throw new Error('unauthenticated'); }
+  let body = {};
+  try { body = await r.json(); } catch (_) { /* empty body (204) */ }
+  if (!r.ok) throw new ApiError(r.status, body || {});
+  return body;
+}
+
+function fmtDate(iso) { try { return new Date(iso).toLocaleDateString(undefined, { year: 'numeric', month: 'short', day: 'numeric' }); } catch (_) { return iso; } }
+
+// ---- 402 / quota-exhausted panel: upgrade, request more, or wait (per the product spec)
+function showQuotaModal(body) {
+  const close = () => modalRoot.replaceChildren();
+  const modalRoot = $('#modalRoot');
+  const resets = body.resets_at ? fmtDate(body.resets_at) : 'next month';
+  modalRoot.replaceChildren(h('div', { class: 'modal-bg', onclick: e => { if (e.target === e.currentTarget) close(); } },
+    h('div', { class: 'modal' },
+      h('h3', {}, "You're out of free uses"),
+      h('p', { class: 'mut' }, `Your monthly allowance resets on ${resets}. Until then you can:`),
+      h('button', { class: 'opt primary', style: 'color:#fff', onclick: async () => {
+        try { const s = await api('/v1/billing/checkout', { method: 'POST', body: JSON.stringify({ plan_code: 'weaver' }) }); location.href = s.url; }
+        catch (e) { if (e instanceof ApiError && e.status === 409) alert('Payments are not enabled yet. Use "Request more uses" or wait for reset.'); else alert(e.message); }
+      } }, 'Upgrade plan'),
+      h('button', { class: 'opt', onclick: async () => {
+        const msg = prompt('Tell us why you need more uses this month:');
+        if (!msg) return;
+        try { await api('/v1/usage/requests', { method: 'POST', body: JSON.stringify({ message: msg }) }); alert('Request sent. An admin will review it.'); close(); }
+        catch (e) { alert(e.body && e.body.error === 'request_pending' ? 'You already have a pending request.' : e.message); }
+      } }, 'Request more uses'),
+      h('button', { class: 'opt', onclick: close }, `Wait until ${resets}`)
+    )));
+}
+
+async function guarded(fn) {
+  try { await fn(); }
+  catch (e) {
+    if (e instanceof ApiError && (e.body.error === 'quota_exhausted' || e.body.error === 'payments_not_enabled')) showQuotaModal(e.body);
+    else if (e instanceof ApiError) alert(e.body.error ? e.body.error + (e.body.detail ? ': ' + e.body.detail : '') : e.message);
+    else if (e.message !== 'unauthenticated') alert(e.message);
+  }
+}
+
+// ---- tabs
+const TABS = { dashboard: renderDashboard, connect: renderConnect };
+let tab = 'dashboard';
+function paintNav() {
+  $('#nav').replaceChildren(...Object.keys(TABS).map(k =>
+    h('button', { class: tab === k ? 'on' : '', onclick: () => go(k) }, k[0].toUpperCase() + k.slice(1))));
+}
+function go(k, arg) {
+  tab = k; paintNav();
+  $('#main').replaceChildren(h('p', { class: 'mut' }, 'Loading...'));
+  guarded(() => TABS[k](arg));
+}
+
+async function refreshMeter() {
+  try {
+    const u = await api('/v1/usage');
+    $('#meter').textContent = `${u.consumed} of ${u.allowance} used this month (resets ${fmtDate(u.resets_at)})`;
+  } catch (_) { $('#meter').textContent = ''; }
+}
+
+// ---- Dashboard: connected repos, recent findings, recent jobs/PRs, usage
+async function renderDashboard() {
+  const [projects, findings, jobs] = await Promise.all([api('/api/projects'), api('/api/findings'), api('/api/jobs')]);
+  const recentFindings = findings.slice(0, 5);
+  const recentJobs = jobs.slice(0, 5);
+  $('#main').replaceChildren(
+    h('h3', {}, 'Connected repos'),
+    projects.length ? h('table', {},
+      h('tr', {}, ['Name', 'Repo', ''].map(x => h('th', {}, x))),
+      ...projects.map(p => h('tr', {},
+        h('td', {}, p.name), h('td', {}, p.repo),
+        h('td', {}, h('button', { onclick: () => go('findings_project', p) }, 'Findings')))))
+      : h('p', { class: 'empty' }, 'No repos connected yet. ', h('a', { href: '#', onclick: e => { e.preventDefault(); go('connect'); } }, 'Connect one')),
+    h('h3', {}, 'Recent findings'),
+    recentFindings.length ? h('table', {},
+      h('tr', {}, ['Project', 'Package', 'Advisory', 'KEV'].map(x => h('th', {}, x))),
+      ...recentFindings.map(f => h('tr', {}, h('td', {}, f.project_name), h('td', {}, f.package), h('td', {}, f.advisory), h('td', {}, f.kev ? 'yes' : ''))))
+      : h('p', { class: 'empty' }, 'No findings yet. Scan a connected repo to look for vulnerable dependencies.'),
+    h('h3', {}, 'Recent jobs & PRs'),
+    recentJobs.length ? h('table', {},
+      h('tr', {}, ['Job', 'Status', 'Outcome', 'PR', 'Created'].map(x => h('th', {}, x))),
+      ...recentJobs.map(j => h('tr', { class: 'click', onclick: () => go('job', j.id) },
+        h('td', {}, j.id.slice(0, 8)), h('td', {}, pill(j.status)), h('td', {}, j.outcome ? pill(j.outcome) : ''),
+        h('td', {}, prCache[j.id] ? h('a', { href: prCache[j.id].url, target: '_blank' }, '#' + prCache[j.id].number) : ''),
+        h('td', {}, j.created_at))))
+      : h('p', { class: 'empty' }, 'No fixes run yet.'));
+}
+
+// ---- Connect repo
+async function renderConnect() {
+  const name = h('input', { placeholder: 'display name', id: 'c-name' });
+  const repo = h('input', { placeholder: 'org/repo', id: 'c-repo' });
+  const err = h('p', { class: 'mut' }, '');
+  $('#main').replaceChildren(
+    h('h3', {}, 'Connect a repository'),
+    h('p', { class: 'mut' }, 'Arachne only reads code until you allow it to open a pull request.'),
+    h('div', { class: 'card', style: 'max-width:420px' },
+      h('div', { class: 'row', style: 'flex-direction:column;align-items:stretch' }, name, repo),
+      h('div', { class: 'row', style: 'margin-top:12px' },
+        h('button', { class: 'primary', style: 'color:#fff', onclick: async () => {
+          err.textContent = '';
+          try { await api('/api/projects', { method: 'POST', body: JSON.stringify({ name: name.value || repo.value, repo: repo.value }) }); go('dashboard'); }
+          catch (e) {
+            if (e instanceof ApiError && (e.body.error === 'quota_exhausted' || e.body.error === 'payments_not_enabled')) { showQuotaModal(e.body); return; }
+            err.textContent = e instanceof ApiError ? (e.body.error || e.message) : e.message;
+          }
+        } }, 'Connect')),
+      err));
+}
+
+// ---- Findings for one project
+async function renderFindingsProject(project) {
+  const scanBtn = h('button', { class: 'primary', style: 'color:#fff', onclick: async () => {
+    try { const findings = await api(`/api/projects/${project.id}/scan`, { method: 'POST' }); paintFindings(findings); }
+    catch (e) { if (e instanceof ApiError && (e.body.error === 'quota_exhausted' || e.body.error === 'payments_not_enabled')) showQuotaModal(e.body); else throw e; }
+  } }, 'Scan now');
+  const body = h('div', {}, h('p', { class: 'mut' }, 'Scans and suggestions are always free; fixing consumes a monthly use only when a PR is opened.'));
+  function paintFindings(findings) {
+    body.replaceChildren(
+      findings.length ? h('table', {},
+        h('tr', {}, ['Package', 'Version', 'Advisory', 'Fix', 'KEV', 'EPSS', ''].map(x => h('th', {}, x))),
+        ...findings.map(f => h('tr', {},
+          h('td', {}, f.package), h('td', {}, f.version), h('td', {}, f.advisory),
+          h('td', {}, f.fix_state === 'fixed' ? (f.fixed_versions || []).join(', ') : pill('no_fix_known')),
+          h('td', {}, f.kev ? 'yes' : ''), h('td', {}, String(f.epss)),
+          h('td', {}, f.fix_state === 'fixed' ? h('button', { class: 'primary', style: 'color:#fff', onclick: () => guarded(() => fixThis(project.id)) }, 'Fix this') : ''))))
+        : h('p', { class: 'empty' }, 'No vulnerable dependencies found.'));
+  }
+  $('#main').replaceChildren(
+    h('button', { onclick: () => go('dashboard') }, '< back'),
+    h('h3', {}, 'Findings — ' + project.name), scanBtn, body);
+  await guarded(async () => paintFindings(await api('/api/findings').then(fs => fs.filter(f => f.project_id === project.id))));
+}
+
+async function fixThis(projectId) {
+  const { job_id } = await api('/api/jobs', { method: 'POST', body: JSON.stringify({ project_id: projectId, idempotency_key: projectId + ':' + Date.now() }) });
+  go('job', job_id);
+}
+
+// ---- Job status / approvals / PR confirmation
+async function renderJob(jobId) {
+  const j = await api('/api/jobs/' + jobId);
+  const r = j.result || {};
+  const actions = [];
+  if (r.outcome === 'needs_approval')
+    actions.push(
+      h('button', { class: 'primary', style: 'color:#fff', onclick: () => guarded(() => decide(jobId, 'major_bump', true)) }, 'Approve major bump'),
+      h('button', { class: 'danger', onclick: () => guarded(() => decide(jobId, 'major_bump', false)) }, 'Reject'));
+  if (r.outcome === 'verified' && !prCache[jobId])
+    actions.push(
+      h('button', { class: 'primary', style: 'color:#fff', onclick: () => guarded(() => decide(jobId, 'open_pr', true)) }, 'Approve PR'),
+      h('button', { class: 'danger', onclick: () => guarded(() => decide(jobId, 'open_pr', false)) }, 'Reject'),
+      h('button', { onclick: () => guarded(() => openPr(jobId)) }, 'Open PR'));
+  const prBanner = prCache[jobId]
+    ? h('div', { class: 'card', style: 'border-color:var(--ok)' }, h('h3', { style: 'color:var(--ok)' }, 'Pull request opened'),
+        h('p', {}, h('a', { href: prCache[jobId].url, target: '_blank' }, prCache[jobId].url)))
+    : '';
+  $('#main').replaceChildren(
+    h('button', { onclick: () => go('dashboard') }, '< back'),
+    h('h3', {}, 'Job ' + jobId.slice(0, 8), ' ', pill(j.status)), prBanner,
+    r.outcome ? h('p', {}, 'Outcome: ', pill(r.outcome), ' — confidence: ' + (r.confidence ?? '-')) : h('p', { class: 'mut' }, 'Still running — this refreshes every few seconds.'),
+    h('h3', {}, 'Plan'),
+    (r.plan || []).length ? h('table', {}, ...( r.plan||[] ).map(p => h('tr', {}, h('td', {}, p.package), h('td', {}, p.current + ' -> ' + (p.chosen || '-')), h('td', {}, pill(p.status)))))
+      : h('p', { class: 'mut' }, '(none yet)'),
+    h('h3', {}, 'Gates'),
+    (r.gates || []).length ? h('table', {}, ...(r.gates||[]).map(g => h('tr', {}, h('td', {}, g.name), h('td', {}, pill(g.status)), h('td', {}, g.summary))))
+      : h('p', { class: 'mut' }, '(none yet)'),
+    h('h3', {}, 'Diff'), h('pre', {}, r.diff || '(none)'),
+    h('div', { class: 'row' }, ...actions));
+  if (!['done', 'dead', 'failed'].includes(j.status) && !prCache[jobId]) setTimeout(() => { if (tab === 'job' && currentJob === jobId) renderJob(jobId); }, 2500);
+}
+let currentJob = null;
+function goJob(id) { currentJob = id; return renderJob(id); }
+TABS.job = goJob;
+TABS.findings_project = renderFindingsProject;
+
+async function decide(jobId, kind, approve) {
+  await api(`/api/approvals/${jobId}/${kind}`, { method: 'POST', body: JSON.stringify({ approve }) });
+  await renderJob(jobId);
+}
+async function openPr(jobId) {
+  const pr = await api(`/api/jobs/${jobId}/open-pr`, { method: 'POST' });
+  prCache[jobId] = pr;
+  await renderJob(jobId);
+  refreshMeter();
+}
+
+// ---- boot
+(async function boot() {
+  try {
+    const r = await fetch('/auth/me', { credentials: 'same-origin' });
+    if (r.status !== 200) { location.href = '/auth/login'; return; }
+    csrf = r.headers.get('x-csrf-token') || '';
+    me = await r.json();
+    $('#who').textContent = me.account.display_name || me.account.email;
+    $('#logout').onclick = async () => { await api('/auth/logout', { method: 'POST' }); location.href = '/'; };
+    paintNav();
+    refreshMeter();
+    go('dashboard');
+  } catch (e) { location.href = '/auth/login'; }
+  fetch('/readyz').then(r => r.json()).then(j => {
+    if (j.data && j.data.stale) $('#banner').replaceChildren(h('div', { class: 'banner warn' },
+      'Vulnerability data is stale or never synced - fixes use last-good data. ' + JSON.stringify(Object.keys(j.data.sources || {}))));
+  }).catch(() => {});
+})();
+</script>
+</body>
+</html>
