@@ -32,6 +32,8 @@ class VulnStore:
         self.kev = kev or set()
         self.epss = epss or {}
         self.providers = providers or []
+        self._by_id: dict[str, Advisory] = {}     # id and every alias (upper-cased) -> advisory
+        self._feed: list[Advisory] | None = None  # (modified, id)-ordered view, rebuilt lazily after add()
         for a in advisories:
             self.add(a)
 
@@ -42,6 +44,10 @@ class VulnStore:
             raise LicenseError(f"{a.id}: licence {a.license!r} not allowed")
         for af in a.affected:
             self._idx[(_norm_eco(af.ecosystem), af.name)].append(a)
+        self._by_id[a.id.upper()] = a
+        for al in a.aliases:
+            self._by_id.setdefault(al.upper(), a)
+        self._feed = None
 
     @classmethod
     def load(cls, kb: Path, providers: list | None = None, synced_dir: Path | None = None) -> "VulnStore":
@@ -71,6 +77,25 @@ class VulnStore:
                 if a.id not in seen:
                     seen.add(a.id); out.append(a)
         return out
+
+    def get(self, advisory_id: str) -> Advisory | None:
+        """By id or any alias (CVE/GHSA/OSV), case-insensitive."""
+        return self._by_id.get((advisory_id or "").strip().upper())
+
+    def by_package(self, ecosystem: str, package: str) -> list[Advisory]:
+        """Every local advisory naming this package (no live providers, no version filter)."""
+        eco = _norm_eco(ecosystem)
+        out, seen = [], set()
+        for a in self._idx.get((eco, norm_name(eco, package)), []):
+            if a.id not in seen:
+                seen.add(a.id); out.append(a)
+        return out
+
+    def feed(self) -> list[Advisory]:
+        """All advisories ordered by (modified, id): a stable order for cursor paging."""
+        if self._feed is None:
+            self._feed = sorted(self.all_advisories(), key=lambda a: (a.modified, a.id))
+        return self._feed
 
     def lookup(self, ecosystem: str, package: str, version: str) -> list[Match]:
         eco = _norm_eco(ecosystem)

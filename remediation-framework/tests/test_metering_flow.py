@@ -346,7 +346,7 @@ def test_mcp_submit_is_metered_and_quota_is_a_structured_tool_error(w):
 
     def call():
         r = w.mcp.post("/mcp", headers=h, json={"jsonrpc": "2.0", "id": 1, "method": "tools/call",
-                                                "params": {"name": "run_evidence", "arguments": {"project_id": pid, "idempotency_key": uuid.uuid4().hex}}})
+                                                "params": {"name": "fix_submit", "arguments": {"project_id": pid, "idempotency_key": uuid.uuid4().hex}}})
         assert r.status_code == 200, r.text
         return r.json()["result"]
 

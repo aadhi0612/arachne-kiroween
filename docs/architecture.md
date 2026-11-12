@@ -10,7 +10,7 @@ flowchart LR
     GH[GitHub webhooks] -->|HMAC-signed| API
   end
   API[API / Workbench] --> PG[(Postgres: RLS per tenant, queue, approvals, hash-chained audit)]
-  MCP[MCP server: find_affected, propose_version, run_evidence, open_pr] --> PG
+  MCP[MCP server, account-authenticated: advisories_latest, advisories_search, advisory_explain, repos_affected, propose_version, job_status, fix_submit, pr_open] --> PG
   PG --> W[Worker: claim w/ per-tenant cap, lease, retries]
   W --> PIPE
   subgraph PIPE[Orchestrated pipeline - orchestrator holds all credentials]

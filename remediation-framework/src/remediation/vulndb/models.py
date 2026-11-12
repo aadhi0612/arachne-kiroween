@@ -31,6 +31,8 @@ class Advisory:
     attribution: str = ""
     verification: str = "unverified"
     details: str = ""
+    modified: str = ""               # OSV `modified` (RFC 3339); "" when the record has none
+    references: list[str] = field(default_factory=list)
 
     @staticmethod
     def from_osv(d: dict, source: str, license: str, attribution: str, verification: str = "unverified") -> "Advisory":
@@ -44,8 +46,9 @@ class Advisory:
             aff.append(Affected(pkg.get("ecosystem", ""), norm_name(pkg.get("ecosystem", ""), pkg.get("name", "")),
                                 ranges, a.get("versions", [])))
         sev = (d.get("database_specific") or {}).get("severity", "UNKNOWN")
+        refs = [r["url"] for r in d.get("references", []) if isinstance(r, dict) and r.get("url")]
         return Advisory(d["id"], d.get("aliases", []), d.get("summary", ""), aff, sev, source, license,
-                        attribution, verification, d.get("details", ""))
+                        attribution, verification, d.get("details", ""), str(d.get("modified") or ""), refs)
 
 
 def norm_name(ecosystem: str, name: str) -> str:

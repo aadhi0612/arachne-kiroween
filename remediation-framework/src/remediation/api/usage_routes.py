@@ -14,7 +14,7 @@ from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 
 from ..auth import USAGE_ADMIN, AuthError, Principal
-from ..metering.entitlements import QUOTA_CODES, Decision
+from ..metering.entitlements import Decision, refusal_body
 from ..metering.ledger import NoPendingRequest, RequestPending
 
 
@@ -28,12 +28,8 @@ class UsageDecisionIn(BaseModel):
 
 
 def denied_response(d: Decision) -> JSONResponse:
-    if d.code in QUOTA_CODES:
-        resets = d.detail.get("resets_at")
-        return JSONResponse({"error": d.code, "resets_at": resets.isoformat() if resets else None,
-                             "options": list(d.detail.get("options", ["upgrade", "request_more", "wait"]))}, 402)
-    # limits keep their numbers and ways forward; ids (tenant_id) stay out of the body
-    return JSONResponse({"error": d.code, **{k: d.detail[k] for k in ("limit", "used", "plan", "feature", "options") if k in d.detail}}, 403)
+    body, status = refusal_body(d)
+    return JSONResponse(body, status)
 
 
 def usage_router(svc, authenticate: Callable[[Request], Principal]) -> APIRouter:
