@@ -154,12 +154,18 @@ class Service:
             jid, created = self.q.enqueue(tenant, project_id, idempotency_key, params, account_id=account_id)
         else:
             account_id = str(account_id); params["account_id"] = account_id
-            existing = self.q.find(tenant, idempotency_key)
-            if existing: return existing, False          # idempotent retry: no second reservation
+            # Authorisation first: an idempotency hit must not reveal a key's existence to a caller who is not
+            # allowed to submit here (non-member, frozen org). Only a quota refusal falls through to the
+            # idempotent-retry lookup, since retrying an already-accepted job costs nothing.
             try: self.require(account_id, "submit_job", tenant)
             except Denied as e:     # a re-run's quota is settled by the transfer; membership/frozen still refuse
+                if e.decision.code in QUOTA_CODES:
+                    existing = self.q.find(tenant, idempotency_key)
+                    if existing: return existing, False
                 if supersedes is None or e.decision.code not in QUOTA_CODES:
                     obs.QUOTA_REFUSALS.labels(e.decision.code).inc(); raise
+            existing = self.q.find(tenant, idempotency_key)
+            if existing: return existing, False          # idempotent retry: no second reservation
             new_id = str(uuid.uuid4())
             try:
                 if supersedes is None: self.ledger.reserve(account_id, new_id)

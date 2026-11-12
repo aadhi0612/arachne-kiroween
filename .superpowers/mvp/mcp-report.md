@@ -47,7 +47,6 @@ Branch `feature/accounts-billing-scm-ui`. Code: `remediation-framework/src/remed
   is a follow-up.
 - `approval_decide` over MCP is not built (spec Q3). Approvals stay in the web UI by design.
 - AgentCore Gateway, interceptor and `_ctx` signing are phase 2 and were not attempted.
-- Failed-auth attempts are not rate-limited per IP.
 - **MCP service is not deployed:** `infra-report.md` says only api and worker were deployed. Wiring
   `remediation.bootstrap:mcp_app` into the stack is still needed (compose already runs it). No infra file references
   the old scope names, so the rename breaks nothing deployed.
@@ -79,6 +78,24 @@ Branch `feature/accounts-billing-scm-ui`. Code: `remediation-framework/src/remed
   `fix_submit`.
 - **Lint and security:** `ruff check remediation-framework/src` passes. `bandit -q -r remediation-framework/src -ll`
   is clean.
+
+## Fix round (security review, single pass)
+
+- **Event loop:** `/mcp` now only does the IP check and capped body read on the loop. Auth (JWT/JWKS, membership
+  lookup) and tool dispatch run via `starlette.concurrency.run_in_threadpool`. Test
+  `test_a_slow_tool_call_does_not_block_other_requests` blocks `find_affected` in one request and requires a
+  concurrent `ping` on the same loop to succeed. Calling `handle` inline makes the test fail.
+- **Pre-auth IP limit:** reuses `auth_routes.RateLimiter` and `_client_ip` (`request.client.host`, so uvicorn needs
+  `--proxy-headers` behind a trusted proxy). The default is 120 requests a minute per IP, checked before any token
+  work, and 30 auth failures in 5 minutes lock the IP for that window. The limiter can be injected (`ip_limiter=`).
+  A test asserts that bad tokens stop reaching `validate()` once the IP is locked.
+- **Body cap:** `MCP_MAX_BODY_BYTES` defaults to 256 KiB and can also be set with `max_body=`. Content-Length is
+  checked, then the streamed byte count. Oversized bodies get 413 before parsing or auth.
+- **Audit after validation:** `_check_args` (types, maxLength 4096 default, no unknown keys) runs before the
+  `mcp.call` audit row. Invalid calls are not persisted.
+- **Idempotency vs authorisation:** `Service.submit` calls `require()` before the idempotency lookup. Only a quota
+  refusal falls back to returning an existing job, so retries still work at the quota limit. A frozen org or a
+  non-member gets the refusal, not the job id. This applies to both the web API and MCP.
 
 ## Process note
 

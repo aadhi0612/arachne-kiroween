@@ -319,3 +319,79 @@ def test_rate_limit_per_person_and_recovers(w):
     is_err, body = call(w, h, "fix_submit", client=c, project_id=pid, idempotency_key=uuid.uuid4().hex)
     assert is_err and body["error"] == "rate_limited"                          # action bucket: 1/hour
     assert usage(w, a.aid).reserved == 1                                       # the refused call reserved nothing
+
+
+# ---------------------------------------------------------------- fix round: event loop, pre-auth IP limit, body cap
+def test_a_slow_tool_call_does_not_block_other_requests(w, monkeypatch):
+    """Auth + dispatch run in the threadpool: while one call blocks in a tool, the event loop still serves others."""
+    import threading
+    a = person(w)
+    project(a)
+    entered, release, waited = threading.Event(), threading.Event(), {}
+
+    def slow(tenant, pid):
+        entered.set()
+        waited["released"] = release.wait(timeout=10)     # True only if the ping below got through while we block
+        return []
+    monkeypatch.setattr(w.svc, "find_affected", slow)
+    h = tok(w, a)
+    with TestClient(create_mcp(w.svc, TokenValidator(ISS, MCPR, jwks=w.idp.jwks()), MCPR), raise_server_exceptions=False) as c:
+        out = {}
+        t = threading.Thread(target=lambda: out.update(r=rpc(c, h, "tools/call", {"name": "repos_affected", "arguments": {}})))
+        t.start()
+        assert entered.wait(timeout=10)
+        assert rpc(c, h, "ping").json()["result"] == {}          # served on the shared loop while the tool blocks
+        release.set()
+        t.join(timeout=15)
+    assert waited["released"] is True and out["r"].status_code == 200
+
+
+class CountingValidator(TokenValidator):
+    calls = 0
+
+    def validate(self, token):
+        type(self).calls += 1
+        return super().validate(token)
+
+
+def test_bad_tokens_are_ip_rate_limited_before_any_jwt_work(w):
+    clk = Clock()
+    v = CountingValidator(ISS, MCPR, jwks=w.idp.jwks())
+    CountingValidator.calls = 0
+    c = TestClient(create_mcp(w.svc, v, MCPR, ip_limiter=RateLimiter(rate=5, per=60, max_failures=3, failure_window=300, clock=clk)),
+                   raise_server_exceptions=False)
+    bad = {"Authorization": "Bearer not.a.jwt"}
+    assert [rpc(c, bad, "ping").status_code for _ in range(3)] == [401, 401, 401]
+    r = rpc(c, bad, "ping")                                   # IP now locked out: refused before validate()
+    assert r.status_code == 429 and "Retry-After" in r.headers
+    assert rpc(c, tok(w, person(w)), "ping").status_code == 429     # even a good token from that IP, until the window ends
+    assert CountingValidator.calls == 3
+    clk.t += 301                                              # failure window over; the bucket still bounds volume
+    a = person(w)
+    assert [rpc(c, tok(w, a), "ping").status_code for _ in range(5)] == [200] * 5
+    assert rpc(c, tok(w, a), "ping").status_code == 429 and CountingValidator.calls == 8
+
+
+def test_oversized_body_is_413_and_bad_args_are_not_audited(w):
+    a = person(w)
+    h = tok(w, a)
+    c = TestClient(create_mcp(w.svc, TokenValidator(ISS, MCPR, jwks=w.idp.jwks()), MCPR, max_body=1024), raise_server_exceptions=False)
+    r = rpc(c, h, "tools/call", {"name": "job_status", "arguments": {"job_id": "x" * 2048}})
+    assert r.status_code == 413
+    assert call(w, h, "job_status", job_id="x" * 5000)[1]["error"] == "invalid_argument"            # over maxLength
+    assert call(w, h, "job_status", job_id=str(uuid.uuid4()), junk="y" * 100)[1]["error"] == "invalid_argument"
+    with w.db.tenant(a.tenant) as conn:
+        assert conn.execute(text("SELECT count(*) FROM audit_log WHERE resource='job_status'")).scalar() == 0
+    assert call(w, h, "job_status", job_id=str(uuid.uuid4())) == (True, {"error": "not_found"})     # valid: audited
+    with w.db.tenant(a.tenant) as conn:
+        assert conn.execute(text("SELECT count(*) FROM audit_log WHERE resource='job_status'")).scalar() == 1
+
+
+def test_idempotency_hit_does_not_bypass_authorisation(w, monkeypatch):
+    a = person(w)
+    pid = project(a)
+    h, key = tok(w, a), uuid.uuid4().hex
+    assert ok(w, h, "fix_submit", project_id=pid, idempotency_key=key)["created"] is True
+    monkeypatch.setattr(w.acc, "is_frozen", lambda t: True)
+    is_err, body = call(w, h, "fix_submit", project_id=pid, idempotency_key=key)
+    assert is_err and body == {"error": "org_frozen"}         # refused, the existing job id is not disclosed
