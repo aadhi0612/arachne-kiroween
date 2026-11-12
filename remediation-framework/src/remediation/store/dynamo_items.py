@@ -9,7 +9,8 @@ IdempotentParameterMismatchException -> IdempotentParameterMismatch, ValidationE
 Throttling (ProvisionedThroughputExceededException, RequestLimitExceeded, ThrottlingException, or a transaction cancelled
 only for throttling) is retried in the adapter with capped exponential backoff and full jitter, `max_attempts` calls in
 all, then raised as the port's retryable `Throttled` (a `Busy`). Every throttled request was not applied, so the retry
-is safe; a transaction retry reuses its ClientRequestToken.
+is safe; a transaction retry reuses its ClientRequestToken. TransactionInProgressException (that token's transaction is
+still being applied) takes the same path: resending the same token is idempotent.
 """
 from __future__ import annotations
 
@@ -51,7 +52,10 @@ from remediation.store.items import (
 from remediation.store.schema import TABLES, gsi_attrs, table_name
 
 _COMPARE = {Eq: "=", Ne: "<>", Lt: "<", Le: "<=", Gt: ">", Ge: ">="}
-_THROTTLE_CODES = frozenset({"ProvisionedThroughputExceededException", "RequestLimitExceeded", "ThrottlingException"})
+# TransactionInProgressException: the same ClientRequestToken is still being applied; resending it after a backoff
+# is safe (the token makes it idempotent), so it is retried like throttling and ends as Throttled (a Busy)
+_THROTTLE_CODES = frozenset({"ProvisionedThroughputExceededException", "RequestLimitExceeded", "ThrottlingException",
+                             "TransactionInProgressException"})
 _THROTTLE_REASONS = frozenset({"ThrottlingError", "ProvisionedThroughputExceeded"})
 _ACTIONS = (Put, Update, Delete, Check)
 

@@ -44,4 +44,4 @@ class ItemBackedStore:
                      accounts=ItemAccountRepo(self.items, scope, self.salt, self.clock, audit=self.audit),
                      sessions=ItemSessionRepo(self.items, scope, self.clock),
                      rate_limits=ItemRateLimiter(self.items, scope, self.clock),
-                     ledger=ItemLedger(self.items, scope, self.salt, self.clock))
+                     ledger=ItemLedger(self.items, scope, self.salt, self.clock, audit=self.audit))
