@@ -1,114 +1,337 @@
-"""MCP server (Streamable-HTTP JSON-RPC subset: initialize, tools/list, tools/call) with narrow tools.
+"""Authenticated MCP server (Streamable-HTTP JSON-RPC subset: initialize, ping, tools/list, tools/call).
 
-Controls: OAuth bearer (audience = this MCP resource), per-tool scopes, read-only by default (write tools are
-annotated and need their own scope), no token passthrough (tools call Service with the server's own
-credentials), human-approved writes (open_pr requires an approval recorded via the Workbench), and every call
-is appended to the DB audit log (hash-chained, immutable).
+Point your own MCP client at `POST <MCP_PUBLIC_URL>/mcp` with `Authorization: Bearer <access token>`; see
+docs/mcp-client-setup.md. Every request is authenticated, there is no anonymous access:
+
+- The bearer is an OAuth access token from the configured issuer (`TokenValidator`): signature, issuer, expiry and
+  `aud` = this MCP resource are checked (a Workbench token does not work here; no token passthrough).
+- The token must name a person (`account_id` claim) who is a live member of the token's tenant (`tenant_id` claim).
+  The tenant is the only organisation the call can see: every query runs under that tenant's RLS scope.
+- A tool needs its MCP scope in the token AND the person's org role must allow the underlying action (a viewer's token
+  with `mcp:fix.submit` is still refused), the same `ROLE_SCOPES` the web UI uses.
+- Action tools (`fix_submit`, `pr_open`) go through the same `Service.submit` / `Service.open_pr` as the web API, so
+  `Entitlements.can` and the usage ledger apply unchanged (1 PR = 1 use). Refusals are tool results with
+  `isError: true` and the web API's body (`{error: quota_exhausted, resets_at, options}`).
+- Per-person rate limits (all of a person's tokens share one bucket), plus a tighter bucket for action tools.
+- Every tool call is appended to the hash-chained audit log.
 """
 from __future__ import annotations
-import json, logging
+import base64, json, logging, uuid
 from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse, Response
+from sqlalchemy import text
 from .. import obs
-from ..auth import AuthError, TokenValidator, bearer_from_header, protected_resource_metadata
+from ..accounts.sessions import SessionStore
+from ..api.auth_routes import RateLimiter
+from ..auth import AuthError, Principal, TokenValidator, bearer_from_header, protected_resource_metadata
+from ..metering.entitlements import Denied, refusal_body
 from ..service import Service, NotApproved, NotFound
-from ..metering.entitlements import Denied
+from ..vulndb.models import affected_ranges, norm_name, _norm_eco
 
 log = logging.getLogger("remediation.mcp")
 PROTOCOL = "2025-06-18"
 
+ADV_READ, REPOS_READ, FIX_SUBMIT, PR_OPEN = "mcp:advisories.read", "mcp:repos.read", "mcp:fix.submit", "mcp:pr.open"
+_S, _I, _B = {"type": "string"}, {"type": "integer", "minimum": 1, "maximum": 100}, {"type": "boolean"}
+
+
+def _schema(props: dict, required=()) -> dict:
+    return {"type": "object", "properties": props, "required": list(required), "additionalProperties": False}
+
+
+# scope: needed in the token; role: needed in the person's ROLE_SCOPES for the tenant; action: metered + tighter limit
 TOOLS = {
-    "find_affected": {"scope": "mcp:find_affected", "readOnly": True, "description": "List vulnerable dependencies in a project (ecosystem+name match; explicit no_fix_known state).",
-                      "schema": {"type": "object", "properties": {"project_id": {"type": "string"}}, "required": ["project_id"]}},
-    "propose_version": {"scope": "mcp:propose_version", "readOnly": True, "description": "Deterministic lowest-safe-version proposal for one package, with rejected candidates and reasons.",
-                        "schema": {"type": "object", "properties": {"project_id": {"type": "string"}, "package": {"type": "string"}}, "required": ["project_id", "package"]}},
-    "run_evidence": {"scope": "mcp:run_evidence", "readOnly": False, "description": "Enqueue a sandboxed remediation+validation job (writes only to the job queue, never to SCM) or fetch its evidence bundle.",
-                     "schema": {"type": "object", "properties": {"project_id": {"type": "string"}, "idempotency_key": {"type": "string"}, "job_id": {"type": "string"}}}},
-    "open_pr": {"scope": "mcp:open_pr", "readOnly": False, "description": "Open the PR for a VERIFIED job. Fails unless a human approved it in the Workbench.",
-                "schema": {"type": "object", "properties": {"job_id": {"type": "string"}}, "required": ["job_id"]}},
+    "advisories_latest": {"scope": ADV_READ, "role": "findings:read", "readOnly": True,
+                          "description": "Newest advisories in the local database, ordered by (modified, id). Pass next_cursor back as since_cursor to poll for newer ones.",
+                          "schema": _schema({"since_cursor": _S, "ecosystem": _S, "limit": _I})},
+    "advisories_search": {"scope": ADV_READ, "role": "findings:read", "readOnly": True,
+                          "description": "Find advisories by id/alias (CVE, GHSA, OSV id) or by ecosystem+package; with a version, says whether it is affected and which versions fix it.",
+                          "schema": _schema({"query": _S, "ecosystem": _S, "package": _S, "version": _S, "limit": _I, "cursor": _S})},
+    "advisory_explain": {"scope": ADV_READ, "role": "findings:read", "readOnly": True,
+                         "description": "Explain one advisory: impact (KEV/EPSS), affected ranges, fix guidance, references; with project_id, this project's findings for it.",
+                         "schema": _schema({"advisory_id": _S, "project_id": _S}, ["advisory_id"])},
+    "repos_affected": {"scope": REPOS_READ, "role": "projects:read", "readOnly": True,
+                       "description": "Scan your organisation's connected projects for vulnerable dependencies (a few projects per call; page with cursor).",
+                       "schema": _schema({"project_id": _S, "kev_only": _B, "cursor": _S, "limit": {"type": "integer", "minimum": 1, "maximum": 5}})},
+    "propose_version": {"scope": REPOS_READ, "role": "projects:read", "readOnly": True,
+                        "description": "Deterministic lowest-safe-version proposal for one package in a project, with rejected candidates and reasons.",
+                        "schema": _schema({"project_id": _S, "package": _S}, ["project_id", "package"])},
+    "job_status": {"scope": REPOS_READ, "role": "jobs:read", "readOnly": True,
+                   "description": "Status, outcome, gates, chosen versions and pending approvals of a fix job.",
+                   "schema": _schema({"job_id": _S}, ["job_id"])},
+    "fix_submit": {"scope": FIX_SUBMIT, "role": "jobs:submit", "readOnly": False, "action": True,
+                   "description": "METERED. Queue a sandboxed fix job for a project (reserves one use of your monthly allowance; released again unless a PR is opened).",
+                   "schema": _schema({"project_id": _S, "idempotency_key": {"type": "string", "minLength": 8, "maxLength": 128}},
+                                     ["project_id", "idempotency_key"])},
+    "pr_open": {"scope": PR_OPEN, "role": "pr:open", "readOnly": False, "action": True,
+                "description": "METERED (1 PR = 1 use). Open the PR for a VERIFIED job. Fails unless a human approved it in the Workbench.",
+                "schema": _schema({"job_id": _S}, ["job_id"])},
 }
 
 
-def create_app(svc: Service, validator: TokenValidator, resource: str) -> FastAPI:
+class ToolError(Exception):
+    def __init__(self, code: str, **detail):
+        super().__init__(code); self.body = {"error": code, **detail}
+
+
+def create_app(svc: Service, validator: TokenValidator, resource: str, *,
+               limiter: RateLimiter | None = None, action_limiter: RateLimiter | None = None) -> FastAPI:
     app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
+    limiter = limiter or RateLimiter(rate=60, per=60.0)               # every request, per person
+    action_limiter = action_limiter or RateLimiter(rate=10, per=3600.0)  # fix_submit + pr_open, per person
+    members = SessionStore(svc.db)
 
     @app.get("/healthz")
     def healthz(): return {"status": "ok"}
 
     @app.get("/.well-known/oauth-protected-resource")
-    def prm(): return protected_resource_metadata(resource, validator.issuer, sorted(t["scope"] for t in TOOLS.values()))
+    def prm(): return protected_resource_metadata(resource, validator.issuer, sorted({t["scope"] for t in TOOLS.values()}))
 
     @app.get("/metrics")
     def metrics(): return Response(obs.metrics_text(), media_type="text/plain; version=0.0.4")
 
-    def err(id_, code, msg, status=200): return JSONResponse({"jsonrpc": "2.0", "id": id_, "error": {"code": code, "message": msg}}, status)
+    def reply(id_, result): return JSONResponse({"jsonrpc": "2.0", "id": id_, "result": result})
+    def err(id_, code, msg, status=200, headers=None): return JSONResponse({"jsonrpc": "2.0", "id": id_, "error": {"code": code, "message": msg}}, status, headers=headers)
+    def tool_err(id_, body): return reply(id_, {"isError": True, "content": [{"type": "text", "text": json.dumps(body, default=str)}]})
+
+    def authenticate(request: Request) -> tuple[Principal, frozenset]:
+        """Token -> person -> live membership of the token's tenant. Returns the principal and the person's role scopes."""
+        p = validator.validate(bearer_from_header(request.headers.get("authorization")))
+        if p.account_id is None: raise AuthError("token is not tied to an account (no account claim)")
+        role_scopes = members.principal(p.account_id, p.tenant).scopes      # AuthError 403 unless a member
+        return p, role_scopes
+
+    def allowed(t, p, role_scopes): return t["scope"] in p.scopes and t["role"] in role_scopes
 
     @app.post("/mcp")
     async def mcp(request: Request):
-        try:
-            p = validator.validate(bearer_from_header(request.headers.get("authorization")))
+        try: p, role_scopes = authenticate(request)
         except AuthError as e:
-            return JSONResponse({"error": e.error}, e.status, headers={"WWW-Authenticate": f'Bearer error="{e.error}", resource_metadata="{resource}/.well-known/oauth-protected-resource"'})
+            h = {"WWW-Authenticate": f'Bearer error="{e.error}", resource_metadata="{resource}/.well-known/oauth-protected-resource"'}
+            return JSONResponse({"error": e.error, "detail": str(e)}, e.status, headers=h)
         obs.tenant_ctx.set(p.tenant)
         try: msg = await request.json()
         except Exception: return err(None, -32700, "parse error", 400)
+        if not isinstance(msg, dict): return err(None, -32600, "invalid request (batches are not supported)", 400)
         mid, method, params = msg.get("id"), msg.get("method"), msg.get("params") or {}
-        if mid is None and method and method.startswith("notifications/"): return Response(status_code=202)
+        if mid is None and isinstance(method, str) and method.startswith("notifications/"): return Response(status_code=202)
+        person = "acct:" + p.account_id
+        if not limiter.allow(person):
+            obs.MCP_CALLS.labels(str(params.get("name") if method == "tools/call" else method), "rate_limited").inc()
+            if method == "tools/call": return tool_err(mid, {"error": "rate_limited", "retry_after_seconds": int(limiter.per / limiter.rate) + 1})
+            return err(mid, -32029, "rate_limited", 429, {"Retry-After": str(int(limiter.per / limiter.rate) + 1)})
         if method == "initialize":
-            return JSONResponse({"jsonrpc": "2.0", "id": mid, "result": {"protocolVersion": PROTOCOL, "capabilities": {"tools": {}},
-                                 "serverInfo": {"name": "remediation-mcp", "version": "1.0"}}})
+            return reply(mid, {"protocolVersion": PROTOCOL, "capabilities": {"tools": {}}, "serverInfo": {"name": "remediation-mcp", "version": "1.1"}})
+        if method == "ping": return reply(mid, {})
         if method == "tools/list":
-            tools = [{"name": n, "description": t["description"], "inputSchema": t["schema"],
-                      "annotations": {"readOnlyHint": t["readOnly"], "destructiveHint": False}}
-                     for n, t in TOOLS.items() if t["scope"] in p.scopes]
-            return JSONResponse({"jsonrpc": "2.0", "id": mid, "result": {"tools": tools}})
-        if method == "tools/call":
-            name, args = params.get("name"), params.get("arguments") or {}
-            t = TOOLS.get(name)
-            if not t: return err(mid, -32602, "unknown tool")
-            if t["scope"] not in p.scopes:
-                obs.MCP_CALLS.labels(name, "denied").inc()
-                svc.db.audit(p.tenant, p.sub, "mcp.denied", name, {"needed": t["scope"]})
-                return err(mid, -32001, f"insufficient_scope: {t['scope']}", 403)
-            svc.db.audit(p.tenant, p.sub, "mcp.call", name, {"args": {k: v for k, v in args.items() if k != "token"}})
-            try: out = _dispatch(svc, p, name, args)
-            except Denied as e:
-                obs.MCP_CALLS.labels(name, "denied").inc()
-                return JSONResponse({"jsonrpc": "2.0", "id": mid, "result": {"isError": True, "content": [{"type": "text", "text": json.dumps(_denied(e))}]}})
-            except NotApproved as e: obs.MCP_CALLS.labels(name, "not_approved").inc(); return JSONResponse({"jsonrpc": "2.0", "id": mid, "result": {"isError": True, "content": [{"type": "text", "text": f"not approved: {e}"}]}})
-            except PermissionError:
-                obs.MCP_CALLS.labels(name, "denied").inc()
-                return JSONResponse({"jsonrpc": "2.0", "id": mid, "result": {"isError": True, "content": [{"type": "text", "text": json.dumps({"error": "account_required"})}]}})
-            except (NotFound, KeyError) as e: return JSONResponse({"jsonrpc": "2.0", "id": mid, "result": {"isError": True, "content": [{"type": "text", "text": f"not found: {e}"}]}})
-            except Exception:
-                log.exception("tool failed"); obs.MCP_CALLS.labels(name, "error").inc()
-                return JSONResponse({"jsonrpc": "2.0", "id": mid, "result": {"isError": True, "content": [{"type": "text", "text": "tool failed"}]}})
-            obs.MCP_CALLS.labels(name, "ok").inc()
-            return JSONResponse({"jsonrpc": "2.0", "id": mid, "result": {"content": [{"type": "text", "text": json.dumps(out, default=str)}]}})
-        return err(mid, -32601, "method not found")
+            return reply(mid, {"tools": [{"name": n, "description": t["description"], "inputSchema": t["schema"],
+                                          "annotations": {"readOnlyHint": t["readOnly"], "destructiveHint": False}}
+                                         for n, t in TOOLS.items() if allowed(t, p, role_scopes)]})
+        if method != "tools/call": return err(mid, -32601, "method not found")
+        name, args = params.get("name"), params.get("arguments") or {}
+        t = TOOLS.get(name)
+        if not t: return err(mid, -32602, "unknown tool")
+        if not isinstance(args, dict): return tool_err(mid, {"error": "invalid_argument", "detail": "arguments must be an object"})
+        if not allowed(t, p, role_scopes):
+            obs.MCP_CALLS.labels(name, "denied").inc()
+            svc.db.audit(p.tenant, p.sub, "mcp.denied", name, {"needed": t["scope"], "role_needs": t["role"], "account_id": p.account_id})
+            return err(mid, -32001, f"insufficient_scope: {t['scope']} (and an org role allowing {t['role']})", 403)
+        if t.get("action") and not action_limiter.allow(person):
+            obs.MCP_CALLS.labels(name, "rate_limited").inc()
+            return tool_err(mid, {"error": "rate_limited", "retry_after_seconds": int(action_limiter.per / action_limiter.rate) + 1})
+        svc.db.audit(p.tenant, p.sub, "mcp.call", name, {"args": {k: v for k, v in args.items() if k != "token"}, "account_id": p.account_id})
+        try:
+            _check_args(t, args)
+            out = _dispatch(svc, p, name, args)
+        except ToolError as e: obs.MCP_CALLS.labels(name, "error").inc(); return tool_err(mid, e.body)
+        except Denied as e:
+            obs.MCP_CALLS.labels(name, "denied").inc()
+            return tool_err(mid, refusal_body(e.decision)[0])
+        except NotApproved as e:
+            obs.MCP_CALLS.labels(name, "not_approved").inc()
+            return tool_err(mid, {"error": "not_approved", "detail": str(e)})
+        except PermissionError:
+            obs.MCP_CALLS.labels(name, "denied").inc()
+            return tool_err(mid, {"error": "account_required"})
+        except (NotFound, KeyError):
+            obs.MCP_CALLS.labels(name, "not_found").inc()
+            return tool_err(mid, {"error": "not_found"})
+        except Exception:
+            log.exception("tool failed"); obs.MCP_CALLS.labels(name, "error").inc()
+            return tool_err(mid, {"error": "internal_error"})
+        obs.MCP_CALLS.labels(name, "ok").inc()
+        return reply(mid, {"content": [{"type": "text", "text": json.dumps(out, default=str)}]})
 
     return app
 
 
-def _denied(e: Denied) -> dict:
-    d = e.decision
-    out = {"error": d.code}
-    if "resets_at" in d.detail: out["resets_at"] = d.detail["resets_at"].isoformat()
-    if "options" in d.detail: out["options"] = list(d.detail["options"])
+# ---------------------------------------------------------------- argument handling
+def _check_args(t: dict, a: dict):
+    props, req = t["schema"]["properties"], t["schema"]["required"]
+    missing = [k for k in req if a.get(k) in (None, "")]
+    if missing: raise ToolError("invalid_argument", detail=f"missing: {', '.join(missing)}")
+    extra = sorted(set(a) - set(props))
+    if extra: raise ToolError("invalid_argument", detail=f"unknown: {', '.join(extra)}")
+    for k, v in a.items():
+        s = props[k]
+        ok = {"string": isinstance(v, str), "boolean": isinstance(v, bool),
+              "integer": isinstance(v, int) and not isinstance(v, bool)}[s["type"]]
+        if ok and s["type"] == "integer": ok = s.get("minimum", v) <= v <= s.get("maximum", v)
+        if ok and s["type"] == "string": ok = s.get("minLength", 0) <= len(v) <= s.get("maxLength", 4096)
+        if not ok: raise ToolError("invalid_argument", detail=f"bad value for {k}")
+
+
+def _uuid(v: str) -> str:
+    """Ids from the client: anything that is not a UUID cannot exist (and must not reach SQL as a cast error)."""
+    try: return str(uuid.UUID(str(v)))
+    except ValueError: raise NotFound(v)
+
+
+def _enc(obj) -> str: return base64.urlsafe_b64encode(json.dumps(obj, separators=(",", ":")).encode()).decode().rstrip("=")
+
+
+def _dec(s: str):
+    try: return json.loads(base64.urlsafe_b64decode(s + "=" * (-len(s) % 4)))
+    except Exception: raise ToolError("invalid_argument", detail="bad cursor")
+
+
+def _offset(cursor) -> int:
+    if not cursor: return 0
+    o = _dec(cursor)
+    if not isinstance(o, int) or o < 0: raise ToolError("invalid_argument", detail="bad cursor")
+    return o
+
+
+# ---------------------------------------------------------------- advisory helpers (local database only)
+def _kev_epss(store, a) -> dict:
+    cves = [x for x in [a.id, *a.aliases] if x.startswith("CVE-")]
+    return {"kev": any(c in store.kev for c in cves), "epss": max([store.epss.get(c, 0.0) for c in cves] or [0.0])}
+
+
+def _fixed(af) -> list[str]:
+    return sorted({ev["fixed"] for r in af.ranges for ev in r["events"] if "fixed" in ev})
+
+
+def _brief(store, a) -> dict:
+    return {"id": a.id, "aliases": a.aliases, "summary": a.summary, "severity": a.severity, "modified": a.modified or None,
+            "ecosystems": sorted({af.ecosystem for af in a.affected}), "packages": sorted({af.name for af in a.affected}),
+            **_kev_epss(store, a)}
+
+
+def _latest(store, a):
+    limit = a.get("limit", 20)
+    feed = store.feed()
+    if a.get("ecosystem"):
+        eco = _norm_eco(a["ecosystem"])
+        feed = [x for x in feed if any(_norm_eco(af.ecosystem) == eco for af in x.affected)]
+    if a.get("since_cursor"):
+        c = _dec(a["since_cursor"])
+        if not (isinstance(c, list) and len(c) == 2 and all(isinstance(x, str) for x in c)): raise ToolError("invalid_argument", detail="bad cursor")
+        page = [x for x in feed if (x.modified, x.id) > tuple(c)][:limit]
+        nxt = _enc([page[-1].modified, page[-1].id]) if page else a["since_cursor"]
+    else:
+        page = feed[-limit:]
+        nxt = _enc([page[-1].modified, page[-1].id]) if page else None
+    return {"items": [_brief(store, x) for x in page], "next_cursor": nxt}
+
+
+def _search(store, a):
+    limit, off = a.get("limit", 20), _offset(a.get("cursor"))
+    if a.get("query"):
+        hit = store.get(a["query"])
+        advs = [hit] if hit else []
+    elif a.get("package"):
+        if not a.get("ecosystem"): raise ToolError("invalid_argument", detail="package search needs ecosystem")
+        advs = store.by_package(a["ecosystem"], a["package"])
+    else:
+        raise ToolError("invalid_argument", detail="give query (CVE/GHSA/OSV id) or ecosystem+package")
+    items = []
+    for adv in advs:
+        afs = [af for af in adv.affected if not a.get("package") or
+               (_norm_eco(af.ecosystem) == _norm_eco(a["ecosystem"]) and af.name == norm_name(_norm_eco(af.ecosystem), a["package"]))]
+        fixed = sorted({v for af in afs for v in _fixed(af)})
+        affected = None
+        if a.get("version") and afs: affected = any(affected_ranges(af, a["version"]) is not None for af in afs)
+        items.append({**_brief(store, adv), "affected": affected, "fixed_versions": fixed,
+                      "fix_state": "fixed" if fixed else "no_fix_known"})
+    if a.get("version"): items = [i for i in items if i["affected"] is not False]
+    page = items[off:off + limit]
+    return {"items": page, "next_cursor": _enc(off + limit) if off + limit < len(items) else None}
+
+
+def _explain(svc, p, a):
+    adv = svc.store.get(a["advisory_id"])
+    if adv is None: raise NotFound(a["advisory_id"])
+    ke = _kev_epss(svc.store, adv)
+    affected = [{"ecosystem": af.ecosystem, "package": af.name, "ranges": [r["events"] for r in af.ranges], "fixed_versions": _fixed(af)}
+                for af in adv.affected]
+    guidance = [f"{x['ecosystem']}/{x['package']}: upgrade to {x['fixed_versions'][0]} or later" if x["fixed_versions"]
+                else f"{x['ecosystem']}/{x['package']}: no fixed version known; consider removing, replacing or isolating it"
+                for x in affected]
+    impact = (f"Severity {adv.severity}. " + ("Listed in CISA KEV (known exploited). " if ke["kev"] else "Not in CISA KEV. ")
+              + f"EPSS {ke['epss']:.3f}.")
+    out = {"advisory_id": adv.id, "aliases": adv.aliases, "summary": adv.summary, "details": adv.details[:4000],
+           "severity": adv.severity, "impact": impact, **ke, "affected": affected, "fix_guidance": guidance,
+           "references": adv.references[:20], "source": adv.source, "license": adv.license,
+           "generated_by": "template", "cached": False}
+    if a.get("project_id"):
+        pid = _uuid(a["project_id"]); svc._project(p.tenant, pid)      # NotFound outside this tenant
+        ids = [adv.id, *adv.aliases]
+        with svc.db.tenant(p.tenant) as c:
+            rows = c.execute(text("SELECT package, version, fix_state, fixed_versions FROM findings WHERE project_id=:p AND advisory = ANY(:a)"),
+                             {"p": pid, "a": ids}).mappings().all()
+        out["project"] = {"project_id": pid, "findings": [dict(r) for r in rows],
+                          "note": None if rows else "no recorded finding; run repos_affected for this project to scan it"}
     return out
 
 
-def _dispatch(svc: Service, p, name, a):
-    if name == "find_affected": return svc.find_affected(p.tenant, a["project_id"])
-    if name == "propose_version": return svc.propose_version(p.tenant, a["project_id"], a["package"])
-    if name == "run_evidence":
-        if a.get("job_id"):
-            j = svc.q.get(p.tenant, a["job_id"])
-            if not j: raise NotFound(a["job_id"])
-            r = j["result"] or {}
-            return {"status": j["status"], "outcome": j["outcome"], "evidence": {k: v for k, v in r.items() if k != "changed_files"}}
-        jid, created = svc.submit(p.tenant, a["project_id"], p.sub, a["idempotency_key"], "resolver_agent", account_id=p.account_id)
-        return {"job_id": jid, "created": created}
-    if name == "open_pr":
-        pr = svc.open_pr(p.tenant, a["job_id"], p.sub, account_id=p.account_id)      # approval + verified-only enforced inside
-        return {"url": pr.url, "created": pr.created}
+def _repos_affected(svc, p, a):
+    if a.get("project_id"):
+        projects = [svc._project(p.tenant, _uuid(a["project_id"]))]
+        off, limit = 0, 1
+    else:
+        projects, off, limit = svc.db.projects(p.tenant), _offset(a.get("cursor")), a.get("limit", 5)
+    items, errors = [], []
+    for proj in projects[off:off + limit]:
+        pid = str(proj["id"])
+        try: found = svc.find_affected(p.tenant, pid)
+        except Exception as e:                                   # one bad repo must not hide the others
+            log.warning("repos_affected scan failed project=%s: %s", pid, type(e).__name__)
+            errors.append({"project_id": pid, "repo": proj["repo"], "error": "scan_failed"}); continue
+        items += [{"project_id": pid, "repo": proj["repo"], **f} for f in found if f.get("kev") or not a.get("kev_only")]
+    return {"items": items, "errors": errors, "projects_scanned": len(projects[off:off + limit]),
+            "next_cursor": _enc(off + limit) if off + limit < len(projects) else None}
+
+
+def _job_status(svc, p, a):
+    jid = _uuid(a["job_id"])
+    j = svc.q.get(p.tenant, jid)
+    if not j: raise NotFound(jid)
+    r = j["result"] or {}
+    with svc.db.tenant(p.tenant) as c:
+        appr = {row.kind: row.status for row in c.execute(text("SELECT kind, status FROM approvals WHERE job_id=:j"), {"j": jid})}
+    return {"job_id": jid, "project_id": str(j["project_id"]), "status": j["status"], "outcome": r.get("outcome"),
+            "confidence": r.get("confidence"), "versions": r.get("versions") or {}, "error": r.get("error"),
+            "gates": [{"name": g.get("name"), "status": g.get("status")} for g in r.get("gates", [])],
+            "approvals": appr, "needs_approval_for": r.get("needs_approval_for", [])}
+
+
+def _usage(svc, p):
+    return svc.ledger.status(p.account_id).to_dict() if svc.ledger is not None else None
+
+
+def _dispatch(svc: Service, p: Principal, name: str, a: dict):
+    if name == "advisories_latest": return _latest(svc.store, a)
+    if name == "advisories_search": return _search(svc.store, a)
+    if name == "advisory_explain": return _explain(svc, p, a)
+    if name == "repos_affected": return _repos_affected(svc, p, a)
+    if name == "propose_version": return svc.propose_version(p.tenant, _uuid(a["project_id"]), a["package"])
+    if name == "job_status": return _job_status(svc, p, a)
+    if name == "fix_submit":
+        pid = _uuid(a["project_id"]); svc._project(p.tenant, pid)      # not_found BEFORE any reservation
+        jid, created = svc.submit(p.tenant, pid, p.sub, a["idempotency_key"], "resolver_agent", account_id=p.account_id)
+        return {"job_id": jid, "created": created, "usage": _usage(svc, p)}
+    if name == "pr_open":
+        pr = svc.open_pr(p.tenant, _uuid(a["job_id"]), p.sub, account_id=p.account_id)   # verified + approved enforced inside
+        return {"url": pr.url, "number": pr.number, "created": pr.created, "usage": _usage(svc, p)}
+    raise ToolError("unknown_tool")

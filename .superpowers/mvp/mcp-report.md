@@ -1,0 +1,75 @@
+# MVP: authenticated MCP server
+
+Branch `feature/accounts-billing-scm-ui`. Code: `remediation-framework/src/remediation/mcp/server.py`. Tests:
+`remediation-framework/tests/test_mcp_server.py`. User doc: `remediation-framework/docs/mcp-client-setup.md`.
+
+## What is real
+
+- **Auth gate on every request** (`initialize`, `ping`, `tools/list`, `tools/call`). The bearer is checked by the
+  existing `TokenValidator` (signature via JWKS, issuer, `exp`, `aud` = MCP resource, alg allowlist). The token must
+  then carry `account_id`, or it gets 401. The account must be a live member of the token's `tenant_id`, or it gets
+  403. This reuses `SessionStore.principal`, which is the same membership-to-`ROLE_SCOPES` mapping the web sessions use.
+- **Two-layer authorisation:** the token needs the tool's MCP scope, and the person's org role must allow the action
+  (`jobs:submit` / `pr:open`). A viewer's token with `mcp:fix.submit` is refused, as spec 5.4 requires. `tools/list`
+  is filtered by both checks.
+- **Tools** (names follow spec section 6.2):
+  - **Read tools:** `advisories_latest` (cursor over the local DB by `(modified, id)`), `advisories_search` (by
+    id/alias, or ecosystem+package with optional version), `advisory_explain` (deterministic template plus this
+    project's recorded findings) and `repos_affected` (calls `Service.find_affected` per connected project, at most 5
+    projects per call, paged, with per-project failures isolated).
+  - **Kept:** `propose_version`, `job_status`.
+  - **Action tools:** `fix_submit` and `pr_open`.
+  - **Removed:** the old `find_affected` / `run_evidence` / `open_pr` names. Tests were updated.
+- **Metering:** `fix_submit` and `pr_open` call the same `Service.submit` / `Service.open_pr` as the web API, so
+  `Entitlements.can` and the ledger apply unchanged: reserve on submit, consume once when the PR exists, 3 free uses
+  a month. A refusal is a tool result with `isError` and the web 402 body. `refusal_body()` is now the single builder
+  for both surfaces, and a test asserts the two bodies are equal. The project is checked before any reservation, so a
+  foreign or unknown id gives `not_found` and charges nothing.
+- **Isolation:** every query runs under the token tenant's RLS scope. Client ids that are not UUIDs give `not_found`
+  without reaching SQL.
+- **Rate limits:** the existing `api.auth_routes.RateLimiter` token bucket, keyed per person (all of one person's
+  tokens share a bucket). The limits are 60 requests a minute overall and 10 action calls an hour. Both limiters can be
+  injected.
+- Every call is audited (`mcp.call` / `mcp.denied`) with the `account_id`.
+- `VulnStore` gained `get(id|alias)`, `by_package()` and `feed()`. `Advisory` gained `modified` and `references`.
+
+## TODO / not done (MVP)
+
+- **Token issuance:** no self-serve way exists for a user to get an MCP token. The server needs an IdP access token
+  with `aud=MCP_AUDIENCE`, `tenant_id` and `account_id`. Today only the dev IdP mints those. In production this needs
+  either the IdP to add the account claim (phase 2 Cognito pre-token trigger) or a personal-access-token feature in the
+  web app. This is the main gap before a real user can connect.
+- The rate limiter is in-memory and per-process, so multiple replicas each get their own bucket. Phase 2 can use the
+  store's `rate_limits` items.
+- `org_id` argument (acting in a non-token tenant) is not supported: the token's tenant is the scope.
+- `advisory_explain` has no LLM narrative yet (`generated_by: "template"`).
+- `repos_affected` scans live (checkout per project), so it is slow for big orgs. Serving from the `findings` table
+  is a follow-up.
+- `approval_decide` over MCP is not built (spec Q3). Approvals stay in the web UI by design.
+- AgentCore Gateway, interceptor and `_ctx` signing are phase 2 and were not attempted.
+- Failed-auth attempts are not rate-limited per IP.
+
+## Tests
+
+- **Full suite** (`pytest remediation-framework/tests -q`): **1374 passed, 0 failed**. The baseline was 1265+.
+  Mid-run, `test_ui_has_stale_data_banner` failed briefly while another agent replaced `ui.html`; it passes in the
+  final run.
+- **`test_mcp_server.py`, 25 tests:**
+  - **Auth:** 10 bad-token cases return 401 (missing, non-bearer, garbage, expired, Workbench audience, wrong issuer,
+    attacker key, alg none, no account claim, malformed account). Non-member and nonexistent tenants return 403.
+    A deleted account's token stops working.
+  - **Scope and role:** scope-filtered `tools/list`, and a viewer cannot submit.
+  - **Read tools on seeded data:** latest with cursor paging, search by id/alias/package+version, explain with
+    project findings, `repos_affected` paging with a failing project isolated, and `propose_version`.
+  - **Metering:** 3 submits then `quota_exhausted` with a body equal to the web 402, an idempotent retry that does
+    not reserve, and an audit trail. `pr_open` gives `not_approved` until approval, then consumes exactly 1 use
+    across 2 calls. A frozen org is refused with no reservation.
+  - **Isolation:** A's token against B's project and job ids on all 6 id-taking tools gives `not_found`. Neither
+    usage changes, and B's jobs and approval are unchanged.
+  - **Rate limiting:** two tokens of one person share a bucket; `tools/list` returns 429 with `Retry-After`; another
+    person is unaffected; the bucket refills; the action bucket refuses without reserving.
+- **Updated tests:** MCP tests in `test_api_mcp_e2e.py` were removed. They used account-less tenants, which the new
+  gate rejects; `test_mcp_server.py` now covers them. The MCP test in `test_metering_flow.py` was renamed to
+  `fix_submit`.
+- **Lint and security:** `ruff check remediation-framework/src` passes. `bandit -q -r remediation-framework/src -ll`
+  is clean.

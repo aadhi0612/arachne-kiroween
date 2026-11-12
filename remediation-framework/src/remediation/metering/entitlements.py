@@ -37,6 +37,16 @@ class QuotaExceeded(Denied):
     """The person's allowance is used up (or overage is not payable yet): HTTP 402 with the ways forward."""
 
 
+def refusal_body(d: Decision) -> tuple[dict, int]:
+    """The public body and HTTP status of a refusal: one shape for the web API (402/403) and MCP tool errors.
+    Quota refusals carry resets_at + options; limits keep their numbers; ids (tenant_id) stay out of the body."""
+    if d.code in QUOTA_CODES:
+        resets = d.detail.get("resets_at")
+        return {"error": d.code, "resets_at": resets.isoformat() if resets else None,
+                "options": list(d.detail.get("options", _QUOTA_OPTIONS))}, 402
+    return {"error": d.code, **{k: d.detail[k] for k in ("limit", "used", "plan", "feature", "options") if k in d.detail}}, 403
+
+
 def quota_decision(resets_at) -> Decision:
     return Decision(False, "quota_exhausted", {"resets_at": resets_at, "options": list(_QUOTA_OPTIONS)})
 

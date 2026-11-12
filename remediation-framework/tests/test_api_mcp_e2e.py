@@ -1,10 +1,9 @@
-"""Workbench API, MCP server, webhooks and full end-to-end flow against real Postgres + seeded repos + mock LLM."""
+"""Workbench API, webhooks and full end-to-end flow against real Postgres + seeded repos + mock LLM."""
 import json, time, uuid, shutil, pytest, jwt
 from fastapi.testclient import TestClient
 from remediation.devidp import DevIdP
 from remediation.auth import TokenValidator
 from remediation.api.app import create_app, SCOPES
-from remediation.mcp.server import create_app as create_mcp, TOOLS
 from remediation.service import Service
 from remediation.queue import Queue
 from remediation.worker import Worker
@@ -15,9 +14,8 @@ from remediation.agents.llm import MockLLM
 from remediation import webhooks
 from conftest import REPOS, KB
 
-ISS, API, MCPR = "https://idp.test", "https://wb.test", "https://mcp.test"
+ISS, API = "https://idp.test", "https://wb.test"
 ALL = SCOPES
-MCP_ALL = sorted(t["scope"] for t in TOOLS.values())
 
 
 @pytest.fixture(scope="module")
@@ -31,9 +29,8 @@ def env(db, store, mirror, idp, tmp_path):
     sec = tmp_path / "sec"; sec.mkdir()
     secrets = FileSecretProvider(sec)
     api = TestClient(create_app(svc, TokenValidator(ISS, API, jwks=idp.jwks()), API, secrets), raise_server_exceptions=False)
-    mcp = TestClient(create_mcp(svc, TokenValidator(ISS, MCPR, jwks=idp.jwks()), MCPR), raise_server_exceptions=False)
     t1, t2 = db.create_tenant("t-" + uuid.uuid4().hex[:5], 4), db.create_tenant("t-" + uuid.uuid4().hex[:5], 4)
-    return dict(svc=svc, api=api, mcp=mcp, idp=idp, t1=t1, t2=t2, sec=sec, scm=scm, db=db)
+    return dict(svc=svc, api=api, idp=idp, t1=t1, t2=t2, sec=sec, scm=scm, db=db)
 
 
 def H(env, tenant, scopes=ALL, aud=API, sub="fde@example.com"):
@@ -83,7 +80,7 @@ def test_tenant_isolation_through_the_api(env):
 
 def test_ui_is_served_and_has_no_innerhtml(env):
     html = env["api"].get("/").text
-    assert "FDE Workbench" in html and "innerHTML" not in html           # untrusted text must go through textContent
+    assert "Arachne" in html and "innerHTML" not in html                 # untrusted text must go through textContent
 
 
 # ---------------- webhooks
@@ -101,42 +98,7 @@ def test_webhook_signature_replay_and_enqueue(env):
     assert c.post(f"/webhooks/github/{uuid.uuid4()}", content=body, headers=good).status_code == 401      # unknown tenant
 
 
-# ---------------- MCP
-def rpc(env, headers, method, params=None, id_=1):
-    return env["mcp"].post("/mcp", headers=headers, json={"jsonrpc": "2.0", "id": id_, "method": method, "params": params or {}})
-
-
-def test_mcp_requires_token_with_mcp_audience_no_passthrough(env):
-    assert env["mcp"].post("/mcp", json={}).status_code == 401
-    wb_token = H(env, env["t1"], MCP_ALL, aud=API)           # a Workbench token must NOT work on the MCP server
-    assert rpc(env, wb_token, "tools/list").status_code == 401
-    assert env["mcp"].get("/.well-known/oauth-protected-resource").json()["resource"] == MCPR
-
-
-def test_mcp_tools_are_scope_filtered_and_read_only_by_default(env):
-    h = H(env, env["t1"], ["mcp:find_affected", "mcp:propose_version"], aud=MCPR)
-    tools = rpc(env, h, "tools/list").json()["result"]["tools"]
-    assert {t["name"] for t in tools} == {"find_affected", "propose_version"} and all(t["annotations"]["readOnlyHint"] for t in tools)
-    r = rpc(env, h, "tools/call", {"name": "open_pr", "arguments": {"job_id": "x"}})
-    assert r.status_code == 403 and "insufficient_scope" in r.json()["error"]["message"]
-
-
-def test_mcp_find_propose_and_audit_trail(env):
-    pid = add_project(env, env["t1"]); h = H(env, env["t1"], MCP_ALL, aud=MCPR)
-    f = json.loads(rpc(env, h, "tools/call", {"name": "find_affected", "arguments": {"project_id": pid}}).json()["result"]["content"][0]["text"])
-    assert f[0]["package"] == "acme-yamlish" and f[0]["fixed_versions"] == ["1.0.1"]
-    p = json.loads(rpc(env, h, "tools/call", {"name": "propose_version", "arguments": {"project_id": pid, "package": "acme-yamlish"}}).json()["result"]["content"][0]["text"])
-    assert p["chosen"] == "1.0.1" and p["status"] == "fix_found"
-    with env["db"].tenant(env["t1"]) as c:
-        from sqlalchemy import text
-        acts = [r[0] for r in c.execute(text("select action from audit_log where actor='fde@example.com' order by id"))]
-    assert acts.count("mcp.call") >= 2 and env["db"].audit_verify() == 0
-
-
-def test_mcp_cross_tenant_project_is_not_found(env):
-    pid = add_project(env, env["t1"]); h = H(env, env["t2"], MCP_ALL, aud=MCPR)
-    r = rpc(env, h, "tools/call", {"name": "find_affected", "arguments": {"project_id": pid}}).json()["result"]
-    assert r["isError"]
+# MCP: see test_mcp_server.py (every MCP call needs a real account, so those tests use metered accounts)
 
 
 # ---------------- full e2e: submit -> worker -> approvals -> PR
@@ -190,19 +152,6 @@ def test_e2e_unverifiable_and_nofix_never_open_prs(env):
         assert api.post(f"/api/jobs/{jid}/open-pr", headers=H(env, t)).status_code == 409
 
 
-def test_mcp_open_pr_blocked_until_human_approval(env):
-    t = env["t1"]; pid = add_project(env, t); h = H(env, t, MCP_ALL, aud=MCPR)
-    jid = json.loads(rpc(env, h, "tools/call", {"name": "run_evidence", "arguments": {"project_id": pid, "idempotency_key": "mcp-" + uuid.uuid4().hex[:4]}}).json()["result"]["content"][0]["text"])["job_id"]
-    wait_job(env, t, jid)
-    ev = json.loads(rpc(env, h, "tools/call", {"name": "run_evidence", "arguments": {"job_id": jid}}).json()["result"]["content"][0]["text"])
-    assert ev["outcome"] == "verified" and "changed_files" not in ev["evidence"]
-    r = rpc(env, h, "tools/call", {"name": "open_pr", "arguments": {"job_id": jid}}).json()["result"]
-    assert r["isError"] and "not approved" in r["content"][0]["text"]
-    env["svc"].decide(t, jid, "open_pr", True, "human@example.com")
-    r = rpc(env, h, "tools/call", {"name": "open_pr", "arguments": {"job_id": jid}}).json()["result"]
-    assert not r.get("isError") and "url" in r["content"][0]["text"]
-
-
 def test_worker_retries_infrastructure_failure_then_succeeds(env, monkeypatch):
     t = env["t1"]; pid = add_project(env, t); jid, _ = env["svc"].submit(t, pid, "u", "retry-" + uuid.uuid4().hex[:4])
     real, calls = env["svc"].execute_job, {"n": 0}
@@ -240,4 +189,4 @@ def test_scheduled_sync_runs_once_per_interval(env):
 
 
 def test_ui_has_stale_data_banner(env):
-    assert "stale or never synced" in env["api"].get("/").text
+    assert "stale or never synced" in env["api"].get("/app").text
