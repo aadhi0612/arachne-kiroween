@@ -63,6 +63,15 @@ class AccountHooks:
     def expire_sessions_db_side(self, aid: str) -> None: ...  # Postgres compares with SQL now(), not the clock
     def ttl_sweep(self, epoch_s: float) -> None: ...  # what DynamoDB's TTL sweep would have deleted by then
     def rate_limit_ttl(self, aid: str, bucket: str) -> int | None: ...
+    # usage ledger (Task 30)
+    future_clock = False  # the ledger's "not in the future" guard uses an injectable clock (items) or SQL now()
+    no_reservation_error: type = LookupError  # consume of a job this person never reserved
+    future_error: type = ValueError  # reserve with a time more than 5 minutes ahead
+    def seed_plans(self) -> None: ...  # plans the ledger reads (Hatchling: 3 included uses)
+    def reservation(self, aid: str, job: str) -> dict | None: ...  # state, period, reason, awaiting, reap_after
+    def reservation_states(self, aid: str) -> list[str]: ...  # state of every reservation the person holds
+    def usage_kinds(self, aid: str, job: str) -> list[str]: ...  # the job's append-only usage events, in order
+    def counters(self, aid: str, period: str) -> dict | None: ...  # items: the E/I/P counters; None elsewhere
 
 
 class PostgresHooks(AccountHooks):
@@ -144,6 +153,40 @@ class PostgresHooks(AccountHooks):
         pass
 
     def rate_limit_ttl(self, aid, bucket):
+        return None
+
+    # usage ledger: the usage_events rows of migration 0004 (one reserve row, at most one terminal row per job)
+    @property
+    def no_reservation_error(self):
+        from sqlalchemy.exc import DBAPIError
+        return DBAPIError
+
+    future_error = no_reservation_error
+
+    def seed_plans(self):
+        pass  # migration 0004 seeds them
+
+    def reservation(self, aid, job):
+        rows = self._q(self.db.account(aid), "SELECT kind, reason, awaiting_approval, to_char(period, 'YYYY-MM') "
+                                             "FROM usage_events WHERE job_id = CAST(:j AS uuid) ORDER BY id", j=job)
+        if not rows:
+            return None
+        terminal = [r for r in rows if r[0] in ("consume", "release")]
+        state = {"consume": "CONSUMED", "release": "RELEASED"}[terminal[0][0]] if terminal else "RESERVED"
+        return {"state": state, "period": rows[0][3], "reason": terminal[0][1] if terminal else None,
+                "awaiting": bool(rows[0][2]), "reap_after": None}
+
+    def reservation_states(self, aid):
+        rows = self._q(self.db.account(aid), "SELECT r.job_id, (SELECT x.kind FROM usage_events x WHERE x.job_id = r.job_id "
+                                             "AND x.kind IN ('consume','release')) FROM usage_events r "
+                                             "WHERE r.kind = 'reserve' AND r.account_id = :a", a=aid)
+        return [{"consume": "CONSUMED", "release": "RELEASED", None: "RESERVED"}[r[1]] for r in rows]
+
+    def usage_kinds(self, aid, job):
+        return [r[0] for r in self._q(self.db.account(aid), "SELECT kind FROM usage_events WHERE job_id = CAST(:j AS uuid) "
+                                                            "ORDER BY id", j=job)]
+
+    def counters(self, aid, period):
         return None
 
 
@@ -248,6 +291,41 @@ class ItemHooks(AccountHooks):
     def rate_limit_ttl(self, aid, bucket):
         item = self.items.get(keys.rate_limit_key(aid, bucket))
         return int(item["ttl"]) if item else None
+
+    # usage ledger
+    future_clock = True
+
+    def seed_plans(self):
+        """Hatchling's allowance, written directly until Task 33's seed_plans lands (idempotent Put)."""
+        from remediation.store.items import Put
+        self.items.write(Put(keys.plan_key("hatchling"), {"type": "plan", "code": "hatchling", "included_uses": 3}))
+
+    def _keys(self, aid):
+        return self.store.bind(SystemScope("probe")).ledger.keys_for(aid)
+
+    def reservation(self, aid, job):
+        item = self.items.get(keys.reservation_key(self._keys(aid)[0], job))
+        if item is None or item["account_id"] != aid:
+            return None
+        return {"state": item["state"], "period": item["period"], "reason": item.get("reason"),
+                "awaiting": bool(item.get("awaiting_approval")), "reap_after": item.get("reap_after"), "item": item}
+
+    def reservation_states(self, aid):
+        return [i["state"] for i in self._all("ledger", f"U#E#{self._keys(aid)[0]}", "R#") if i["account_id"] == aid]
+
+    def usage_kinds(self, aid, job):
+        # events of one job at the same instant sort by kind in the SK; order them by lifecycle instead
+        rank = {"reserve": 0, "consume": 1, "release": 1}
+        evs = [i for i in self._all("ledger", f"U#E#{self._keys(aid)[0]}", "EV#") if i.get("job_id") == job]
+        return [i["kind"] for i in sorted(evs, key=lambda i: (i["ts"], rank[i["kind"]]))]
+
+    def counters(self, aid, period):
+        ek, ik = self._keys(aid)
+        out = {}
+        for name, item in zip("EIP", self.items.transact_get(list(keys.counter_keys(ek, ik, period)))):
+            item = item or {}
+            out[name] = {f: int(item.get(f, 0)) for f in ("consumed", "reserved", "granted", "v")}
+        return out
 
 
 @pytest.fixture(params=["postgres", "memory", pytest.param("dynamodb", marks=pytest.mark.needs_docker)])
@@ -1181,4 +1259,365 @@ SESSION_CASES: dict[str, Callable] = {
 
 def run_sessions_contract(store, hooks: AccountHooks) -> None:
     for case in SESSION_CASES.values():
+        case(store, hooks)
+
+
+# =====================================================================================================================
+# UsageLedger (Task 30): reserve, consume, release, transfer, mark_awaiting, status. One PR = one use, 3 free uses per
+# person per UTC calendar month, counted over every account sharing the person's email key OR identity key. Moved
+# from test_ledger_concurrency.py / test_usage_sql.py (which keep the SQL mechanics against Postgres). Fixed times are
+# in the PAST: the ledger refuses a reserve time more than 5 minutes ahead of its clock (SQL now() on Postgres).
+# =====================================================================================================================
+from remediation import obs  # noqa: E402
+from remediation.metering.ledger import JobAlreadySettled, QuotaExhausted  # noqa: E402
+from remediation.store.errors import Busy  # noqa: E402
+
+LNOW = dt.datetime(2026, 10, 15, 12, 0, tzinfo=UTC)
+
+
+def _job():
+    return str(uuid.uuid4())
+
+
+def _led(store, aid):
+    """The person's own ledger port."""
+    return store.bind(PersonScope(aid)).ledger
+
+
+def _payer(store, h, email=None, provider="github"):
+    h.seed_plans()
+    return Acc(store).sign_in(provider, _sub(), email or _email("led"), True, "L").id
+
+
+def test_ledger_three_free_then_quota_exhausted(store, h):
+    aid = _payer(store, h)
+    led = _led(store, aid)
+    for _ in range(3):
+        led.reserve(aid, _job(), LNOW)
+    with pytest.raises(QuotaExhausted) as ei:
+        led.reserve(aid, _job(), LNOW)
+    assert ei.value.resets_at == dt.datetime(2026, 11, 1, tzinfo=UTC)
+    s = led.status(aid, LNOW)
+    assert (s.allowance, s.consumed, s.reserved, s.remaining, s.plan) == (3, 0, 3, 0, "hatchling")
+    assert s.resets_at == dt.datetime(2026, 11, 1, tzinfo=UTC)
+    assert sorted(h.reservation_states(aid)) == ["RESERVED"] * 3
+
+
+def test_fifty_parallel_reserves_exactly_three_win(store, h):
+    """50 concurrent reserves for one person: exactly 3 win; the rest are refused (QuotaExhausted, or Busy when the
+    optimistic retry budget runs out, never a fourth use)."""
+    aid = _payer(store, h)
+    led = _led(store, aid)
+    jobs = [_job() for _ in range(50)]
+    results, errors = _race([lambda j=j: led.reserve(aid, j, LNOW) for j in jobs])
+    wins = [j for j, e in zip(jobs, errors) if e is None]
+    assert len(wins) == 3, errors
+    assert all(isinstance(e, (QuotaExhausted, Busy)) for e in errors if e is not None), errors
+    s = led.status(aid, LNOW)
+    assert (s.reserved, s.consumed, s.remaining) == (3, 0, 0)
+    assert sorted(h.reservation_states(aid)) == ["RESERVED"] * 3  # no fourth reservation exists
+    assert all(h.reservation(aid, j) is None for j in jobs if j not in wins)
+    c = h.counters(aid, "2026-10")
+    if c is not None:
+        assert (c["E"]["reserved"], c["I"]["reserved"], c["P"]["reserved"]) == (3, 3, 3)
+
+
+def test_parallel_reserves_by_two_accounts_sharing_a_key(store, h):
+    """bob@ and bob+x@ are separate accounts with one allowance (shared email key): racing reserves from both never
+    exceed it."""
+    tag = uuid.uuid4().hex[:8]
+    a, b = _payer(store, h, f"bob{tag}@example.com"), _payer(store, h, f"bob{tag}+x@example.com")
+    la, lb = _led(store, a), _led(store, b)
+    results, errors = _race([lambda i=i: (la if i % 2 else lb).reserve(a if i % 2 else b, _job(), LNOW)
+                             for i in range(12)])
+    assert errors.count(None) == 3, errors
+    assert all(isinstance(e, (QuotaExhausted, Busy)) for e in errors if e is not None), errors
+    assert la.status(a, LNOW).reserved == 3 == lb.status(b, LNOW).reserved
+
+
+def test_month_boundary_counts_in_reserve_month(store, h):
+    """The period is fixed at reserve time: reserved 23:59:59 on 31 December, consumed after midnight -> December's
+    use. (Postgres compares with SQL now(), so it runs the same case a year earlier.)"""
+    if h.future_clock:
+        dec, jan = dt.datetime(2026, 12, 31, 23, 59, 59, tzinfo=UTC), dt.datetime(2027, 1, 1, 0, 0, 5, tzinfo=UTC)
+        store = h.with_clock(Clock(jan + dt.timedelta(seconds=1)))
+    else:
+        dec, jan = dt.datetime(2025, 12, 31, 23, 59, 59, tzinfo=UTC), dt.datetime(2026, 1, 1, 0, 0, 5, tzinfo=UTC)
+    aid = _payer(store, h)
+    led, j = _led(store, aid), _job()
+    led.reserve(aid, j, dec)
+    assert led.consume(aid, j, jan) is True
+    sd, sj = led.status(aid, dec), led.status(aid, jan)
+    assert (sd.consumed, sd.reserved, sd.remaining) == (1, 0, 2)
+    assert (sj.consumed, sj.reserved, sj.remaining) == (0, 0, 3)
+    assert sj.resets_at == jan.replace(month=2, day=1, hour=0, minute=0, second=0)
+    assert h.reservation(aid, j)["period"] == f"{dec.year}-12"
+
+
+def test_union_counting_shared_key(store, h):
+    """Two accounts sharing an email key (bob@ / bob+x@) share one allowance; their identity keys differ, so the
+    union is E + I - P (inclusion-exclusion) for each of them."""
+    tag = uuid.uuid4().hex[:8]
+    a, b = _payer(store, h, f"bob{tag}@example.com"), _payer(store, h, f"bob{tag}+x@example.com")
+    la, lb = _led(store, a), _led(store, b)
+    for _ in range(2):
+        j = _job()
+        la.reserve(a, j, LNOW)
+        assert la.consume(a, j, LNOW) is True
+    lb.reserve(b, _job(), LNOW)
+    with pytest.raises(QuotaExhausted):
+        lb.reserve(b, _job(), LNOW)
+    sa, sb = la.status(a, LNOW), lb.status(b, LNOW)
+    assert (sa.consumed, sa.reserved, sa.remaining) == (2, 1, 0) == (sb.consumed, sb.reserved, sb.remaining)
+    ca, cb = h.counters(a, "2026-10"), h.counters(b, "2026-10")
+    if ca is not None:
+        assert ca["E"] == cb["E"] and (ca["E"]["consumed"], ca["E"]["reserved"]) == (2, 1)
+        assert (ca["I"]["consumed"], ca["I"]["reserved"]) == (2, 0) == (ca["P"]["consumed"], ca["P"]["reserved"])
+        assert (cb["I"]["consumed"], cb["I"]["reserved"]) == (0, 1) == (cb["P"]["consumed"], cb["P"]["reserved"])
+
+
+def test_two_persons_are_independent(store, h):
+    a, b = _payer(store, h), _payer(store, h)
+    la, lb = _led(store, a), _led(store, b)
+    for _ in range(3):
+        la.reserve(a, _job(), LNOW)
+    with pytest.raises(QuotaExhausted):
+        la.reserve(a, _job(), LNOW)
+    for _ in range(3):
+        lb.reserve(b, _job(), LNOW)
+    assert lb.status(b, LNOW).reserved == 3 and la.status(a, LNOW).reserved == 3
+
+
+def test_retry_same_job_ok_other_state_raises_settled(store, h):
+    """A retried reserve of the person's own live reservation is idempotent; a settled job (consumed or released) or
+    another account's job (same allowance key) raises JobAlreadySettled and changes nothing."""
+    tag = uuid.uuid4().hex[:8]
+    aid, other = _payer(store, h, f"r{tag}@example.com"), _payer(store, h, f"r{tag}+x@example.com")
+    led, lo = _led(store, aid), _led(store, other)
+    j = _job()
+    led.reserve(aid, j, LNOW)
+    led.reserve(aid, j, LNOW)
+    assert led.status(aid, LNOW).reserved == 1 and h.usage_kinds(aid, j) == ["reserve"]
+    done, gone, theirs = j, _job(), _job()
+    assert led.consume(aid, done, LNOW) is True
+    led.reserve(aid, gone, LNOW)
+    led.release(aid, gone, "pr failed")
+    lo.reserve(other, theirs, LNOW)
+    before = led.status(aid, LNOW)
+    for job in (done, gone, theirs):
+        with pytest.raises(JobAlreadySettled):
+            led.reserve(aid, job, LNOW)
+    assert led.status(aid, LNOW) == before
+    assert h.reservation(other, theirs)["state"] == "RESERVED"
+
+
+def test_consume_after_release_returns_false(store, h):
+    aid = _payer(store, h)
+    led, j = _led(store, aid), _job()
+    led.reserve(aid, j, LNOW)
+    led.release(aid, j, "reaped")
+    before = obs.USAGE_LOST_CONSUME._value.get()
+    assert led.consume(aid, j, LNOW) is False
+    assert obs.USAGE_LOST_CONSUME._value.get() == before + 1
+    s = led.status(aid, LNOW)
+    assert (s.consumed, s.reserved, s.remaining) == (0, 0, 3)
+    assert h.usage_kinds(aid, j) == ["reserve", "release"]
+
+
+def test_consume_twice_and_release_after_consume_are_noops(store, h):
+    aid = _payer(store, h)
+    led, j1, j2 = _led(store, aid), _job(), _job()
+    led.reserve(aid, j1, LNOW)
+    assert led.consume(aid, j1, LNOW) is True
+    assert led.consume(aid, j1, LNOW) is True
+    led.release(aid, j1, "late")
+    led.reserve(aid, j2, LNOW)
+    led.release(aid, j2, "failed")
+    led.release(aid, j2, "failed")  # idempotent
+    led.release(aid, _job(), "never reserved")  # no-op
+    s = led.status(aid, LNOW)
+    assert (s.consumed, s.reserved, s.remaining) == (1, 0, 2)
+    assert h.usage_kinds(aid, j1) == ["reserve", "consume"] and h.usage_kinds(aid, j2) == ["reserve", "release"]
+    assert h.reservation(aid, j2)["reason"] == "failed"
+
+
+def test_consume_without_reservation_raises(store, h):
+    tag = uuid.uuid4().hex[:8]
+    aid, other = _payer(store, h, f"c{tag}@example.com"), _payer(store, h, f"c{tag}+x@example.com")
+    with pytest.raises(h.no_reservation_error):
+        _led(store, aid).consume(aid, _job(), LNOW)
+    theirs = _job()
+    _led(store, other).reserve(other, theirs, LNOW)
+    with pytest.raises(h.no_reservation_error):  # another account's reservation (same allowance key) is not yours
+        _led(store, aid).consume(aid, theirs, LNOW)
+    assert h.reservation(other, theirs)["state"] == "RESERVED"
+
+
+def test_release_after_pr_failure_restores_slot(store, h):
+    aid = _payer(store, h)
+    led, js = _led(store, aid), [_job() for _ in range(3)]
+    for j in js:
+        led.reserve(aid, j, LNOW)
+    with pytest.raises(QuotaExhausted):
+        led.reserve(aid, _job(), LNOW)
+    led.release(aid, js[0], "pr failed")
+    assert led.status(aid, LNOW).remaining == 1
+    led.reserve(aid, _job(), LNOW)
+
+
+def test_transfer_same_period_net_zero(store, h):
+    """At the limit, a re-run takes over the held use in one step: the old job is released (`superseded`), the new
+    one reserved, the person's count unchanged, and the freed slot is never available to anyone else."""
+    aid = _payer(store, h)
+    led, (old, b, c), new = _led(store, aid), [_job() for _ in range(3)], _job()
+    for j in (old, b, c):
+        led.reserve(aid, j, LNOW)
+    c0 = h.counters(aid, "2026-10")
+    led.transfer(aid, old, new, "superseded", LNOW)
+    assert (h.reservation(aid, old)["state"], h.reservation(aid, old)["reason"]) == ("RELEASED", "superseded")
+    assert h.reservation(aid, new)["state"] == "RESERVED"
+    s = led.status(aid, LNOW)
+    assert (s.reserved, s.consumed, s.remaining) == (3, 0, 0)
+    with pytest.raises(QuotaExhausted):
+        led.reserve(aid, _job(), LNOW)
+    c1 = h.counters(aid, "2026-10")
+    if c0 is not None:  # net zero on every counter, but each version moved (concurrent reserves must re-read)
+        for k in "EIP":
+            assert c1[k]["reserved"] == c0[k]["reserved"] == 3 and c1[k]["v"] > c0[k]["v"]
+    led.transfer(aid, old, new, "superseded", LNOW)  # a retry after it landed is a no-op
+    assert led.status(aid, LNOW).reserved == 3 and h.usage_kinds(aid, new) == ["reserve"]
+    with pytest.raises(JobAlreadySettled):
+        led.transfer(aid, new, new, "superseded", LNOW)
+    assert h.reservation(aid, new)["state"] == "RESERVED"
+
+
+def test_transfer_across_period_quota_exhausted_keeps_old(store, h):
+    """A use held since September, approved in October when October is full: the transfer is refused as a whole and
+    the old reservation stays held. Once October has room, the old one is released on September's counters and the
+    new one reserved in October."""
+    aid = _payer(store, h)
+    led, old, new = _led(store, aid), _job(), _job()
+    sep = dt.datetime(2026, 9, 30, 23, 50, tzinfo=UTC)
+    led.reserve(aid, old, sep)
+    octs = [_job() for _ in range(3)]
+    for j in octs:
+        led.reserve(aid, j, LNOW)
+    with pytest.raises(QuotaExhausted) as ei:
+        led.transfer(aid, old, new, "superseded", LNOW)
+    assert ei.value.resets_at == dt.datetime(2026, 11, 1, tzinfo=UTC)
+    assert h.reservation(aid, old)["state"] == "RESERVED" and h.reservation(aid, new) is None
+    assert led.status(aid, sep).reserved == 1
+    led.release(aid, octs[0], "pr failed")
+    led.transfer(aid, old, new, "superseded", LNOW)
+    assert h.reservation(aid, old)["state"] == "RELEASED" and h.reservation(aid, new)["period"] == "2026-10"
+    assert led.status(aid, sep).reserved == 0
+    s = led.status(aid, LNOW)
+    assert (s.reserved, s.remaining) == (3, 0)
+
+
+def test_transfer_from_settled_job_reserves_with_full_check(store, h):
+    aid = _payer(store, h)
+    led, old = _led(store, aid), _job()
+    led.reserve(aid, old, LNOW)
+    assert led.consume(aid, old, LNOW) is True
+    a, b = _job(), _job()
+    led.transfer(aid, old, a, "superseded", LNOW)  # old already consumed: plain reserve of the new job
+    led.transfer(aid, _job(), b, "superseded", LNOW)  # old unknown: likewise
+    assert h.reservation(aid, old)["state"] == "CONSUMED"
+    with pytest.raises(QuotaExhausted):
+        led.transfer(aid, old, _job(), "superseded", LNOW)
+    s = led.status(aid, LNOW)
+    assert (s.consumed, s.reserved, s.remaining) == (1, 2, 0)
+
+
+def test_mark_awaiting_sets_hold_reap_after(store, h):
+    """A verified fix waiting for a human keeps its reservation for the 7-day hold; terminal or unknown jobs are
+    left alone."""
+    aid = _payer(store, h)
+    led, j, done = _led(store, aid), _job(), _job()
+    led.reserve(aid, j, LNOW)
+    r0 = h.reservation(aid, j)
+    assert r0["awaiting"] is False
+    led.mark_awaiting(aid, j)
+    r = h.reservation(aid, j)
+    assert r["state"] == "RESERVED" and r["awaiting"] is True
+    if r0["reap_after"] is not None:
+        assert r0["reap_after"] == "2026-10-15T12:40:00.000000Z"
+        assert r["reap_after"] == "2026-10-22T12:00:00.000000Z"
+        assert r["item"]["GSI1SK"] == f"2026-10-22T12:00:00.000000Z#{j}"
+        assert r["item"]["GSI1PK"] == f"REAP#{keys.shard(j)}"
+    led.reserve(aid, done, LNOW)
+    led.consume(aid, done, LNOW)
+    led.mark_awaiting(aid, done)
+    led.mark_awaiting(aid, _job())
+    assert h.reservation(aid, done)["awaiting"] is False and h.reservation(aid, done)["state"] == "CONSUMED"
+    assert led.consume(aid, j, LNOW) is True
+
+
+def test_reservation_metrics(store, h):
+    aid = _payer(store, h)
+    led = _led(store, aid)
+    ok0 = obs.USAGE_RESERVATIONS.labels("ok")._value.get()
+    ex0 = obs.USAGE_RESERVATIONS.labels("exhausted")._value.get()
+    for _ in range(3):
+        led.reserve(aid, _job(), LNOW)
+    with pytest.raises(QuotaExhausted):
+        led.reserve(aid, _job(), LNOW)
+    assert obs.USAGE_RESERVATIONS.labels("ok")._value.get() == ok0 + 3
+    assert obs.USAGE_RESERVATIONS.labels("exhausted")._value.get() == ex0 + 1
+
+
+def test_reserve_refuses_future_time(store, h):
+    aid = _payer(store, h)
+    led = _led(store, aid)
+    with pytest.raises(h.future_error):
+        led.reserve(aid, _job(), dt.datetime.now(UTC) + dt.timedelta(days=20))
+    with pytest.raises(h.future_error):
+        led.transfer(aid, _job(), _job(), "superseded", dt.datetime.now(UTC) + dt.timedelta(days=20))
+    assert led.status(aid, dt.datetime.now(UTC)).reserved == 0
+    led.reserve(aid, _job(), dt.datetime.now(UTC) + dt.timedelta(minutes=1))  # clock skew tolerated
+    assert led.status(aid, dt.datetime.now(UTC) + dt.timedelta(minutes=1)).reserved == 1
+
+
+def test_ledger_keys(store, h):
+    """keys_for: never constant across people, stable when a later-sorting identity is linked, and refused for a
+    deleted account."""
+    e = _email("keys")
+    a, b = _payer(store, h, e), _payer(store, h)
+    la = _led(store, a)
+    (ea, ia), (eb, ib) = la.keys_for(a), _led(store, b).keys_for(b)
+    assert ea != eb and ia != ib
+    Acc(store).sign_in("gitlab", _sub(), e, True, "L")  # links a second identity ("gitlab" sorts after "github")
+    assert la.keys_for(a) == (ea, ia)
+    Acc(store).delete_account(a)
+    with pytest.raises(LookupError):
+        la.keys_for(a)
+
+
+def test_ledger_scope_violations_refused(store, h):
+    a, b = _payer(store, h), _payer(store, h)
+    j = _job()
+    _led(store, b).reserve(b, j, LNOW)
+    la = _led(store, a)
+    for call in (lambda: la.reserve(b, _job(), LNOW), lambda: la.consume(b, j, LNOW), lambda: la.release(b, j, "x"),
+                 lambda: la.mark_awaiting(b, j), lambda: la.status(b, LNOW), lambda: la.keys_for(b),
+                 lambda: la.transfer(b, j, _job(), "superseded", LNOW)):
+        with pytest.raises(ScopeViolation):
+            call()
+    with pytest.raises(ScopeViolation):
+        store.bind(PreAuthScope()).ledger.status(b, LNOW)
+    with pytest.raises(ScopeViolation):
+        store.bind(TenantScope(str(uuid.uuid4()))).ledger.reserve(b, _job(), LNOW)
+    assert h.reservation(b, j)["state"] == "RESERVED" and _led(store, b).status(b, LNOW).reserved == 1
+
+
+LEDGER_CASES: dict[str, Callable] = {
+    name: fn for name, fn in globals().items()
+    if name.startswith("test_") and callable(fn) and fn.__module__ == __name__
+    and name not in ACCOUNT_CASES and name not in SESSION_CASES
+}
+
+
+def run_ledger_contract(store, hooks: AccountHooks) -> None:
+    for case in LEDGER_CASES.values():
         case(store, hooks)

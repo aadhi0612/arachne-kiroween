@@ -132,6 +132,24 @@ def check_session_call(scope: Scope, method: str, *ids: str) -> None:
         raise _violation()
 
 
+LEDGER_PERSON_METHODS = ("keys_for", "reserve", "reserve_ops", "transfer", "consume", "is_overage", "release",
+                         "mark_awaiting", "status", "request_more")
+LEDGER_SYSTEM_METHODS = ("reap", "list_requests", "grant", "decline")
+
+
+def check_ledger_call(scope: Scope, method: str, *ids: str) -> None:
+    """UsageLedger's scope rules (the Postgres wrapper's LEDGER_RULES): the person-keyed methods (ids: account_id,
+    then job ids) are that person's, or system's (worker, reaper); reap, list_requests, grant and decline are system
+    only."""
+    _check_ids(ids)
+    if method in LEDGER_PERSON_METHODS:
+        require_person(scope, ids[0], system=True)
+    elif method in LEDGER_SYSTEM_METHODS:
+        require_system(scope)
+    else:
+        raise _violation()
+
+
 def check_rate_limit_call(scope: Scope, account_id: str, bucket: str) -> None:
     """RateLimiter.take: that person's own buckets, or system (the MCP interceptor); bucket names have no `#`."""
     _check_ids((account_id, bucket))
