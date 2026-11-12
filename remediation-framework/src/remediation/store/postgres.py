@@ -6,12 +6,13 @@ from __future__ import annotations
 import datetime as dt
 import inspect
 import threading
+import uuid
 from collections.abc import Callable
 
 from sqlalchemy import text
 
 from remediation.accounts.sessions import Session, SessionStore
-from remediation.accounts.store import Account, AccountError, AccountStore
+from remediation.accounts.store import Account, AccountError, AccountStore, Forbidden
 from remediation.auth import Principal
 from remediation.metering.ledger import Ledger
 from remediation.queue import Queue
@@ -266,6 +267,129 @@ QUEUE_RULES: dict[str, Rule] = {
 }
 
 
+class PgLedger(Scoped):
+    """UsageLedger over Ledger (scope rules as LEDGER_RULES). The settles also take the item backend's `email_key`
+    (the key stored on the job, Ruling 23) and ignore it: the SQL functions find the reservation by job id, so they
+    never depended on the live profile."""
+
+    def __init__(self, ledger: Ledger, scope: Scope):
+        super().__init__(ledger, scope, LEDGER_RULES)
+
+    def consume(self, account_id, job_id, now=None, *, email_key=None) -> bool:
+        return self.__getattr__("consume")(account_id, job_id, now)
+
+    def release(self, account_id, job_id, reason, *, email_key=None) -> None:
+        return self.__getattr__("release")(account_id, job_id, reason)
+
+    def mark_awaiting(self, account_id, job_id, *, email_key=None) -> None:
+        return self.__getattr__("mark_awaiting")(account_id, job_id)
+
+    def is_overage(self, account_id, job_id, *, email_key=None) -> bool:
+        return self.__getattr__("is_overage")(account_id, job_id)
+
+
+class PgJobQueue(Scoped):
+    """JobQueue over Queue (scope rules as QUEUE_RULES) plus what the item queue does in its enqueue transaction, here
+    in today's Service.submit order: refuse a frozen organisation, and given a person reserve their use against the
+    job id first (released again when the job is not created). The person must be the scope's (or system's), as the
+    ledger requires. `claim_specific` claims one queued, due job under the tenant's max_concurrency (serialised with
+    claim_job by its advisory lock); `reconcile_running` has nothing to compare (no stored counter)."""
+
+    def __init__(self, queue: Queue, ledger: Ledger, accounts: AccountStore, scope: Scope):
+        super().__init__(queue, scope, QUEUE_RULES)
+        self._q, self._ledger, self._accounts, self._db = queue, ledger, accounts, queue.db
+
+    def enqueue(self, tenant_id, project_id, idempotency_key, params=None, max_attempts=3, job_id=None, account_id=None):
+        require_tenant(self._scope, str(tenant_id), system=True)
+        if account_id is not None:
+            require_person(self._scope, str(account_id), system=True)
+        existing = self._q.find(tenant_id, idempotency_key)
+        if existing:
+            return existing, False
+        if self._accounts.is_frozen(str(tenant_id)):
+            raise Forbidden("organisation is frozen")
+        if account_id is None:
+            return self._q.enqueue(tenant_id, project_id, idempotency_key, params, max_attempts, job_id)
+        aid, jid = str(account_id), str(job_id or uuid.uuid4())
+        self._ledger.reserve(aid, jid)
+        try:
+            out = self._q.enqueue(tenant_id, project_id, idempotency_key, params, max_attempts, jid, aid)
+        except Exception:
+            self._ledger.release(aid, jid, "enqueue_failed")
+            raise
+        if not out[1]:
+            self._ledger.release(aid, jid, "duplicate")
+        return out
+
+    def claim_specific(self, tenant_id, job_id, owner, lease_seconds=300) -> dict | None:
+        require_tenant(self._scope, str(tenant_id), system=True)
+        with self._db.tenant(tenant_id) as c:
+            c.execute(text("SELECT pg_advisory_xact_lock(727002)"))  # claim_job's lock: the cap cannot be raced
+            r = c.execute(text(
+                "UPDATE jobs SET status='running', attempts=attempts+1, locked_by=:o, "
+                "locked_until=now()+make_interval(secs=>:l), updated_at=now() "
+                "WHERE id=CAST(:j AS uuid) AND status='queued' AND run_after<=now() "
+                "AND (SELECT count(*) FROM jobs r WHERE r.status='running' AND r.locked_until > now()) "
+                "< (SELECT max_concurrency FROM tenants WHERE id=CAST(:t AS uuid)) RETURNING *"),
+                {"o": owner, "l": lease_seconds, "j": str(job_id), "t": str(tenant_id)}).first()
+            return dict(r._mapping) if r else None
+
+    def reconcile_running(self, tenant_id) -> tuple[int, int]:
+        require_tenant(self._scope, str(tenant_id), system=True)
+        with self._db.tenant(tenant_id) as c:
+            n = c.execute(text("SELECT count(*) FROM jobs WHERE status='running'")).scalar()
+        return n, n
+
+
+APPROVAL_DECISIONS = ("approved", "rejected")
+
+
+class PgApprovalRepo:
+    """ApprovalRepo over the approvals table (the SQL Service runs today), tenant-scoped (or system)."""
+
+    def __init__(self, db, scope: Scope):
+        self._db, self.scope = db, scope
+
+    def _t(self, tenant_id):
+        require_tenant(self.scope, str(tenant_id), system=True)
+
+    def insert(self, tenant_id, job_id, kind, requested_by) -> bool:
+        self._t(tenant_id)
+        with self._db.tenant(tenant_id) as c:
+            return c.execute(text("INSERT INTO approvals(tenant_id,job_id,kind,requested_by) VALUES (:t,:j,:k,:r) "
+                                  "ON CONFLICT (job_id,kind) DO NOTHING RETURNING id"),
+                             {"t": str(tenant_id), "j": str(job_id), "k": kind, "r": requested_by}).first() is not None
+
+    def decide(self, tenant_id, job_id, kind, status, actor, note) -> bool:
+        self._t(tenant_id)
+        if status not in APPROVAL_DECISIONS:
+            raise ValueError(f"status must be one of {APPROVAL_DECISIONS}")
+        with self._db.tenant(tenant_id) as c:
+            return c.execute(text("UPDATE approvals SET status=:s, decided_by=:a, decided_at=now(), note=:n "
+                                  "WHERE job_id=CAST(:j AS uuid) AND kind=:k AND status='pending'"),
+                             {"s": status, "a": actor, "n": note, "j": str(job_id), "k": kind}).rowcount == 1
+
+    def reopen(self, tenant_id, job_id, kind) -> bool:
+        self._t(tenant_id)
+        with self._db.tenant(tenant_id) as c:
+            return c.execute(text("UPDATE approvals SET status='pending', decided_by=NULL, decided_at=NULL "
+                                  "WHERE job_id=CAST(:j AS uuid) AND kind=:k AND status='approved'"),
+                             {"j": str(job_id), "k": kind}).rowcount == 1
+
+    def list(self, tenant_id, status) -> list[dict]:
+        self._t(tenant_id)
+        with self._db.tenant(tenant_id) as c:
+            return [dict(r._mapping) for r in c.execute(
+                text("SELECT * FROM approvals WHERE status=:s ORDER BY created_at DESC"), {"s": status})]
+
+    def get(self, tenant_id, job_id, kind) -> dict | None:
+        self._t(tenant_id)
+        with self._db.tenant(tenant_id) as c:
+            r = c.execute(text("SELECT * FROM approvals WHERE job_id=CAST(:j AS uuid) AND kind=:k"),
+                          {"j": str(job_id), "k": kind}).first()
+            return dict(r._mapping) if r else None
+
+
 class PostgresStore:
     def __init__(self, db, salt: bytes, clock: Callable[[], dt.datetime] | None = None):
         self.db, self.salt, self.clock = db, salt, clock
@@ -282,6 +406,7 @@ class PostgresStore:
             accounts=PgAccountRepo(self._accounts, scope),
             sessions=PgSessionRepo(self._sessions, scope),
             rate_limits=PgRateLimiter(self._limiter, scope),
-            ledger=Scoped(self._ledger, scope, LEDGER_RULES),
-            jobs=Scoped(self._queue, scope, QUEUE_RULES),
+            ledger=PgLedger(self._ledger, scope),
+            jobs=PgJobQueue(self._queue, self._ledger, self._accounts, scope),
+            approvals=PgApprovalRepo(self.db, scope),
         )

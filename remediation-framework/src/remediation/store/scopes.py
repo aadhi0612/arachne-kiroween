@@ -154,3 +154,27 @@ def check_rate_limit_call(scope: Scope, account_id: str, bucket: str) -> None:
     """RateLimiter.take: that person's own buckets, or system (the MCP interceptor); bucket names have no `#`."""
     _check_ids((account_id, bucket))
     require_person(scope, account_id, system=True)
+
+
+QUEUE_TENANT_METHODS = ("enqueue", "find", "claim_specific", "heartbeat", "complete", "fail", "get", "list", "event",
+                        "events", "reconcile_running")
+QUEUE_SYSTEM_METHODS = ("claim", "reap", "live_ids")
+
+
+def check_queue_call(scope: Scope, method: str, *ids: str) -> None:
+    """JobQueue's scope rules (the Postgres wrapper's QUEUE_RULES): the tenant-keyed methods (ids: tenant_id, then
+    project / job / account ids) are that tenant's, or system's (worker, dispatcher); claim, reap and live_ids span
+    every tenant and are system only."""
+    _check_ids(ids)
+    if method in QUEUE_TENANT_METHODS:
+        require_tenant(scope, ids[0], system=True)
+    elif method in QUEUE_SYSTEM_METHODS:
+        require_system(scope)
+    else:
+        raise _violation()
+
+
+def check_approval_call(scope: Scope, *ids: str) -> None:
+    """ApprovalRepo: the tenant's (ids: tenant_id, then job id), or system's."""
+    _check_ids(ids)
+    require_tenant(scope, ids[0], system=True)

@@ -26,7 +26,9 @@ which is what the Postgres per-person lock on both keys did.
 Consume, release and transfer settle the reservation with condition `state = RESERVED` (one of two racing settles
 wins) and update the counters of the reservation's STORED keys and period (keys may have changed since; the period is
 the reserve's, so a December reserve consumed in January is a December use). Counters still get `v + 1` so concurrent
-reserves re-read. Transaction tokens are `uuid5(NAMESPACE_URL, "<job>:<op>:<attempt>")`: they make an SDK retry of
+reserves re-read. The settles (consume, release, mark_awaiting, is_overage) take the `email_key` the job item stored at
+enqueue (Ruling 23) and then address the reservation by it alone: a job settles even after its account was deleted
+(whose profile, and so keys_for, is gone). Without it they fall back to keys_for (LookupError for a deleted account). Transaction tokens are `uuid5(NAMESPACE_URL, "<job>:<op>:<attempt>")`: they make an SDK retry of
 one attempt idempotent; logical idempotency comes from the item-state conditions (a reserve retried after a lost
 response finds its reservation and returns). A token reused with other parameters is re-read like a conflict.
 
@@ -303,9 +305,12 @@ class ItemLedger:
             r["tenant_id"] = tenant_id  # the reaper ConditionChecks job_key(tenant_id, job_id)
         return r
 
-    def _held(self, aid: str, job_id: str) -> dict | None:
-        """This person's reservation of the job (strongly consistent), or None."""
-        r = self.items.get(keys.reservation_key(self._keys(aid)[0], job_id))
+    def _held(self, aid: str, job_id: str, ek: str | None = None) -> dict | None:
+        """This person's reservation of the job (strongly consistent), or None. `ek` is the email key the job item
+        stored at enqueue (Ruling 23): given, the reservation is addressed by it and the live profile is never read,
+        so a job still settles after its account was deleted. Without it the key comes from keys_for (LookupError
+        for a deleted account)."""
+        r = self.items.get(keys.reservation_key(ek if ek is not None else self._keys(aid)[0], job_id))
         return r if r is not None and r["account_id"] == aid else None
 
     # ---- reserve ---------------------------------------------------------------------------------------------------
@@ -404,16 +409,17 @@ class ItemLedger:
         self._counted(lambda: self._retrying(attempt))
 
     # ---- settle ----------------------------------------------------------------------------------------------------
-    def consume(self, account_id, job_id, now=None) -> bool:
+    def consume(self, account_id, job_id, now=None, *, email_key=None) -> bool:
         """Count the held use. True when counted (now or already); False when the reservation was released first
         (e.g. reaped): the PR went uncounted, so it is logged and counted in USAGE_LOST_CONSUME. Raises
-        NoReservation when this person never reserved the job. The use belongs to the reservation's period."""
-        aid, job_id = str(account_id), str(job_id)
-        check_ledger_call(self.scope, "consume", aid, job_id)
+        NoReservation when this person never reserved the job. The use belongs to the reservation's period.
+        `email_key`: the key stored on the job item (settles of every kind take it; see _held)."""
+        aid, job_id, ek = str(account_id), str(job_id), _opt(email_key)
+        check_ledger_call(self.scope, "consume", aid, job_id, *_given(ek))
         ts = now or self.clock()
 
         def attempt(n: int) -> bool:
-            r = self._held(aid, job_id)
+            r = self._held(aid, job_id, ek)
             if r is None:
                 raise NoReservation("no reservation for job")
             if r["state"] != RESERVED:
@@ -429,13 +435,13 @@ class ItemLedger:
             obs.log(LOG, logging.WARNING, "consume after reservation was released", job_id=job_id)
         return ok
 
-    def release(self, account_id, job_id, reason) -> None:
+    def release(self, account_id, job_id, reason, *, email_key=None) -> None:
         """Give the held use back; a no-op when the job has no reservation of this person or is already settled."""
-        aid, job_id = str(account_id), str(job_id)
-        check_ledger_call(self.scope, "release", aid, job_id)
+        aid, job_id, ek = str(account_id), str(job_id), _opt(email_key)
+        check_ledger_call(self.scope, "release", aid, job_id, *_given(ek))
 
         def attempt(n: int) -> None:
-            r = self._held(aid, job_id)
+            r = self._held(aid, job_id, ek)
             if r is None or r["state"] != RESERVED:
                 return
             deltas: dict[ItemKey, list[int]] = {}
@@ -444,12 +450,12 @@ class ItemLedger:
 
         self._retrying(attempt)
 
-    def mark_awaiting(self, account_id, job_id) -> None:
+    def mark_awaiting(self, account_id, job_id, *, email_key=None) -> None:
         """A verified fix waiting for a human keeps its reservation until created_at + HOLD_AGE (the reaper's index
         entry moves with it); a no-op for unknown or settled jobs."""
-        aid, job_id = str(account_id), str(job_id)
-        check_ledger_call(self.scope, "mark_awaiting", aid, job_id)
-        r = self._held(aid, job_id)
+        aid, job_id, ek = str(account_id), str(job_id), _opt(email_key)
+        check_ledger_call(self.scope, "mark_awaiting", aid, job_id, *_given(ek))
+        r = self._held(aid, job_id, ek)
         if r is None or r["state"] != RESERVED:
             return
         reap_after = iso(_parse(r["created_at"]) + HOLD_AGE)
@@ -479,12 +485,12 @@ class ItemLedger:
 
         return self._retrying(attempt)
 
-    def is_overage(self, account_id, job_id) -> bool:
+    def is_overage(self, account_id, job_id, *, email_key=None) -> bool:
         """Was this job's use recorded as a metered overage? Only a consumed use counts (a reservation is not yet a
         use), as the legacy read of the consume event's `overage`."""
-        aid, job_id = str(account_id), str(job_id)
-        check_ledger_call(self.scope, "is_overage", aid, job_id)
-        r = self._held(aid, job_id)
+        aid, job_id, ek = str(account_id), str(job_id), _opt(email_key)
+        check_ledger_call(self.scope, "is_overage", aid, job_id, *_given(ek))
+        r = self._held(aid, job_id, ek)
         return bool(r is not None and r["state"] == CONSUMED and r.get("overage"))
 
     # ---- reaper ----------------------------------------------------------------------------------------------------
