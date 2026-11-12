@@ -56,6 +56,9 @@ Other errors are also tool results with `isError: true` and a JSON body `{"error
 
 Rate limits are 60 requests a minute per person (all of your tokens share the bucket) and 10 action calls
 (`fix_submit` + `pr_open`) an hour.
+Before any token check, each source IP is limited to 120 requests a minute, and 30 failed authentications within
+5 minutes lock that IP out for the rest of the window (HTTP 429 with `Retry-After`). Request bodies over 256 KiB
+(server setting `MCP_MAX_BODY_BYTES`) are refused with HTTP 413.
 
 ## Try it with curl
 

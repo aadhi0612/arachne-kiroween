@@ -13,16 +13,24 @@ docs/mcp-client-setup.md. Every request is authenticated, there is no anonymous 
   `Entitlements.can` and the usage ledger apply unchanged (1 PR = 1 use). Refusals are tool results with
   `isError: true` and the web API's body (`{error: quota_exhausted, resets_at, options}`).
 - Per-person rate limits (all of a person's tokens share one bucket), plus a tighter bucket for action tools.
-- Every tool call is appended to the hash-chained audit log.
+- A per-source-IP bucket (the `/auth` convention: `request.client.host`, so run uvicorn with --proxy-headers behind a
+  trusted proxy) applies BEFORE any JWT/JWKS work, and repeated auth failures from one IP lock it out for a window,
+  so a flood of junk tokens cannot force signature checks / JWKS refetches.
+- Request bodies are capped at MCP_MAX_BODY_BYTES (default 256 KiB); larger bodies get 413 before parsing.
+- Auth and tool dispatch (JWT/JWKS, DB, git checkouts) run in the threadpool, never on the event loop, so one slow
+  call does not stall other requests.
+- Arguments are schema-checked (types, sizes, no unknown keys) before the call is appended to the hash-chained
+  audit log, so oversized or garbage input is never persisted.
 """
 from __future__ import annotations
-import base64, json, logging, uuid
+import base64, json, logging, os, uuid
 from fastapi import FastAPI, Request
+from starlette.concurrency import run_in_threadpool
 from fastapi.responses import JSONResponse, Response
 from sqlalchemy import text
 from .. import obs
 from ..accounts.sessions import SessionStore
-from ..api.auth_routes import RateLimiter
+from ..api.auth_routes import RateLimiter, _client_ip
 from ..auth import AuthError, Principal, TokenValidator, bearer_from_header, protected_resource_metadata
 from ..metering.entitlements import Denied, refusal_body
 from ..service import Service, NotApproved, NotFound
@@ -32,6 +40,7 @@ log = logging.getLogger("remediation.mcp")
 PROTOCOL = "2025-06-18"
 
 ADV_READ, REPOS_READ, FIX_SUBMIT, PR_OPEN = "mcp:advisories.read", "mcp:repos.read", "mcp:fix.submit", "mcp:pr.open"
+MAX_BODY_BYTES = int(os.environ.get("MCP_MAX_BODY_BYTES", str(256 * 1024)))
 _S, _I, _B = {"type": "string"}, {"type": "integer", "minimum": 1, "maximum": 100}, {"type": "boolean"}
 
 
@@ -75,10 +84,13 @@ class ToolError(Exception):
 
 
 def create_app(svc: Service, validator: TokenValidator, resource: str, *,
-               limiter: RateLimiter | None = None, action_limiter: RateLimiter | None = None) -> FastAPI:
+               limiter: RateLimiter | None = None, action_limiter: RateLimiter | None = None,
+               ip_limiter: RateLimiter | None = None, max_body: int = MAX_BODY_BYTES) -> FastAPI:
     app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
     limiter = limiter or RateLimiter(rate=60, per=60.0)               # every request, per person
     action_limiter = action_limiter or RateLimiter(rate=10, per=3600.0)  # fix_submit + pr_open, per person
+    # pre-auth, per source IP: every request spends a token; 30 auth failures in 5 min lock the IP for the window
+    ip_limiter = ip_limiter or RateLimiter(rate=120, per=60.0, max_failures=30, failure_window=300.0)
     members = SessionStore(svc.db)
 
     @app.get("/healthz")
@@ -94,23 +106,44 @@ def create_app(svc: Service, validator: TokenValidator, resource: str, *,
     def err(id_, code, msg, status=200, headers=None): return JSONResponse({"jsonrpc": "2.0", "id": id_, "error": {"code": code, "message": msg}}, status, headers=headers)
     def tool_err(id_, body): return reply(id_, {"isError": True, "content": [{"type": "text", "text": json.dumps(body, default=str)}]})
 
-    def authenticate(request: Request) -> tuple[Principal, frozenset]:
+    def authenticate(authorization: str | None) -> tuple[Principal, frozenset]:
         """Token -> person -> live membership of the token's tenant. Returns the principal and the person's role scopes."""
-        p = validator.validate(bearer_from_header(request.headers.get("authorization")))
+        p = validator.validate(bearer_from_header(authorization))
         if p.account_id is None: raise AuthError("token is not tied to an account (no account claim)")
         role_scopes = members.principal(p.account_id, p.tenant).scopes      # AuthError 403 unless a member
         return p, role_scopes
 
     def allowed(t, p, role_scopes): return t["scope"] in p.scopes and t["role"] in role_scopes
 
+    async def read_capped(request: Request) -> bytes | None:
+        """The body, or None when it exceeds max_body (checked on Content-Length and again while streaming)."""
+        cl = request.headers.get("content-length")
+        if cl and cl.isdigit() and int(cl) > max_body: return None
+        buf = bytearray()
+        async for chunk in request.stream():
+            buf += chunk
+            if len(buf) > max_body: return None
+        return bytes(buf)
+
     @app.post("/mcp")
     async def mcp(request: Request):
-        try: p, role_scopes = authenticate(request)
+        ip = _client_ip(request)
+        if ip_limiter.locked(ip) or not ip_limiter.allow(ip):        # before any JWT/JWKS work
+            obs.MCP_CALLS.labels("other", "rate_limited").inc()
+            return JSONResponse({"error": "rate_limited"}, 429, headers={"Retry-After": str(int(ip_limiter.per / ip_limiter.rate) + 1)})
+        body = await read_capped(request)
+        if body is None: return err(None, -32600, f"request body exceeds {max_body} bytes", 413)
+        # auth + dispatch block (JWKS fetch, DB, git checkouts): keep them off the event loop
+        return await run_in_threadpool(handle, request.headers.get("authorization"), body, ip)
+
+    def handle(authorization: str | None, body: bytes, ip: str) -> Response:
+        try: p, role_scopes = authenticate(authorization)
         except AuthError as e:
+            ip_limiter.record_failure(ip)
             h = {"WWW-Authenticate": f'Bearer error="{e.error}", resource_metadata="{resource}/.well-known/oauth-protected-resource"'}
             return JSONResponse({"error": e.error, "detail": str(e)}, e.status, headers=h)
         obs.tenant_ctx.set(p.tenant)
-        try: msg = await request.json()
+        try: msg = json.loads(body)
         except Exception: return err(None, -32700, "parse error", 400)
         if not isinstance(msg, dict): return err(None, -32600, "invalid request (batches are not supported)", 400)
         mid, method, params = msg.get("id"), msg.get("method"), msg.get("params") or {}
@@ -141,9 +174,10 @@ def create_app(svc: Service, validator: TokenValidator, resource: str, *,
         if t.get("action") and not action_limiter.allow(person):
             obs.MCP_CALLS.labels(name, "rate_limited").inc()
             return tool_err(mid, {"error": "rate_limited", "retry_after_seconds": int(action_limiter.per / action_limiter.rate) + 1})
+        try: _check_args(t, args)               # validate BEFORE auditing: garbage/oversized input is never persisted
+        except ToolError as e: obs.MCP_CALLS.labels(name, "error").inc(); return tool_err(mid, e.body)
         svc.db.audit(p.tenant, p.sub, "mcp.call", name, {"args": {k: v for k, v in args.items() if k != "token"}, "account_id": p.account_id})
         try:
-            _check_args(t, args)
             out = _dispatch(svc, p, name, args)
         except ToolError as e: obs.MCP_CALLS.labels(name, "error").inc(); return tool_err(mid, e.body)
         except Denied as e:
