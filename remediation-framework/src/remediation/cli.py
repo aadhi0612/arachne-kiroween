@@ -1,5 +1,7 @@
 """`python -m remediation sync --source osv|ghsa|kev|epss|all`  (secrets only from the secret store).
-`python -m remediation reap-usage` releases stale usage reservations once and prints how many."""
+`python -m remediation reap-usage` releases stale usage reservations once and prints how many.
+`python -m remediation seed-plans --env <env>` writes the plan catalog to that environment's DynamoDB billing table
+(idempotent: prints how many plans it wrote, 0 when they were already current)."""
 from __future__ import annotations
 import argparse, json, os, sys
 from pathlib import Path
@@ -26,9 +28,14 @@ def main(argv=None) -> int:
     t.add_argument("--report-dir", default=".work/testbed")
     t.add_argument("--kb", default=str(Path(__file__).resolve().parents[3] / "enterprise-security-kb"))
     sub.add_parser("reap-usage", help="release stale usage reservations once (jobs with a live lease are kept)")
+    sp = sub.add_parser("seed-plans", help="write the plan catalog to an environment's DynamoDB tables (idempotent)")
+    sp.add_argument("--env", required=True, help="environment name: tables arachne-<env>-*")
+    sp.add_argument("--region", default=os.environ.get("AWS_REGION"))
+    sp.add_argument("--endpoint-url", help="DynamoDB endpoint (DynamoDB Local); default: AWS")
     a = ap.parse_args(argv)
     if a.cmd == "testbed": return _testbed(a)
     if a.cmd == "reap-usage": return _reap_usage()
+    if a.cmd == "seed-plans": return _seed_plans(a)
     try: secrets = provider_from_env()
     except Exception: secrets = None
     record = None
@@ -53,6 +60,18 @@ def _reap_usage() -> int:
     if svc.ledger is None:
         print("metering is not configured", file=sys.stderr); return 2
     print(svc.reap_usage())
+    return 0
+
+
+def _seed_plans(a) -> int:
+    """seed_plans under SystemScope("seed"); no identity salt is involved, so the repository is bound directly."""
+    from datetime import datetime, timezone
+    from .store.factory import open_dynamo_items
+    from .store.item.billing import PLANS, ItemPlanRepo
+    from .store.scopes import SystemScope
+    items = open_dynamo_items(a.env, region=a.region, endpoint_url=a.endpoint_url)
+    repo = ItemPlanRepo(items, SystemScope("seed"), lambda: datetime.now(timezone.utc))
+    print(repo.seed_plans(PLANS))
     return 0
 
 

@@ -178,3 +178,36 @@ def check_approval_call(scope: Scope, *ids: str) -> None:
     """ApprovalRepo: the tenant's (ids: tenant_id, then job id), or system's."""
     _check_ids(ids)
     require_tenant(scope, ids[0], system=True)
+
+
+PLAN_PUBLIC_METHODS = ("get", "list")  # the plan catalog is public (Postgres: plans_read USING (true))
+BILLING_PERSON_METHODS = ("get_customer",)
+BILLING_SYSTEM_METHODS = ("put_customer", "record_event", "mark_processed", "apply_subscription", "expire",
+                          "record_invoice", "usage_report")
+
+
+def check_plan_call(scope: Scope, method: str, *ids: str) -> None:
+    """PlanRepo: get / list from any scope; account_plan(account_id) is that person's, or system's (the webhook
+    and the ledger's system paths); seed_plans is system only (deploy)."""
+    _check_ids(ids)
+    if method in PLAN_PUBLIC_METHODS:
+        return
+    if method == "account_plan":
+        require_person(scope, ids[0], system=True)
+    elif method == "seed_plans":
+        require_system(scope)
+    else:
+        raise _violation()
+
+
+def check_billing_call(scope: Scope, method: str, *ids: str) -> None:
+    """BillingRepo (the migration 0007/0008 definer functions were all usage_assert_system): a person reads their own
+    customer id; everything the webhook, the sweep and usage reporting do is system only. Ids (account, provider,
+    event, invoice, idempotency key) land in keys, so none may contain `#`."""
+    _check_ids(ids)
+    if method in BILLING_PERSON_METHODS:
+        require_person(scope, ids[0], system=True)
+    elif method in BILLING_SYSTEM_METHODS:
+        require_system(scope)
+    else:
+        raise _violation()
