@@ -246,11 +246,13 @@ class Service:
             return R.resolve(self.vulns, eco.osv_name, d.name, d.version, self.registry.versions(eco.osv_name, d.name), pol).to_dict()
 
     # ---- advisory explanations (the shared, advisory-only cache: system writes only, never tenant data; Ruling 30)
-    def cached_explanation(self, advisory_id, modified) -> dict | None:
-        """The shared explanation of this advisory version, or None (no cache on this backend, or none yet)."""
+    def cached_explanation(self, advisory_id, version) -> dict | None:
+        """The shared explanation of this advisory version (`body["version"]` equals `version`), or None (no cache on
+        this backend, none yet, another version, or no version given)."""
+        if not version: return None
         try: body = self._system("advisory-explain").advisories.get_explanation(f"{advisory_id}#{EXPLAIN_MODEL}")
         except (Unsupported, ScopeViolation, ValueError): return None
-        return body if body and body.get("modified") == modified else None
+        return body if body and body.get("version") == version else None
 
     def cache_explanation(self, advisory_id, body: dict) -> None:
         """Store an advisory-only explanation for everyone. Written through a SystemScope repo, so no tenant scope can

@@ -43,7 +43,7 @@ docs/mcp-client-setup.md. Every request is authenticated, there is no anonymous 
   call and never cached.
 """
 from __future__ import annotations
-import base64, json, logging, os, uuid
+import base64, hashlib, json, logging, os, uuid
 from dataclasses import replace
 from typing import Callable
 import httpx
@@ -403,21 +403,30 @@ def _advisory_body(adv) -> dict:
                 for x in affected]
     return {"advisory_id": adv.id, "aliases": adv.aliases, "summary": adv.summary, "details": adv.details[:4000],
             "severity": adv.severity, "affected": affected, "fix_guidance": guidance, "references": adv.references[:20],
-            "source": adv.source, "license": adv.license, "modified": adv.modified or None}
+            "source": adv.source, "license": adv.license}
+
+
+def _advisory_version(adv) -> str:
+    """What the cached explanation was made from: the advisory's `modified` stamp, else a digest of its content (a
+    local advisory without a stamp still invalidates its cache entry when it changes)."""
+    if adv.modified: return "m:" + adv.modified
+    raw = json.dumps(_advisory_body(adv), sort_keys=True, default=str).encode()
+    return "h:" + hashlib.sha256(raw).hexdigest()
 
 
 def _explain(svc, p, a):
     adv = svc.vulns.get(a["advisory_id"])
     if adv is None: raise NotFound(a["advisory_id"])
     ke = _kev_epss(svc.vulns, adv)
-    body = svc.cached_explanation(adv.id, adv.modified or None)
+    version = _advisory_version(adv)
+    body = svc.cached_explanation(adv.id, version)
     cached = body is not None
     if not cached:
-        body = _advisory_body(adv)
+        body = {**_advisory_body(adv), "version": version}
         svc.cache_explanation(adv.id, body)          # system-bound write (Ruling 30); advisory-only body
     impact = (f"Severity {body['severity']}. " + ("Listed in CISA KEV (known exploited). " if ke["kev"] else "Not in CISA KEV. ")
               + f"EPSS {ke['epss']:.3f}.")
-    out = {**{k: v for k, v in body.items() if k != "modified"}, "impact": impact, **ke,
+    out = {**{k: v for k, v in body.items() if k != "version"}, "impact": impact, **ke,
            "generated_by": "template", "cached": cached}
     if a.get("project_id"):                           # this tenant's findings: per call, never cached
         pid = _uuid(a["project_id"]); svc._project(p.tenant, pid)      # NotFound outside this tenant
