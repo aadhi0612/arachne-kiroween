@@ -17,7 +17,7 @@ from remediation.accounts.store import Account, AccountError, AccountStore, Forb
 from remediation.auth import Principal
 from remediation.metering.ledger import Ledger
 from remediation.queue import Queue
-from remediation.store.errors import ScopeViolation
+from remediation.store.errors import ScopeViolation, Unsupported
 from remediation.store.factory import Repos
 from remediation.store.item.audit import SYSTEM_CHAIN, check_append_args, check_chain_call
 from remediation.store.item.billing import (
@@ -564,6 +564,27 @@ class PgAuditLog:
     def chains(self) -> list[str]:
         require_system(self.scope)
         return [SYSTEM_CHAIN]
+
+    def entries(self, chain, *, after: int = 0, limit: int = 100) -> list[dict]:
+        """A tenant's rows of the global log (`seq` is the global id, so seqs have gaps). Person and system events
+        carry no tenant on Postgres and cannot be listed per chain."""
+        check_chain_call(self.scope, chain)
+        if not chain.startswith("T#"):
+            raise Unsupported("Postgres keeps one global audit chain: only T#<tenant> can be listed")
+        if isinstance(after, bool) or not isinstance(after, int) or after < 0:
+            raise ValueError("after must be a non-negative int")
+        if isinstance(limit, bool) or not isinstance(limit, int) or not 0 < limit <= 1000:
+            raise ValueError("limit must be in 1..1000")
+        with self._db.tenant(chain[2:]) as c:  # RLS: a tenant's rows are visible only in its tenant session
+            rows = c.execute(text("SELECT id, tenant_id, actor, action, resource, detail, prev_hash, hash, ts "
+                                  "FROM audit_log WHERE tenant_id = CAST(:t AS uuid) AND id > :a ORDER BY id LIMIT :n"),
+                             {"t": chain[2:], "a": after, "n": limit})
+            return [{"seq": r.id, "tenant_id": str(r.tenant_id), "actor": r.actor, "action": r.action,
+                     "resource": r.resource, "detail": r.detail, "prev_hash": r.prev_hash, "hash": r.hash,
+                     "ts": r.ts.isoformat()} for r in rows]
+
+    def head(self, chain) -> tuple[int, str]:
+        raise Unsupported("Postgres keeps one global audit chain with no per-chain head")
 
 
 class PostgresStore:
