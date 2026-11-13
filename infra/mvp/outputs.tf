@@ -40,3 +40,11 @@ output "app_secret_names" {
 output "migrate_command" {
   value = "aws ecs run-task --cluster ${aws_ecs_cluster.this.name} --launch-type FARGATE --task-definition ${aws_ecs_task_definition.app["migrate"].family} --network-configuration 'awsvpcConfiguration={subnets=[${join(",", aws_subnet.public[*].id)}],securityGroups=[${aws_security_group.app.id}],assignPublicIp=ENABLED}'"
 }
+
+output "mcp_client_id" {
+  value = aws_cognito_user_pool_client.mcp.id
+}
+
+output "mcp_resource_scope" {
+  value = local.mcp_resource_scope
+}

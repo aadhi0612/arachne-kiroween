@@ -75,6 +75,12 @@ variable "cognito_domain_prefix" {
   default     = "arachne-withaadhi"
 }
 
+variable "mcp_client_callback_urls" {
+  type        = list(string)
+  description = "Redirect URIs for the public MCP (native/CLI) Cognito client. Cognito matches exactly (no wildcard loopback ports)."
+  default     = ["http://localhost:8976/callback"]
+}
+
 variable "llm_provider" {
   type        = string
   description = "mock | anthropic | bedrock. Non-mock values need extra secrets/IAM not in this MVP module."

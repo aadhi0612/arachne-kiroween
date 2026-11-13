@@ -104,16 +104,23 @@ def api_app():
 
 
 def mcp_app():
-    from .mcp.server import create_app
+    from .mcp.server import TOOLS, create_app, http_userinfo
     from .obs import setup_logging
     setup_logging(os.environ.get("LOG_LEVEL", "INFO"))
     svc, _ = build_service()
     # The web login's AccountStore (same identity salt): plain OIDC tokens (sub+email, no account/tenant claims) resolve
     # to the same account as a browser sign-in. Unmetered dev (no salt) leaves it off: such tokens are refused.
     accounts = svc.entitlements.store if svc.entitlements is not None else None
+    # MCP_RESOURCE_SCOPE (e.g. Cognito "<MCP_AUDIENCE>/invoke"): an access token with no `aud` is accepted when it carries
+    # this scope, and is granted the MCP tool scopes (org role still gates actions). Unset = literal `aud` only.
+    # OIDC_USERINFO_URL: where to fetch the email for such tokens (they have `sub` but no `email`).
+    resource_scope = os.environ.get("MCP_RESOURCE_SCOPE") or None
     v = TokenValidator(os.environ["OIDC_ISSUER"], os.environ["MCP_AUDIENCE"], jwks_uri=os.environ["OIDC_JWKS_URI"],
-                       account_claim=os.environ.get("OIDC_ACCOUNT_CLAIM", "account_id"), require_tenant=accounts is None)
-    return create_app(svc, v, os.environ["MCP_PUBLIC_URL"], accounts=accounts)
+                       account_claim=os.environ.get("OIDC_ACCOUNT_CLAIM", "account_id"), require_tenant=accounts is None,
+                       audience_scope=resource_scope,
+                       audience_scope_grants={t["scope"] for t in TOOLS.values()} if resource_scope else ())
+    ui = os.environ.get("OIDC_USERINFO_URL")
+    return create_app(svc, v, os.environ["MCP_PUBLIC_URL"], accounts=accounts, userinfo=http_userinfo(ui) if ui else None)
 
 
 def worker_main():

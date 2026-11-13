@@ -105,6 +105,16 @@ After apply (in order):
 6. Later: Google sign-in (TODO in cognito.tf, needs your Google OAuth client id/secret); SES for Cognito email.
 
 ## Concerns / gaps
+- **MCP auth closed for Cognito (follow-up):**
+  - `cognito.tf` adds `aws_cognito_resource_server.mcp` (identifier = `MCP_AUDIENCE` = `<public_url>/mcp`, scope
+    `invoke`) and a public PKCE client `aws_cognito_user_pool_client.mcp` (no secret, code flow, scopes
+    `openid email <MCP_AUDIENCE>/invoke`, redirect URIs from `var.mcp_client_callback_urls`).
+  - The web client is unchanged.
+  - The MCP task gets `MCP_RESOURCE_SCOPE` and `OIDC_USERINFO_URL`.
+  - New outputs: `mcp_client_id`, `mcp_resource_scope`.
+  - Cognito matches redirect URIs exactly, so MCP clients that pick a random loopback port need their URI added to
+    the variable.
+  - The API bearer path still does not accept Cognito tokens.
 - **MCP and API bearer tokens have no issuer.** Browser login works (Cognito ID token -> session). But `TokenValidator`
   needs `aud`, `tenant_id`, scopes like `jobs:submit` and (MCP) `account_id`; Cognito access tokens carry `client_id`
   instead of `aud` and none of those claims. So MCP is deployed and routed but no real client can authenticate yet.

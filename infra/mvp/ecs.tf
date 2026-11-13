@@ -143,8 +143,10 @@ locals {
   # MCP_PUBLIC_URL is the host root because the route is /mcp. MCP_AUDIENCE must differ from OAUTH_AUDIENCE so an
   # API token is never accepted by MCP.
   mcp_env = merge(local.base_env, local.proxy_env, {
-    MCP_PUBLIC_URL = local.public_url
-    MCP_AUDIENCE   = "${local.public_url}/mcp"
+    MCP_PUBLIC_URL     = local.public_url
+    MCP_AUDIENCE       = aws_cognito_resource_server.mcp.identifier # "${local.public_url}/mcp"
+    MCP_RESOURCE_SCOPE = local.mcp_resource_scope                   # Cognito access tokens: no aud, this scope
+    OIDC_USERINFO_URL  = local.oidc_userinfo_url                    # email for tokens that have only sub
   })
 
   tasks = {

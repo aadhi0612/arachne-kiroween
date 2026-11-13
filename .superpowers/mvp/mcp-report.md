@@ -126,3 +126,25 @@ paths with `git commit -- <paths>`. The other agent's staging is intact.
   - Making it work needs Cognito to issue an MCP-audience token that carries `email` and `mcp:*` scopes, for example
     a resource server plus an access-token customisation. Relaxing the audience check or granting scopes implicitly
     was deliberately not done.
+
+## Cognito access tokens (no aud, no email): resource-server scope + UserInfo
+
+- **Validator:** `TokenValidator(audience_scope=..., audience_scope_grants=...)`, set only by `mcp_app` from
+  `MCP_RESOURCE_SCOPE`. Signature, alg allowlist, issuer, expiry and sub are checked first, as before. If the token
+  has `aud`, it must match `MCP_AUDIENCE` exactly, and a wrong `aud` never falls back to the scope path. If there is
+  no `aud`, `scope` must contain the configured scope, otherwise 401. When unset, behaviour is identical to before,
+  and the API validator is untouched.
+- **Scope grant (deliberate change from the note above):** the Cognito scope `<MCP_AUDIENCE>/invoke` grants the four
+  `mcp:*` tool scopes. Org role still gates actions, so a viewer gets no `fix_submit`/`pr_open`. Without this grant a
+  Cognito token would authenticate but see zero tools.
+- **UserInfo:** a token with `sub` but no `email` gets its email from `OIDC_USERINFO_URL` (the Cognito hosted-UI
+  domain `/oauth2/userInfo`) using the same bearer. The fetcher is injectable (`create_app(userinfo=...)`); the
+  default is `http_userinfo`, an httpx GET with a 5s timeout and no redirects. It fails closed with 401 on a network
+  error, non-200, non-JSON or non-dict response, a missing or blank email, a `sub` mismatch, an unverified or unknown
+  `email_verified`, or no fetcher configured. Nothing is stored or cached.
+- **Tests (`test_mcp_cognito_access_token.py`, 26):**
+  - (a) resolves via UserInfo, links by email and runs tools/metering
+  - (b) wrong issuer, attacker key, expired and alg=none all give 401, as does wrong aud with the right scope
+  - (c) six missing or near-miss scopes are rejected
+  - (d) eleven UserInfo failure shapes give 401
+  - (e) literal-aud and email-in-token paths work on the same server
