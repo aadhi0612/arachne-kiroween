@@ -392,8 +392,8 @@ class ItemAccountRepo:
     def delete_account(self, account_id: str) -> None:
         """Scrub and soft-delete the profile, drop the email and identity sentinels and identities, tombstone the
         identities and the dedup email for this month (one transaction), then leave every membership (an organisation
-        it solely owned is left ownerless, i.e. frozen) and drop its sessions (the cleanup). Deleting an already
-        deleted account raises AccountError, after finishing a cleanup a crash interrupted."""
+        it solely owned is left ownerless, i.e. frozen) and drop its sessions and MCP tokens (the cleanup). Deleting an
+        already deleted account raises AccountError, after finishing a cleanup a crash interrupted."""
         check_account_call(self.scope, "delete_account", account_id)
         if not _retrying(lambda: self._delete_core(account_id)):
             self._finish_deletion(account_id)
@@ -435,8 +435,10 @@ class ItemAccountRepo:
     def _cleanup_units(self, account_id: str) -> list[list]:
         """What is left in the person partition of a deleted account, as independent all-or-nothing units: one per
         membership (both sides and the tenant meta: the person side is the done-marker, so a unit never applies
-        twice) and one per session."""
-        from remediation.store.item.sessions import session_removal  # sessions imports this module's helpers
+        twice), one per session, one per MCP access token (with its lookup item and organisation pointer) and one for
+        the token counter."""
+        from remediation.store.item.pats import pat_removal  # sessions and pats import this module's helpers
+        from remediation.store.item.sessions import session_removal
         units = []
         for i in self._all(keys.account_partition(account_id)):
             sk = i["SK"]
@@ -450,6 +452,10 @@ class ItemAccountRepo:
                 ])
             elif sk.startswith(keys.SK_SESSION):  # the same removal as SessionRepo.revoke_all
                 units.append(session_removal(account_id, sk.removeprefix(keys.SK_SESSION)))
+            elif sk.startswith(keys.SK_PAT):
+                units.append(pat_removal(account_id, i))
+            elif sk == keys.PAT_COUNTER_SK:
+                units.append([Delete(keys.pat_counter_key(account_id))])
         return units
 
     def _finish_deletion(self, account_id: str) -> bool:

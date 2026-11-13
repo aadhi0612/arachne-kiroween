@@ -132,6 +132,24 @@ def check_session_call(scope: Scope, method: str, *ids: str) -> None:
         raise _violation()
 
 
+def check_pat_call(scope: Scope, method: str, *ids: str) -> None:
+    """PatRepo's scope rules, shared by every adapter (ids as in check_account_call):
+      - lookup(raw): pre-auth or system (the bearer's person is not known yet; the raw value is only ever hashed, so
+        it is not an id).
+      - create, list, revoke, touch (account_id, ...): that person ONLY. Nobody else, not even system, issues, lists
+        or revokes a person's tokens.
+      - delete_for_tenant(tenant_id): system only (an organisation's deletion)."""
+    _check_ids(ids)
+    if method == "lookup":
+        require_preauth(scope)
+    elif method in ("create", "list", "revoke", "touch"):
+        require_person(scope, ids[0])
+    elif method == "delete_for_tenant":
+        require_system(scope)
+    else:
+        raise _violation()
+
+
 LEDGER_PERSON_METHODS = ("keys_for", "reserve", "reserve_ops", "transfer", "consume", "is_overage", "release",
                          "mark_awaiting", "status", "request_more")
 LEDGER_SYSTEM_METHODS = ("reap", "list_requests", "grant", "decline")

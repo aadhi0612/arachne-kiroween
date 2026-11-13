@@ -33,6 +33,8 @@ SK_SESSION = "SESS#"
 SK_INVITE = "INVITE#"
 SK_PROJECT = "PROJ#"
 SK_RATE_LIMIT = "RL#"
+SK_PAT = "PAT#"
+PAT_COUNTER_SK = "PATCOUNT"  # not under SK_PAT: a `PAT#` query lists tokens only
 
 
 def account_partition(a: str) -> str:
@@ -91,6 +93,25 @@ def session_key(cookie_sha256: str) -> ItemKey:
 
 def session_person_key(a: str, cookie_sha256: str) -> ItemKey:
     return _main(account_partition(a), f"{SK_SESSION}{cookie_sha256}")
+
+
+def pat_key(token_sha256: str) -> ItemKey:
+    """The lookup item of an MCP personal access token, addressed by the SHA-256 of the raw token only."""
+    return _main(f"PAT#{token_sha256}", "PAT")
+
+
+def pat_person_key(a: str, token_id: str) -> ItemKey:
+    return _main(account_partition(a), f"{SK_PAT}{token_id}")
+
+
+def pat_tenant_key(t: str, token_id: str) -> ItemKey:
+    """The organisation's pointer to a token pinned to it (its deletion removes them without a scan)."""
+    return _main(tenant_partition(t), f"{SK_PAT}{token_id}")
+
+
+def pat_counter_key(a: str) -> ItemKey:
+    """The person's live (unrevoked) token count, the MAX_ACTIVE cap's condition."""
+    return _main(account_partition(a), PAT_COUNTER_SK)
 
 
 def project_key(t: str, p: str) -> ItemKey:

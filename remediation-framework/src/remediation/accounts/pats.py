@@ -2,12 +2,15 @@
 
 - Format: `arpat_` + `secrets.token_urlsafe(32)` (256 bits). The prefix makes a leaked token easy to recognise and
   keeps it visually and mechanically distinct from a JWT.
-- Only `sha256(raw)` is stored (`mcp_tokens.token_hash`, migration 0009). The raw value is returned once by `create`
-  and is never retrievable, logged or audited. Lookup hashes first, then does one equality match on the unique hash
-  (SECURITY DEFINER `mcp_token_lookup`, since the person is not known yet); there is never a scan over raw values.
+- Only `sha256(raw)` is stored (Postgres: `mcp_tokens.token_hash`, migration 0009; items: store/item/pats.py). The raw
+  value is returned once by `create` and is never retrievable, logged or audited. Lookup hashes first, then does one
+  equality match / addressed read on the hash (pre-auth, since the person is not known yet); there is never a scan
+  over raw values.
 - A token is pinned to one account and one organisation at issuance. It carries no scopes of its own: the MCP server
   derives them on every request from the person's LIVE role in that organisation, so a role change or removal takes
   effect immediately on old tokens.
+- `PatStore` is the Postgres implementation (wrapped as the PatRepo port by store/postgres.py); callers use `PatAccess`
+  over the storage port, which works the same on every backend (REMEDIATION_STORE).
 """
 from __future__ import annotations
 
@@ -19,6 +22,8 @@ import uuid
 from dataclasses import dataclass
 
 from sqlalchemy import text
+
+from ..store.scopes import PersonScope, PreAuthScope
 
 PREFIX = "arpat_"
 _SHAPE = re.compile(r"^arpat_[A-Za-z0-9_-]{43}$")
@@ -113,3 +118,30 @@ class PatStore:
             c.execute(text("UPDATE mcp_tokens SET last_used_at = now() WHERE id = :i AND account_id = :a "
                            "AND (last_used_at IS NULL OR last_used_at < now() - make_interval(secs => :s))"),
                       {"i": ref.token_id, "a": ref.account_id, "s": TOUCH_EVERY.total_seconds()})
+
+
+class PatAccess:
+    """The PAT calls the token routes and the MCP server make, on any Store (the PatRepo port), each bound to the
+    narrowest scope: `lookup` pre-auth (the bearer's person is not known yet); everything else as the token's own
+    person, so a call can only ever reach that person's tokens."""
+
+    def __init__(self, store):
+        self.store = store
+
+    def _mine(self, account_id: str):
+        return self.store.bind(PersonScope(str(account_id))).pats
+
+    def create(self, account_id: str, tenant_id: str, label: str) -> tuple[str, dict]:
+        return self._mine(account_id).create(str(account_id), str(tenant_id), label)
+
+    def list(self, account_id: str) -> list[dict]:
+        return self._mine(account_id).list(str(account_id))
+
+    def revoke(self, account_id: str, token_id: str) -> dict | None:
+        return self._mine(account_id).revoke(str(account_id), token_id)
+
+    def lookup(self, raw: str) -> TokenRef | None:
+        return self.store.bind(PreAuthScope()).pats.lookup(raw)
+
+    def touch(self, ref: TokenRef) -> None:
+        self._mine(ref.account_id).touch(ref)

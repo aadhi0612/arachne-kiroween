@@ -46,6 +46,18 @@ class SessionRepo(Protocol):
     def principal(self, account_id: str, tenant_header: str | None) -> Principal: ...
 
 
+class PatRepo(Protocol):
+    """MCP personal access tokens (accounts/pats.py). Scope rules: store.scopes.check_pat_call. Records never hold the
+    secret; `create` returns the raw token once. `lookup` hashes first and reads one record by that hash."""
+
+    def create(self, account_id: str, tenant_id: str, label: str) -> tuple[str, dict]: ...  # NotAMember, TokenLimit
+    def list(self, account_id: str) -> list[dict]: ...
+    def revoke(self, account_id: str, token_id: str) -> dict | None: ...  # None: no such token of this person
+    def lookup(self, raw: str): ...  # TokenRef | None (malformed, unknown, revoked or a deleted account's)
+    def touch(self, ref) -> None: ...  # last_used_at, at most once per TOUCH_EVERY
+    def delete_for_tenant(self, tenant_id: str) -> int: ...  # an organisation's deletion (items; FK cascade on Postgres)
+
+
 class UsageLedger(Protocol):
     def keys_for(self, account_id) -> tuple[str, str]: ...
     def reserve(self, account_id, job_id, now=None) -> None: ...

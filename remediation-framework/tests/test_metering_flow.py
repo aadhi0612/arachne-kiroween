@@ -25,7 +25,7 @@ from remediation.api.auth_routes import BrowserAuth, OIDCClient, RateLimiter
 from remediation.auth import TokenValidator
 from remediation.mcp.server import TOOLS, create_app as create_mcp
 from remediation.metering.entitlements import Decision, Denied, Entitlements
-from remediation.accounts.pats import PatStore
+from remediation.accounts.pats import PatAccess
 from remediation.metering.ledger import Ledger
 from remediation.registry import MirrorMetaClient
 from remediation.scm.local import LocalSCM
@@ -67,8 +67,8 @@ def w(db, pg_urls, store, mirror, tmp_path, monkeypatch):
     browser = BrowserAuth(oidc=oidc, store=ports, state_key=os.urandom(32), limiter=RateLimiter(rate=10_000),
                           metered=True)
     app = create_app(svc, TokenValidator(ISS, API, jwks=idp.jwks()), API, FileSecretProvider(tmp_path), browser_auth=browser,
-                     store=ports, pats=PatStore(db))
-    mcp = TestClient(create_mcp(svc, TokenValidator(ISS, MCPR, jwks=idp.jwks()), MCPR, pats=PatStore(db)),
+                     store=ports, pats=PatAccess(ports))
+    mcp = TestClient(create_mcp(svc, TokenValidator(ISS, MCPR, jwks=idp.jwks()), MCPR, pats=PatAccess(ports)),
                      raise_server_exceptions=False)
     yield SimpleNamespace(db=db, svc=svc, led=led, acc=acc, idp=idp, idp_http=idp_http, app=app, mcp=mcp,
                           q=ports.bind(SystemScope("test")).jobs, ports=ports,

@@ -86,16 +86,15 @@ def build_service(env=os.environ) -> Service:
 
 
 def _db(store):
-    """The Postgres Database under the store (None on the item backends): PATs, the placeholder provider's usage
-    reports and the worker's sync lock have no port yet and exist on Postgres only."""
+    """The Postgres Database under the store (None on the item backends): the placeholder provider's usage reports
+    and the worker's sync lock have no port yet and exist on Postgres only."""
     return getattr(store, "db", None)
 
 
 def build_pats(store):
-    """MCP personal access tokens (Postgres only; None on the item backends, where `arpat_` bearers are refused)."""
-    from .accounts.pats import PatStore
-    db = _db(store)
-    return PatStore(db) if db is not None else None
+    """MCP personal access tokens over the storage port: the same on every backend (REMEDIATION_STORE)."""
+    from .accounts.pats import PatAccess
+    return PatAccess(store)
 
 
 def build_validator(env=os.environ) -> TokenValidator:

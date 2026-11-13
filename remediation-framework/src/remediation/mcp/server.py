@@ -4,11 +4,10 @@ Point your own MCP client at `POST <MCP_PUBLIC_URL>/mcp` with `Authorization: Be
 docs/mcp-client-setup.md. Every request is authenticated, there is no anonymous access:
 
 - A personal access token (`arpat_...`, created in the web app; accounts/pats.py) is checked FIRST, by prefix: it is
-  hashed and matched by equality (`mcp_token_lookup`), never passed to JWT validation. PATs live in Postgres only:
-  without a PatStore (the item backends) every `arpat_` bearer is a 401. A live, unrevoked token of a
-  live account resolves to its stored account + organisation; its scopes are the MCP tool scopes that the person's
-  CURRENT role in that organisation allows (looked up per request, so role changes and removals apply immediately).
-  last_used_at is bumped best effort. Unknown/revoked/malformed => 401 (counts as an IP auth failure).
+  hashed and read by that hash alone (the PatRepo port, on every backend), never passed to JWT validation; without
+  `pats` every `arpat_` bearer is a 401. A live, unrevoked token of a live account resolves to its stored account +
+  organisation; its scopes are the MCP tool scopes that the person's CURRENT role in that organisation allows
+  (looked up per request, so role changes and removals apply immediately). last_used_at is bumped best effort. Unknown/revoked/malformed => 401 (counts as an IP auth failure).
 - The bearer is an OAuth access token from the configured issuer (`TokenValidator`): signature, issuer, expiry and
   `aud` = this MCP resource are checked (a Workbench token does not work here; no token passthrough).
 - The token must name a person (`account_id` claim) who is a live member of the token's tenant (`tenant_id` claim).
@@ -51,7 +50,7 @@ from fastapi import FastAPI, Request
 from starlette.concurrency import run_in_threadpool
 from fastapi.responses import JSONResponse, Response
 from .. import obs
-from ..accounts.pats import PatStore, looks_like_pat
+from ..accounts.pats import PatAccess, looks_like_pat
 from ..accounts.store import AccountError
 from ..api.auth_routes import RateLimiter, _client_ip, email_verified
 from ..auth import AuthError, Principal, TokenValidator, bearer_from_header, protected_resource_metadata
@@ -126,12 +125,12 @@ def create_app(svc: Service, validator: TokenValidator, resource: str, *,
                limiter: RateLimiter | None = None, action_limiter: RateLimiter | None = None,
                ip_limiter: RateLimiter | None = None, max_body: int = MAX_BODY_BYTES,
                accounts=None, userinfo: UserInfoFetcher | None = None,
-               pats: PatStore | None = None) -> FastAPI:
+               pats: PatAccess | None = None) -> FastAPI:
     """`accounts` (anything with the AccountRepo `sign_in`, e.g. `store.bind(PreAuthScope()).accounts`) enables
     resolving claim-less OIDC tokens to an account; without it such tokens are refused. The validator must then be
     built with require_tenant=False. `userinfo` fetches the email for tokens that carry `sub` but no `email` (Cognito
-    access tokens); without it such tokens are refused. `pats` (a PatStore, Postgres only) resolves `arpat_` personal
-    access tokens; without it they are refused."""
+    access tokens); without it such tokens are refused. `pats` (accounts.pats.PatAccess over the storage port, any
+    backend) resolves `arpat_` personal access tokens; without it they are refused."""
     app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
     limiter = limiter or RateLimiter(rate=60, per=60.0)               # every request, per person
     action_limiter = action_limiter or RateLimiter(rate=10, per=3600.0)  # fix_submit + pr_open, per person

@@ -319,7 +319,7 @@ def test_open_store_backends_and_unsupported_repos(monkeypatch):
     assert isinstance(repos, Repos) and repos.backend == "memory"
     assert set(PORTS) == {"accounts", "sessions", "tenants", "projects", "connections", "findings", "jobs", "approvals",
                           "ledger", "plans", "billing", "audit", "advisories", "sync_runs", "webhook_deliveries",
-                          "rate_limits", "notifications", "blobs"}
+                          "rate_limits", "notifications", "blobs", "pats"}
     for port in PORTS:
         assert getattr(repos, port) is not None
     with pytest.raises(Unsupported):
