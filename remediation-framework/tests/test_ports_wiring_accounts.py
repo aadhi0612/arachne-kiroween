@@ -444,7 +444,31 @@ def test_unknown_or_non_uuid_account_is_404_on_every_backend(wired):
     """An account id that is not a uuid (Postgres keys are uuids: refused before any SQL cast) or a uuid the store
     does not have (a deleted account's bearer token) is 404 not_found on every backend, never a 500."""
     client, v = app_for(wired.store)
-    for aid in ("not-a-uuid", str(uuid.uuid4())):
+    for aid in ("not-a-uuid", str(uuid.uuid4()), "urn:uuid:" + str(uuid.uuid4()), "{%s}" % uuid.uuid4(),
+                uuid.uuid4().hex):
         h = v.issue(person_p(aid))
         for r in (client.get("/v1/usage", headers=h), client.post("/v1/usage/requests", headers=h, json={"message": "m"})):
             assert (r.status_code, r.json()) == (404, {"error": "not_found"}), (aid, r.status_code, r.text)
+
+
+def test_empty_webhook_event_id_is_400(wired):
+    """An empty event id can never be stored: InvalidEvent at the service, 400 at the endpoint (signed by the provider,
+    so it is a permanent refusal, not a retryable 500)."""
+    import json
+    from fastapi import FastAPI
+    from remediation.api.billing_routes import billing_router
+    from remediation.billing import BillingEvent
+    from remediation.billing.placeholder import SIG_HEADER, TS_HEADER
+    from remediation.billing.service import InvalidEvent
+    svc, prov, clock = billing_for(wired)
+    a = signup(wired).id
+    with pytest.raises(InvalidEvent):
+        svc.apply_event(BillingEvent("", "checkout.completed", a, "weaver", "active", None, occurred_at=clock.t))
+    body = json.dumps({"id": "", "type": "checkout.completed", "account_id": a, "plan_code": "weaver",
+                       "status": "active", "occurred_at": clock.t.isoformat(), "period_end": None}).encode()
+    ts = str(int(clock.t.timestamp() * 1000))
+    app = FastAPI(); app.include_router(billing_router(svc, lambda r: None, API))
+    r = TestClient(app, raise_server_exceptions=False).post(
+        "/webhooks/billing/placeholder", content=body, headers={TS_HEADER: ts, SIG_HEADER: prov._sign(ts, body)})
+    assert (r.status_code, r.json()) == (400, {"error": "invalid_event"})
+    assert plan_of(wired, a) == "hatchling"

@@ -275,6 +275,15 @@ class Scoped:
         return call
 
 
+def _bare_uuid(v: str) -> bool:
+    """Only the canonical hyphenated form (any case): uuid.UUID() also takes `urn:uuid:`, braces and bare hex, some of
+    which Postgres's uuid cast rejects, so they would reach SQL and fail there."""
+    try:
+        return str(uuid.UUID(v)) == v.lower()
+    except (ValueError, AttributeError, TypeError):
+        return False
+
+
 def _ledger(method: str) -> Rule:
     """store.scopes.check_ledger_call, as the item ledger applies it (ids that could reach another key are refused)."""
     if method in LEDGER_SYSTEM_METHODS:
@@ -283,10 +292,8 @@ def _ledger(method: str) -> Rule:
         ids = [as_id(a[k]) for k in ("account_id", "job_id", "old_job_id", "new_job_id") if k in a]
         check_ledger_call(scope, method, *ids)
         for i in ids:  # Postgres keys are uuids: any other id cannot be this person's (404, never a SQL cast error)
-            try:
-                uuid.UUID(i)
-            except ValueError:
-                raise ScopeViolation("outside the bound scope") from None
+            if not _bare_uuid(i):
+                raise ScopeViolation("outside the bound scope")
     return rule
 
 
