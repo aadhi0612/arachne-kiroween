@@ -79,7 +79,7 @@ class ItemFindingRepo:
 
     def upsert_inventory(self, tenant_id, project_id, eco, name, version) -> None:
         t, p = as_id(tenant_id), as_id(project_id)
-        check_tenant_data_call(self.scope, t, p, eco, name, version)
+        check_tenant_data_call(self.scope, t, p, eco, name)  # version is an attribute, not a key part
         try:
             self.items.transact([
                 Check(keys.project_key(t, p), Exists("PK")),

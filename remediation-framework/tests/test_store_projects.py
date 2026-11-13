@@ -168,6 +168,9 @@ def test_upsert_inventory_writes_dep_index(item_store):
         item_store.bind(TenantScope(a)).findings.upsert_inventory(a, pa, "npm", "a#b", "1")
     with pytest.raises(LookupError):
         item_store.bind(TenantScope(a)).findings.upsert_inventory(a, str(uuid.uuid4()), "npm", "lodash", "1")
+    for v in ("git+https://x/y.git#abc", None, ""):  # any declared version, pinned or not
+        item_store.bind(TenantScope(a)).findings.upsert_inventory(a, pa, "npm", "lodash", v)
+        assert item_store.items.get(keys.dependency_key(a, pa, "npm", "lodash"))["version"] == v
 
 
 def test_finding_key_parts_cannot_cross_fields(item_store):
