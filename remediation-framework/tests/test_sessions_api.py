@@ -1,6 +1,8 @@
 """Browser sessions: OIDC code flow + PKCE against the dev IdP, __Host-sid cookie, CSRF, logout, tenant/role scopes,
-rate limiting. Real Postgres (migration 0003), real dev IdP app, bearer auth unchanged."""
-import base64, hashlib, os, time, uuid
+rate limiting. Real dev IdP app, bearer auth unchanged. The login, session and account side runs on every storage
+backend (`env` is parametrised postgres | memory: BrowserAuth binds the store's ports); the data API (/api/projects,
+/api/jobs) is still Service on Postgres until Task 39, so the cases that write through it stay Postgres-only."""
+import base64, datetime as dt, hashlib, os, time, uuid
 from urllib.parse import parse_qs, urlencode, urlparse, urlsplit
 
 import jwt
@@ -20,7 +22,10 @@ from remediation.registry import MirrorMetaClient
 from remediation.scm.local import LocalSCM
 from remediation.secrets import FileSecretProvider
 from remediation.service import Service
+from remediation.store.factory import open_store
+from remediation.store.scopes import PreAuthScope, SystemScope
 from conftest import KB
+from store_contract import Acc, ItemHooks, PostgresHooks
 
 ISS, API, CLIENT = "https://idp.test", "https://wb.test", "workbench"
 CALLBACK = API + "/auth/callback"
@@ -40,22 +45,51 @@ def idp(monkeypatch):
     return i, TestClient(app, base_url=ISS)
 
 
-def _build(db, store, mirror, idp, tmp_path, *, secure=True, base=API, clock=None):
+def _build(db, store, mirror, idp, tmp_path, *, secure=True, base=API, clock=None, ports=None):
     i, idp_http = idp
+    ports = ports or open_store("postgres", db=db, salt=SALT)
     svc = Service(db, Queue(db, backoff_base=0), store, MirrorMetaClient(mirror.url), mirror.url, KB, MockLLM(), LocalSCM(tmp_path / "scm"))
     oidc = OIDCClient(issuer=ISS, client_id=CLIENT, authorize_url=ISS + "/authorize", token_url=ISS + "/token",
                       redirect_uri=base + "/auth/callback", http=idp_http, jwks=i.jwks())
     clock = clock or Clock()
-    browser = BrowserAuth(oidc=oidc, sessions=SessionStore(db), accounts=AccountStore(db, SALT),
-                          state_key=os.urandom(32), cookie_secure=secure, limiter=RateLimiter(clock=clock))
-    app = create_app(svc, TokenValidator(ISS, API, jwks=i.jwks()), API, FileSecretProvider(tmp_path), browser_auth=browser)
+    browser = BrowserAuth(oidc=oidc, store=ports, state_key=os.urandom(32), cookie_secure=secure,
+                          limiter=RateLimiter(clock=clock))
+    app = create_app(svc, TokenValidator(ISS, API, jwks=i.jwks()), API, FileSecretProvider(tmp_path), browser_auth=browser,
+                     store=ports)
     return TestClient(app, base_url=base, raise_server_exceptions=False), clock
 
 
-@pytest.fixture()
-def env(db, store, mirror, idp, tmp_path):
-    api, clock = _build(db, store, mirror, idp, tmp_path)
-    return dict(api=api, idp=idp[0], idp_http=idp[1], db=db, clock=clock, accounts=AccountStore(db, SALT))
+class StoreClock:
+    """The item store's clock: sessions expire by comparing with it."""
+    def __init__(self): self.t = dt.datetime.now(dt.timezone.utc)
+    def __call__(self): return self.t
+
+
+@pytest.fixture(params=["postgres", "memory"])
+def env(request, db, pg_urls, store, mirror, idp, tmp_path):
+    if request.param == "postgres":
+        ports = open_store("postgres", db=db, salt=SALT)
+        hooks, sclock = PostgresHooks(db, pg_urls[0]), None
+    else:
+        sclock = StoreClock()
+        ports = open_store("memory", salt=SALT, clock=sclock)
+        hooks = ItemHooks("memory", ports)
+
+    def expire_sessions(aid):
+        if sclock is None: hooks.expire_sessions_db_side(aid)       # Postgres compares with SQL now()
+        else: sclock.t += dt.timedelta(hours=9)                      # past the 8 h session lifetime
+
+    def create_tenant(name):
+        if request.param == "postgres": return db.create_tenant(name)
+        return ports.bind(SystemScope("test")).tenants.create_tenant(name)
+
+    api, clock = _build(db, store, mirror, idp, tmp_path, ports=ports)
+    return dict(api=api, idp=idp[0], idp_http=idp[1], db=db, clock=clock, accounts=Acc(ports), ports=ports,
+                hooks=hooks, expire_sessions=expire_sessions, create_tenant=create_tenant)
+
+
+# the cases that write through the data API (Service on Postgres until Task 39) run on the Postgres backend only
+postgres_only = pytest.mark.parametrize("env", ["postgres"], indirect=True)
 
 
 def _email(): return f"u-{uuid.uuid4().hex[:10]}@example.com"
@@ -103,10 +137,10 @@ def test_full_login_sets_host_cookie_and_me_works(env):
         assert attr.lower() in sc.lower(), sc
     assert "domain" not in sc.lower()
     raw = env["api"].cookies.get("__Host-sid")
-    with env["db"].system() as c:   # only the hash is stored
-        assert c.execute(text("SELECT count(*) FROM session_lookup(:h)"), {"h": hash_session_id(raw)}).scalar() == 1
-        assert c.execute(text("SELECT count(*) FROM session_lookup(:h)"), {"h": raw}).scalar() == 0
     me = env["api"].get("/auth/me")
+    aid = me.json()["account"]["id"]
+    assert env["hooks"].session_stored(aid, hash_session_id(raw))       # only the hash is stored
+    assert not env["hooks"].session_stored(aid, raw) and raw not in env["hooks"].session_text(aid)
     assert me.status_code == 200
     body = me.json()
     assert set(body) == {"account", "memberships", "usage"} and body["usage"] is None
@@ -169,6 +203,7 @@ def test_idp_error_on_callback_is_400(env):
 
 # ---------------- CSRF, logout, expiry
 
+@postgres_only
 def test_mutation_with_cookie_requires_csrf(env):
     _, csrf = login(env)
     body = {"name": "x", "repo": f"o/r-{uuid.uuid4().hex[:4]}"}
@@ -187,8 +222,7 @@ def test_logout_revokes_server_side(env):
     env["api"].cookies.set("__Host-sid", raw)                          # old cookie kept by an attacker
     assert env["api"].get("/auth/me").status_code == 401
     assert env["api"].get("/api/projects").status_code == 401
-    with env["db"].system() as c:
-        assert c.execute(text("SELECT count(*) FROM session_lookup(:h)"), {"h": hash_session_id(raw)}).scalar() == 0
+    assert env["ports"].bind(PreAuthScope()).sessions.lookup(raw) is None
 
 
 def test_unknown_cookie_is_401(env):
@@ -200,8 +234,7 @@ def test_unknown_cookie_is_401(env):
 
 def test_expired_session_is_401(env):
     me, _ = login(env)
-    with env["db"].account(me["account"]["id"]) as c:
-        c.execute(text("UPDATE sessions SET expires_at = now() - interval '1 second'"))
+    env["expire_sessions"](me["account"]["id"])
     assert "__Host-sid" in env["api"].cookies
     assert env["api"].get("/auth/me").status_code == 401
     assert env["api"].get("/api/projects").status_code == 401
@@ -215,6 +248,7 @@ def test_deleted_account_session_is_401(env):
 
 # ---------------- tenancy and roles
 
+@postgres_only
 def test_x_tenant_id_and_role_scopes(env):
     owner_me, _ = login(env)
     oid = owner_me["account"]["id"]
@@ -240,7 +274,7 @@ def test_x_tenant_id_and_role_scopes(env):
 
 def test_x_tenant_id_without_membership_is_403(env):
     login(env)
-    other = env["db"].create_tenant("t-" + uuid.uuid4().hex[:6])
+    other = env["create_tenant"]("t-" + uuid.uuid4().hex[:6])
     assert env["api"].get("/api/projects", headers={"x-tenant-id": other}).status_code == 403
     assert env["api"].get("/api/projects", headers={"x-tenant-id": "not-a-uuid"}).status_code == 403
 

@@ -257,7 +257,7 @@ def test_pr_open_needs_approval_then_consumes_exactly_one_use(w):
 def test_fix_submit_on_a_frozen_or_foreign_org_is_refused_without_reserving(w, monkeypatch):
     a = person(w)
     pid = project(a)
-    monkeypatch.setattr(w.acc, "is_frozen", lambda t: True)
+    monkeypatch.setattr("remediation.store.postgres.PgAccountRepo.is_frozen", lambda self, t: True)  # Entitlements' port
     is_err, body = call(w, tok(w, a), "fix_submit", project_id=pid, idempotency_key=uuid.uuid4().hex)
     assert is_err and body == {"error": "org_frozen"} and usage(w, a.aid).reserved == 0
 
@@ -392,6 +392,6 @@ def test_idempotency_hit_does_not_bypass_authorisation(w, monkeypatch):
     pid = project(a)
     h, key = tok(w, a), uuid.uuid4().hex
     assert ok(w, h, "fix_submit", project_id=pid, idempotency_key=key)["created"] is True
-    monkeypatch.setattr(w.acc, "is_frozen", lambda t: True)
+    monkeypatch.setattr("remediation.store.postgres.PgAccountRepo.is_frozen", lambda self, t: True)  # Entitlements' port
     is_err, body = call(w, h, "fix_submit", project_id=pid, idempotency_key=key)
     assert is_err and body == {"error": "org_frozen"}         # refused, the existing job id is not disclosed

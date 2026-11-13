@@ -46,7 +46,7 @@ from remediation.store.item.findings import SEVERITY_RANK, severity_rank
 from remediation.store.items import Delete, ItemStore, Put
 from remediation.store.scopes import PersonScope, Scope, SystemScope, TenantScope, require_system
 from remediation.sync.state import SyncState
-from remediation.vulndb.models import Advisory, Affected, _norm_eco, norm_name
+from remediation.vulndb.models import Advisory, Affected, _norm_eco, package_key
 
 SHARDS = 8
 RAW_BLOB_BYTES = 300_000
@@ -94,8 +94,7 @@ def _kid(v) -> str:
 
 
 def _pkg(eco: str, name: str) -> tuple[str, str]:
-    e = _norm_eco(eco or "")
-    n = norm_name(e, name or "")
+    e, n = package_key(eco, name)
     if not e or not n or "#" in e or "#" in n:
         raise ValueError(f"bad package {eco!r}/{name!r}")
     return e, n
@@ -418,10 +417,12 @@ class ItemAdvisoryRepo:
 
     # fan-out (system only) ------------------------------------------------------------------------------------------
     def affected_tenants(self, eco: str, name: str) -> list[tuple[str, str]]:
-        """(tenant_id, project_id) of every project whose inventory names this package (main GSI1 `DEP#`)."""
+        """(tenant_id, project_id) of every project whose inventory names this package (main GSI1 `DEP#`); the name is
+        normalised as the inventory writer normalises it (vulndb.models.package_key)."""
         self._write()
-        if not all(isinstance(x, str) and x and "#" not in x for x in (eco, name)):
+        if not all(isinstance(x, str) and x for x in (eco, name)):
             raise ValueError("bad package")
+        eco, name = _pkg(eco, name)
         out, start = set(), None
         while True:
             page = self.items.query("main", keys.dependency_index_pk(eco, name), index="GSI1", start=start)

@@ -181,7 +181,7 @@ def check_approval_call(scope: Scope, *ids: str) -> None:
 
 
 PLAN_PUBLIC_METHODS = ("get", "list")  # the plan catalog is public (Postgres: plans_read USING (true))
-BILLING_PERSON_METHODS = ("get_customer",)
+BILLING_PERSON_METHODS = ("get_customer", "subscription")
 BILLING_SYSTEM_METHODS = ("put_customer", "record_event", "mark_processed", "apply_subscription", "expire",
                           "record_invoice", "usage_report")
 
@@ -202,8 +202,8 @@ def check_plan_call(scope: Scope, method: str, *ids: str) -> None:
 
 def check_billing_call(scope: Scope, method: str, *ids: str) -> None:
     """BillingRepo (the migration 0007/0008 definer functions were all usage_assert_system): a person reads their own
-    customer id; everything the webhook, the sweep and usage reporting do is system only. Ids (account, provider,
-    event, invoice, idempotency key) land in keys, so none may contain `#`."""
+    customer id and subscription (entitlements); everything the webhook, the sweep and usage reporting do is system
+    only. Ids (account, provider, event, invoice, idempotency key) land in keys, so none may contain `#`."""
     _check_ids(ids)
     if method in BILLING_PERSON_METHODS:
         require_person(scope, ids[0], system=True)

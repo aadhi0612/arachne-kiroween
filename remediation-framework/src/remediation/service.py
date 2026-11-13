@@ -32,7 +32,7 @@ class Service:
         person (a bearer token with no account claim) prod still refuses writes to a frozen organisation."""
         if self.entitlements is None: return
         if account_id is None:
-            if is_prod() and self.entitlements.store.is_frozen(str(tenant)):
+            if is_prod() and self.entitlements.is_frozen(str(tenant)):
                 raise Denied(Decision(False, "org_frozen", {"tenant_id": str(tenant)}))
             return
         d = self.entitlements.can(str(account_id), action, tenant_id=str(tenant))

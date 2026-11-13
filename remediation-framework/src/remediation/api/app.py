@@ -15,6 +15,7 @@ from .token_routes import token_router
 from .usage_routes import denied_response, usage_router
 from ..metering.entitlements import Denied
 from ..secrets import tenant_secret_name, SecretNotFound
+from ..store.errors import Busy, ScopeViolation
 
 log = logging.getLogger("remediation.api")
 WEB = Path(__file__).parent / "web"
@@ -43,8 +44,11 @@ class DecisionIn(BaseModel):
 
 
 def create_app(svc: Service, validator: TokenValidator, resource: str, secrets, issuer_public: str = "",
-               browser_auth: BrowserAuth | None = None) -> FastAPI:
+               browser_auth: BrowserAuth | None = None, store=None) -> FastAPI:
+    """`store` is the storage port Store (remediation.store) the accounts, usage and billing routes bind per request
+    (`app.state.store`); None means metering is not configured."""
     app = FastAPI(title="Remediation Workbench", docs_url=None, redoc_url=None, openapi_url=None)
+    app.state.store = store
 
     @app.middleware("http")
     async def mw(request: Request, call_next):
@@ -67,6 +71,14 @@ def create_app(svc: Service, validator: TokenValidator, resource: str, secrets, 
     async def denied(request, e: Denied):
         return denied_response(e.decision)
 
+    @app.exception_handler(ScopeViolation)
+    async def out_of_scope(request, e: ScopeViolation):
+        return JSONResponse({"error": "not_found"}, 404)      # never says whether the id exists elsewhere
+
+    @app.exception_handler(Busy)
+    async def busy(request, e: Busy):
+        return JSONResponse({"error": "busy"}, 503, headers={"Retry-After": str(max(int(e.retry_after_s), 1))})
+
     def authenticate(request: Request) -> Principal:
         """A bearer token when an Authorization header is present (CSRF-exempt, unchanged); otherwise the browser
         session cookie, whose mutating requests must carry the session's x-csrf-token."""
@@ -84,10 +96,10 @@ def create_app(svc: Service, validator: TokenValidator, resource: str, secrets, 
     if browser_auth is not None:
         app.include_router(auth_router(browser_auth))
         app.include_router(token_router(svc.db, browser_auth))
-    app.include_router(usage_router(svc, authenticate))
+    app.include_router(usage_router(authenticate))
     from ..billing import NullProvider
     from ..billing.service import BillingService
-    app.include_router(billing_router(getattr(svc, "billing", None) or BillingService(svc.db, NullProvider(), svc.ledger),
+    app.include_router(billing_router(getattr(svc, "billing", None) or BillingService(store, NullProvider()),
                                       authenticate, resource))
 
     # ---- public: health, metadata, UI shell (no data)

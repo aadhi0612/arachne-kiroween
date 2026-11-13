@@ -1,4 +1,6 @@
-"""Thin client over the usage_* SQL functions (migration 0004).
+"""Thin client over the usage_* SQL functions (migration 0004): the Postgres implementation of the UsageLedger port
+(wrapped by store.postgres.PgLedger). Callers go through `store.bind(scope).ledger`; Service still holds this class
+directly until Task 39.
 
 The allowance keys are derived in exactly one place (`Ledger.keys_for`) from the account row, never taken from
 callers. Person-scoped calls run under db.account(); the reaper and grants run in system scope.

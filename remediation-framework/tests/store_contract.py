@@ -89,6 +89,8 @@ class AccountHooks:
     def event_processed(self, provider: str, event_id: str) -> bool | None: ...  # None: never recorded
     def invoice(self, aid: str, provider_invoice_id: str) -> dict | None: ...  # amount_minor, currency, status, url
     def usage_report_qty(self, key: str) -> int | None: ...  # qty of the stored report, None if none
+    # entitlements (Task 38)
+    def set_seat_limit(self, code: str, n: int) -> None: ...  # change one plan's seat_limit in the catalog
 
 
 class PostgresHooks(AccountHooks):
@@ -290,6 +292,27 @@ class PostgresHooks(AccountHooks):
         r = self._owner_row("SELECT qty FROM billing_usage_reports WHERE idempotency_key = :k", k=key)
         return r[0] if r else None
 
+    def set_seat_limit(self, code, n):
+        self._owner("UPDATE plans SET seat_limit = :n WHERE code = :c", n=n, c=code)
+
+
+def audit_events(store) -> list[dict]:
+    """Every audit entry of an item-backed store, from its durable chains (open_store wires the AuditSink); falls back
+    to an in-process RecordingAudit's events for stores built with one."""
+    events = getattr(store.audit, "events", None)
+    if events is not None:
+        return list(events)
+    log, out = store.bind(SystemScope("probe")).audit, []
+    for chain in log.chains():
+        after = 0
+        while True:
+            page = log.entries(chain, after=after, limit=1000)
+            out += page
+            if len(page) < 1000:
+                break
+            after = page[-1]["seq"]
+    return out
+
 
 class ItemHooks(AccountHooks):
     """Probes over the ItemStore the item-backed store was opened on (memory or DynamoDB Local)."""
@@ -354,7 +377,7 @@ class ItemHooks(AccountHooks):
 
     def audit_rows(self, actor, tenants):
         return [(e["action"], e["action"] + json.dumps(e["detail"], sort_keys=True) + (e["resource"] or ""))
-                for e in self.store.audit.events if e["actor"] == actor]
+                for e in audit_events(self.store) if e["actor"] == actor]
 
     def add_project(self, tid):
         from remediation.store.items import Put
@@ -503,6 +526,11 @@ class ItemHooks(AccountHooks):
         r = self.items.get(keys.usage_report_key(key))
         return None if r is None else int(r["qty"])
 
+    def set_seat_limit(self, code, n):
+        from remediation.store.item.billing import PLANS
+        plans = [{**p, "seat_limit": n} if p["code"] == code else p for p in PLANS]
+        self.store.bind(SystemScope("seed")).plans.seed_plans(plans)
+
 
 @pytest.fixture(params=["postgres", "memory", pytest.param("dynamodb", marks=pytest.mark.needs_docker)])
 def store_backend(request):
@@ -562,6 +590,35 @@ class Acc:
 
     def purge_expired_tombstones(self, now):
         return self.store.bind(SystemScope("tombstones")).accounts.purge_expired_tombstones(now)
+
+
+class Led:
+    """UsageLedger calls with the legacy Ledger shape, each bound to the person's own scope (system for the admin
+    and reaper calls)."""
+
+    def __init__(self, store):
+        self.store = store
+
+    def person(self, aid):
+        return self.store.bind(PersonScope(str(aid))).ledger
+
+    def system(self):
+        return self.store.bind(SystemScope("ledger-admin")).ledger
+
+    def reserve(self, aid, job, now=None):
+        return self.person(aid).reserve(aid, job, now)
+
+    def consume(self, aid, job, now=None):
+        return self.person(aid).consume(aid, job, now)
+
+    def release(self, aid, job, reason):
+        return self.person(aid).release(aid, job, reason)
+
+    def status(self, aid, now=None):
+        return self.person(aid).status(aid, now)
+
+    def request_more(self, aid, message):
+        return self.person(aid).request_more(aid, message)
 
 
 def _email(tag="u"):

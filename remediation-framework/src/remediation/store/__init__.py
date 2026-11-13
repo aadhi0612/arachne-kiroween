@@ -2,5 +2,4 @@
 
 # Ports not yet defined (deliberately out of Task 25; each lands with the task that needs it):
 #   - Database.ping / tenant() / account() / system(): Postgres connection plumbing, no DynamoDB equivalent port.
-#   - metering/entitlements.py _paying (subscriptions SQL) -> BillingRepo (Task 33).
-#   - metering/entitlements.py _plan (plans SQL) -> PlanRepo (Task 38).
+#   (Task 38: entitlements' _paying -> BillingRepo.subscription, _plan -> PlanRepo.get; both done.)
