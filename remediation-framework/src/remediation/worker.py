@@ -7,10 +7,12 @@ log = logging.getLogger("remediation.worker")
 
 
 class Worker:
-    def __init__(self, service, worker_id=None, lease_seconds=300, poll=2.0, usage_reap_every=60.0):
+    def __init__(self, service, worker_id=None, lease_seconds=300, poll=2.0, usage_reap_every=60.0, max_poll=None):
         self.svc, self.q = service, service.q
         self.id = worker_id or f"{socket.gethostname()}-{os.getpid()}"
         self.lease, self.poll = lease_seconds, poll
+        # idle backoff: poll, 2*poll, 4*poll ... up to max_poll; back to poll as soon as a job is claimed
+        self.max_poll = max(poll, float(max_poll if max_poll is not None else os.environ.get("WORKER_MAX_POLL_SECONDS", "60")))
         self.usage_reap_every, self._last_usage_reap = usage_reap_every, None
 
     def maybe_reap_usage(self) -> int | None:
@@ -66,10 +68,24 @@ class Worker:
         from .secrets import provider_from_env
         run_sync(["all"], data_dir=os.environ.get("SYNC_DATA_DIR", "/work/sync"), kb=self.svc.kb_root, secrets=provider_from_env(), record=self.svc.record_sync_run)
 
+    def next_delay(self, delay: float) -> float:
+        """Idle backoff step: double up to `max_poll` (run_forever resets to `poll` after a job)."""
+        return min(self.max_poll, delay * 2)
+
     def run_forever(self):
         interval = float(os.environ.get("SYNC_INTERVAL_HOURS", "0"))
+        delay = self.poll
         while True:
-            if interval: 
+            if interval:
                 try: self.maybe_sync(interval)
                 except Exception as e: obs.log(log, logging.ERROR, "scheduled sync crashed", error=str(e))
-            if not self.run_once(): time.sleep(self.poll)
+            if self.run_once():
+                delay = self.poll
+                continue
+            if delay >= self.max_poll:
+                # fully idle: drop pooled connections so the DB sees none between polls (Aurora can only auto-pause
+                # with zero connections, and only if max_poll exceeds its pause delay and nothing else is connected)
+                try: self.svc.db.engine.dispose()
+                except Exception as e: obs.log(log, logging.WARNING, "pool dispose failed", error=str(e))
+            time.sleep(delay)
+            delay = self.next_delay(delay)

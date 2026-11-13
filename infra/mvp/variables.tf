@@ -34,8 +34,20 @@ variable "api_desired_count" {
 
 variable "worker_desired_count" {
   type        = number
-  description = "The worker polls Postgres every 2s, which keeps Aurora from auto-pausing. Scale to 0 when idle."
+  description = "A running worker (or api/mcp, which hold DB pools) keeps Aurora from auto-pausing. Scale to 0 when idle."
   default     = 0
+}
+
+variable "mcp_desired_count" {
+  type        = number
+  description = "MCP server (POST /mcp). Keep 0 until an image is pushed; no token issuer exists for it yet (see report)."
+  default     = 0
+}
+
+variable "worker_max_poll_seconds" {
+  type        = number
+  description = "Idle backoff cap for the worker poll (2s doubling). Above db_auto_pause_seconds the DB can pause while only the worker runs, at the cost of that much job pickup latency."
+  default     = 60
 }
 
 variable "cpu_architecture" {
@@ -45,36 +57,22 @@ variable "cpu_architecture" {
 }
 
 ############ App config (non-secret) ############
-variable "oidc_issuer" {
+variable "domain_name" {
   type        = string
-  description = "OIDC issuer URL. REQUIRED by the API at startup. No IdP is provisioned by this module (TODO: Cognito or hosted devidp)."
+  description = "The one public hostname for UI + API + MCP (zone apex of route53_zone_id)."
+  default     = "arachne.withaadhi.com"
 }
 
-variable "oidc_jwks_uri" {
+variable "route53_zone_id" {
   type        = string
-  description = "JWKS URI of the issuer. REQUIRED by the API at startup."
+  description = "Existing public hosted zone for domain_name (not created or managed here)."
+  default     = "Z0755808VG3P6F2YAX3T"
 }
 
-variable "public_url" {
+variable "cognito_domain_prefix" {
   type        = string
-  description = "Public base URL of the API (also the OAuth audience). Empty = https://<alb-dns-name>."
-  default     = ""
-}
-
-variable "oidc_client_id" {
-  type        = string
-  description = "Browser login client id. Empty disables browser login (bearer-token API only)."
-  default     = ""
-}
-
-variable "oidc_authorize_url" {
-  type    = string
-  default = ""
-}
-
-variable "oidc_token_url" {
-  type    = string
-  default = ""
+  description = "Cognito hosted-UI prefix (<prefix>.auth.<region>.amazoncognito.com); must be unique in the region."
+  default     = "arachne-withaadhi"
 }
 
 variable "llm_provider" {
@@ -116,19 +114,6 @@ variable "db_engine_major" {
   type        = string
   description = "Aurora PostgreSQL major version; latest minor is resolved at plan time. Auto-pause needs >= 16.3 / 15.7 / 14.12 / 13.15."
   default     = "16"
-}
-
-############ TLS / UI ############
-variable "certificate_arn" {
-  type        = string
-  description = "Real ACM cert for the ALB. Empty = import a self-signed cert (browser warning; demo only)."
-  default     = ""
-}
-
-variable "ui_source_dir" {
-  type        = string
-  description = "Local dir synced to the UI bucket (output ui_sync_command). Placeholder until the UI task lands."
-  default     = "remediation-framework/src/remediation/api/public"
 }
 
 ############ Cost + alerting ############

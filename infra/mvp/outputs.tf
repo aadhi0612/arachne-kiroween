@@ -1,9 +1,23 @@
-output "api_url" {
-  value = local.public_url
+output "site_url" {
+  description = "UI (/ and /app), API (/api, /auth) and MCP (/mcp) on one host."
+  value       = local.public_url
 }
 
-output "ui_url" {
-  value = "https://${aws_cloudfront_distribution.ui.domain_name}"
+output "cognito_hosted_ui" {
+  value = local.cognito_base_url
+}
+
+output "cognito_user_pool_id" {
+  value = aws_cognito_user_pool.this.id
+}
+
+output "oidc_issuer" {
+  value = local.oidc_issuer
+}
+
+output "route53_name_servers" {
+  description = "The registrar for the parent domain must delegate domain_name to exactly these (NS records)."
+  value       = data.aws_route53_zone.site.name_servers
 }
 
 output "ecr_repository_url" {
@@ -21,10 +35,6 @@ output "db_master_secret_arn" {
 
 output "app_secret_names" {
   value = local.secret_name
-}
-
-output "ui_sync_command" {
-  value = "aws s3 sync ${var.ui_source_dir} s3://${aws_s3_bucket.ui.id}/ --delete && aws cloudfront create-invalidation --distribution-id ${aws_cloudfront_distribution.ui.id} --paths '/*'"
 }
 
 output "migrate_command" {
