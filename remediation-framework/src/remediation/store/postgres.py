@@ -708,7 +708,7 @@ class PgFindingRepo:
         return rows[:limit], nxt
 
     def upsert_inventory(self, tenant_id, project_id, eco, name, version) -> None:
-        check_tenant_data_call(self.scope, as_id(tenant_id), as_id(project_id), eco, name, version)
+        check_tenant_data_call(self.scope, as_id(tenant_id), as_id(project_id), eco, name)
         raise Unsupported("no dependency inventory on Postgres")
 
 
