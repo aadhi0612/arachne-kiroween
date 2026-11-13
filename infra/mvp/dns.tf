@@ -40,14 +40,6 @@ resource "aws_acm_certificate_validation" "site" {
   timeouts { create = "45m" }
 }
 
-# Zone apex -> ALB (alias; apex cannot be a CNAME).
-resource "aws_route53_record" "site" {
-  zone_id = data.aws_route53_zone.site.zone_id
-  name    = var.domain_name
-  type    = "A"
-  alias {
-    name                   = aws_lb.api.dns_name
-    zone_id                = aws_lb.api.zone_id
-    evaluate_target_health = false
-  }
-}
+# NO APEX RECORD (stub): the apex alias A -> ALB was removed with the ALB. arachne.withaadhi.com currently resolves to
+# nothing. Once the new hosts exist, decide which one owns the apex (Amplify UI via aws_amplify_domain_association, or
+# an API Gateway custom domain using this cert) and add the record here. The ACM cert above has no consumer until then.

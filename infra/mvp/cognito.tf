@@ -7,6 +7,10 @@
 # The web app uses only the ID token. MCP clients use an ACCESS token from the separate public "mcp" client below:
 # it has no `aud` and no `email`, so the MCP server admits it by the resource-server scope (MCP_RESOURCE_SCOPE) and
 # fetches the email from UserInfo (OIDC_USERINFO_URL). The API bearer path still does not accept Cognito tokens.
+#
+# NO COMPUTE TARGET YET: the web client's callback (<public_url>/auth/callback, a FastAPI route) and logout URL
+# (<public_url>/, the UI) and the MCP resource-server identifier (<public_url>/mcp) all point at a host with no DNS
+# record. Sign-in cannot complete until the API is deployed and these URLs match where /auth/callback really lives.
 resource "aws_cognito_user_pool" "this" {
   name                     = local.p
   user_pool_tier           = "LITE" # free under 10k MAU; enough for email/password + classic hosted UI

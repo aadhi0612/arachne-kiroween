@@ -1,5 +1,6 @@
-# MVP deploy (Postgres backend). Phase 2 (DynamoDB/AgentCore) lives elsewhere; see docs/superpowers/specs.
-# OWNER-GATED: nothing here has been planned or applied. See .superpowers/mvp/infra-report.md.
+# MVP shared, pay-per-use pieces only: Cognito, ACM/Route53, Secrets Manager, Amplify Hosting (static UI), budget.
+# Compute (VPC/ECS/ALB/Aurora/ECR) was removed for cost; the serverless API (API Gateway/Lambda/DynamoDB) is separate.
+# OWNER-GATED: nothing here has been applied. See .superpowers/mvp/infra-report.md.
 terraform {
   required_version = ">= 1.6"
   required_providers {
@@ -7,7 +8,7 @@ terraform {
     random = { source = "hashicorp/random", version = "~> 3.6" }
   }
 
-  # State holds generated passwords, DB URLs and the Cognito app-client secret in plaintext.
+  # State holds generated secrets and the Cognito app-client secret in plaintext.
   # Before the first plan, bootstrap an encrypted, versioned S3 bucket (owner-gated) and uncomment:
   # backend "s3" {
   #   bucket       = "<state-bucket>"
@@ -24,10 +25,9 @@ provider "aws" {
   default_tags { tags = { app = var.name, env = "mvp", managed_by = "terraform" } }
 }
 
-data "aws_partition" "p" {}
-data "aws_availability_zones" "azs" { state = "available" }
-
 locals {
-  p   = var.name
-  azs = slice(data.aws_availability_zones.azs.names, 0, 2)
+  p = var.name
+  # Planned single public origin. NO TARGET YET: no DNS record points here (see dns.tf); Cognito callback/logout URLs
+  # and the MCP resource-server identifier are built from it.
+  public_url = "https://${var.domain_name}"
 }
