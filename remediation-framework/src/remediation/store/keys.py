@@ -284,3 +284,26 @@ def alias_key(alias: str, advisory_id: str) -> ItemKey:
 
 def enrichment_key(cve_id: str) -> ItemKey:
     return ItemKey("advisories", f"CVE#{cve_id}", "ENRICH")
+
+
+def feed_index_pk(day: str, shard: int) -> str:
+    """GSI1 partition of the advisory change feed: heads ingested on `day` (yyyy-mm-dd) in `shard` (0..7)."""
+    return f"FEED#{day}#{shard}"
+
+
+# One registry item `FEEDDAYS/DAY#<yyyy-mm-dd>` per feed day that ever held a head, so a reader finds the next (or
+# newest) non-empty day with one base-table Query instead of walking the calendar. Not in spec 1.2 (Task 37).
+FEED_DAYS_PARTITION = "FEEDDAYS"
+
+
+def feed_day_key(day: str) -> ItemKey:
+    return ItemKey("advisories", FEED_DAYS_PARTITION, f"DAY#{day}")
+
+
+def explanation_key(advisory_id: str, model: str) -> ItemKey:
+    """A cached advisory explanation (MCP advisory_explain), shared across tenants."""
+    return ItemKey("advisories", f"EXPL#{advisory_id}#{model}", "META")
+
+
+# The sync job's high-water marks (the item-backed SyncState), one item. Not in spec 1.2 (Task 37).
+SYNC_STATE_KEY = ItemKey("advisories", "SYNCSTATE", "STATE")

@@ -32,7 +32,10 @@ def _filter(records: list[dict], stats):
     return keep, removals
 
 
-def sync_ecosystem(http, ecosystem: str, data_dir, state, base: str = BASE, workers: int = 8, max_incremental: int = 20000) -> dict:
+def sync_ecosystem(http, ecosystem: str, data_dir, state, base: str = BASE, workers: int = 8, max_incremental: int = 20000,
+                   sink=None) -> dict:
+    """`sink` (optional, sync.item_sink.AdvisorySink): also writes the admitted records to the advisories table, before
+    the mark advances."""
     stats = {"mode": None, "fetched": 0, "admitted": 0, "withdrawn": 0, "rejected": collections.Counter()}
     r = get_with_retry(http, "GET", f"{base}/{ecosystem}/modified_id.csv"); r.raise_for_status()
     rows = parse_modified_csv(r.text)
@@ -57,5 +60,6 @@ def sync_ecosystem(http, ecosystem: str, data_dir, state, base: str = BASE, work
     keep, removals = _filter(recs, stats)
     stats["admitted"] = len(keep)
     if keep or removals: shards.merge(data_dir, "osv-bulk", ecosystem, keep, removals)
+    if sink and (keep or removals): stats["items"] = sink("osv-bulk", keep, removals, bulk=stats["mode"] == "full")
     state.set("osv-bulk", ecosystem, "hwm", newest)           # only after durable merge
     return {**stats, "rejected": dict(stats["rejected"])}
