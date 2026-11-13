@@ -16,7 +16,7 @@ resource "aws_ecr_lifecycle_policy" "app" {
 
 ############ Logs ############
 resource "aws_cloudwatch_log_group" "svc" {
-  for_each          = toset(["api", "worker", "migrate"])
+  for_each          = toset(["api", "worker", "mcp", "migrate"])
   name              = "/${local.p}/${each.key}"
   retention_in_days = 14
 }
@@ -67,6 +67,7 @@ locals {
   task_secrets = {
     api     = ["database_url", "account_identity_salt", "session_state_key", "oidc_client_secret"]
     worker  = ["database_url", "account_identity_salt"]
+    mcp     = ["database_url", "account_identity_salt"]
     migrate = ["database_owner_url"] # owner (BYPASSRLS) URL never reaches api/worker
   }
 }
@@ -113,8 +114,8 @@ locals {
       DATABASE_URL_SECRET      = local.secret_name["database_url"]
       ACCOUNT_SALT_SECRET      = local.secret_name["account_identity_salt"]
       SESSION_STATE_KEY_SECRET = local.secret_name["session_state_key"]
-      OIDC_ISSUER              = var.oidc_issuer
-      OIDC_JWKS_URI            = var.oidc_jwks_uri
+      OIDC_ISSUER              = local.oidc_issuer
+      OIDC_JWKS_URI            = local.oidc_jwks_uri
       OAUTH_AUDIENCE           = local.public_url
       PUBLIC_URL               = local.public_url
       LLM_PROVIDER             = var.llm_provider
@@ -125,16 +126,31 @@ locals {
     var.registry_url != "" ? { REGISTRY_URL = var.registry_url } : {},
   )
 
-  api_env = merge(local.base_env, var.oidc_client_id == "" ? {} : {
-    OIDC_CLIENT_ID          = var.oidc_client_id
-    OIDC_AUTHORIZE_URL      = var.oidc_authorize_url
-    OIDC_TOKEN_URL          = var.oidc_token_url
+  # uvicorn (proxy headers on by default) takes the client IP from X-Forwarded-For only when the peer is trusted.
+  # Trust the VPC (= the ALB nodes; task ingress is ALB-only) so the per-IP limits on /auth/* and /mcp see real
+  # clients, not the ALB. Never "*": uvicorn then takes the left-most, client-spoofable XFF entry.
+  proxy_env = { FORWARDED_ALLOW_IPS = var.vpc_cidr }
+
+  # Browser login against Cognito (cognito.tf). Same env surface bootstrap.build_browser_auth already reads.
+  api_env = merge(local.base_env, local.proxy_env, {
+    OIDC_CLIENT_ID          = aws_cognito_user_pool_client.web.id
+    OIDC_AUTHORIZE_URL      = local.oidc_authorize_url
+    OIDC_TOKEN_URL          = local.oidc_token_url
+    OIDC_REDIRECT_URI       = "${local.public_url}/auth/callback"
     OIDC_CLIENT_SECRET_NAME = local.secret_name["oidc_client_secret"]
+  })
+
+  # MCP_PUBLIC_URL is the host root because the route is /mcp. MCP_AUDIENCE must differ from OAUTH_AUDIENCE so an
+  # API token is never accepted by MCP.
+  mcp_env = merge(local.base_env, local.proxy_env, {
+    MCP_PUBLIC_URL = local.public_url
+    MCP_AUDIENCE   = "${local.public_url}/mcp"
   })
 
   tasks = {
     api     = { cpu = 512, memory = 1024, env = local.api_env, command = null, port = true }
-    worker  = { cpu = 1024, memory = 2048, env = local.base_env, command = ["python", "-m", "remediation.bootstrap"], port = false }
+    mcp     = { cpu = 512, memory = 1024, env = local.mcp_env, command = ["uvicorn", "remediation.bootstrap:mcp_app", "--factory", "--host", "0.0.0.0", "--port", "8000"], port = true }
+    worker  = { cpu = 1024, memory = 2048, env = merge(local.base_env, { WORKER_MAX_POLL_SECONDS = tostring(var.worker_max_poll_seconds) }), command = ["python", "-m", "remediation.bootstrap"], port = false }
     migrate = { cpu = 256, memory = 512, env = merge(local.base_env, { OWNER_URL_SECRET = local.secret_name["database_owner_url"] }), command = ["python", "-m", "remediation.migrate_cli"], port = false }
   }
 }
@@ -206,6 +222,34 @@ resource "aws_ecs_service" "api" {
     container_port   = 8000
   }
   depends_on = [aws_lb_listener.https]
+}
+
+resource "aws_ecs_service" "mcp" {
+  name                              = "${local.p}-mcp"
+  cluster                           = aws_ecs_cluster.this.id
+  task_definition                   = aws_ecs_task_definition.app["mcp"].arn
+  desired_count                     = var.mcp_desired_count
+  health_check_grace_period_seconds = 60
+  # Spot: stateless request/response; an interruption drops in-flight calls, which MCP clients retry.
+  capacity_provider_strategy {
+    capacity_provider = "FARGATE_SPOT"
+    weight            = 1
+  }
+  deployment_circuit_breaker {
+    enable   = true
+    rollback = true
+  }
+  network_configuration {
+    subnets          = local.task_network.subnets
+    security_groups  = local.task_network.security_groups
+    assign_public_ip = local.task_network.assign_public_ip
+  }
+  load_balancer {
+    target_group_arn = aws_lb_target_group.mcp.arn
+    container_name   = "mcp"
+    container_port   = 8000
+  }
+  depends_on = [aws_lb_listener_rule.mcp, aws_ecs_cluster_capacity_providers.this]
 }
 
 resource "aws_ecs_service" "worker" {

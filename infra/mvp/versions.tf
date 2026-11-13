@@ -5,10 +5,9 @@ terraform {
   required_providers {
     aws    = { source = "hashicorp/aws", version = "~> 6.0" }
     random = { source = "hashicorp/random", version = "~> 3.6" }
-    tls    = { source = "hashicorp/tls", version = "~> 4.0" }
   }
 
-  # State holds generated passwords, DB URLs and the self-signed TLS key in plaintext.
+  # State holds generated passwords, DB URLs and the Cognito app-client secret in plaintext.
   # Before the first plan, bootstrap an encrypted, versioned S3 bucket (owner-gated) and uncomment:
   # backend "s3" {
   #   bucket       = "<state-bucket>"
