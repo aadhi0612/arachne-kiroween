@@ -22,20 +22,31 @@ ROOT = Path(__file__).resolve().parents[3]
 
 
 def identity_salt(secrets, env=os.environ) -> tuple[bytes, bool]:
-    """(salt, metered). The identity-hash salt from the secret store; outside prod a missing salt means "unmetered"
-    (a throwaway per-process salt keeps the store usable; nothing hashed with it is meant to outlive the process). In
-    prod it is a startup error."""
+    """(salt, metered). The identity-hash salt from the secret store. Missing, it is a startup error in prod, and in
+    every profile when browser login is configured (OIDC_CLIENT_ID): sign-ins store identity and email hashes made
+    with it, so a salt that changed on restart would sign the same person up again as a new account. Otherwise
+    (outside prod, no login) a missing salt means "unmetered", and a throwaway per-process salt keeps the store usable:
+    no sign-in can write a hash with it."""
+    name = env.get("ACCOUNT_SALT_SECRET", "account_identity_salt")
     try:
-        return secrets.get(env.get("ACCOUNT_SALT_SECRET", "account_identity_salt")).encode(), True
+        return secrets.get(name).encode(), True
     except SecretNotFound:
         if is_prod(env): raise
+        if env.get("OIDC_CLIENT_ID"):
+            from .billing import ConfigError
+            raise ConfigError(f"browser login (OIDC_CLIENT_ID) needs the identity salt secret {name!r}: without a "
+                              "stable salt every restart would create a new account for a returning person") from None
         return os.urandom(32), False
 
 
 def build_store(secrets, salt: bytes, env=os.environ):
     """The running service's Store (store.factory.open_store_from_env): postgres reads its URL from the secret store
-    (DATABASE_URL_SECRET), and only that backend does."""
+    (DATABASE_URL_SECRET), and only that backend does. The in-memory store is per process and lost on restart (the
+    API, worker and MCP would each hold their own ledger and queue), so prod refuses it."""
     from .store.factory import open_store_from_env
+    if (env.get("REMEDIATION_STORE") or "postgres") == "memory" and is_prod(env):
+        from .billing import ConfigError
+        raise ConfigError("REMEDIATION_STORE=memory is not allowed when PROFILE=prod (per process, not durable)")
     return open_store_from_env(env, salt=salt,
                                database_url=lambda: secrets.get(env.get("DATABASE_URL_SECRET", "database_url")))
 
