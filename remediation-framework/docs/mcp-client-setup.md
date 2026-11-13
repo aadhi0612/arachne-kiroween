@@ -12,10 +12,40 @@ Any MCP client that can send a bearer header to a remote HTTP server can use it.
 `<MCP_PUBLIC_URL>/mcp` (for example `https://mcp.example.com/mcp`) and add the `Authorization` header (in most clients this is a "headers" setting on a
 remote/HTTP server entry).
 
-## The token
+## Personal access token (recommended)
 
-Every request needs an access token. There is no anonymous access. The token is a JWT issued by the platform's OIDC
-issuer (`OIDC_ISSUER`) with:
+Most MCP clients take a static bearer token in a JSON config, so this is the usual way to connect.
+
+1. Sign in to the web app and go to the dashboard's **MCP access tokens** section.
+2. Enter a label (for example the client's name) and click **Create token**.
+3. Copy the token (`arpat_...`) right away. It is shown once and cannot be retrieved again. Only its hash is stored.
+4. Add it to your MCP client's remote/HTTP server entry as an `Authorization` header. A generic example:
+
+```json
+{
+  "url": "<MCP_PUBLIC_URL>/mcp",
+  "headers": { "Authorization": "Bearer arpat_..." }
+}
+```
+
+The exact shape of the config file depends on the client; look for the place where it lets you set headers on a
+remote MCP server.
+
+What the token can do:
+
+- It acts as you, in the organisation it was created in (your personal one by default).
+- Its permissions are your **current** role there, checked on every request. If your role changes or you are removed,
+  the token follows at once, with no need to reissue it.
+- It does not expire. Revoke it from the same dashboard section when you stop using it or think it has leaked. A
+  revoked token gets `401` immediately. The list shows when each token was last used.
+- Treat it like a password. Do not commit it. The `arpat_` prefix exists so that secret scanners can spot one.
+- Tokens are managed only from a signed-in browser session. A token cannot create other tokens.
+- You can have up to 25 active tokens.
+
+## OAuth / JWT access token
+
+Clients that support OAuth can use an access token instead. There is no anonymous access. The token is a JWT issued
+by the platform's OIDC issuer (`OIDC_ISSUER`) with:
 
 | claim | value |
 |---|---|
@@ -63,7 +93,7 @@ Before any token check, each source IP is limited to 120 requests a minute, and 
 ## Try it with curl
 
 ```sh
-MCP=<MCP_PUBLIC_URL>/mcp; H="Authorization: Bearer $TOKEN"
+MCP=<MCP_PUBLIC_URL>/mcp; H="Authorization: Bearer $TOKEN"   # an arpat_ token or an OAuth access token
 curl -s $MCP -H "$H" -H 'Content-Type: application/json' -d '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}'
 curl -s $MCP -H "$H" -H 'Content-Type: application/json' -d '{"jsonrpc":"2.0","id":2,"method":"tools/list"}'
 curl -s $MCP -H "$H" -H 'Content-Type: application/json' -d '{"jsonrpc":"2.0","id":3,"method":"tools/call",

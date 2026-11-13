@@ -3,6 +3,11 @@
 Point your own MCP client at `POST <MCP_PUBLIC_URL>/mcp` with `Authorization: Bearer <access token>`; see
 docs/mcp-client-setup.md. Every request is authenticated, there is no anonymous access:
 
+- A personal access token (`arpat_...`, created in the web app; accounts/pats.py) is checked FIRST, by prefix: it is
+  hashed and matched by equality (`mcp_token_lookup`), never passed to JWT validation. A live, unrevoked token of a
+  live account resolves to its stored account + organisation; its scopes are the MCP tool scopes that the person's
+  CURRENT role in that organisation allows (looked up per request, so role changes and removals apply immediately).
+  last_used_at is bumped best effort. Unknown/revoked/malformed => 401 (counts as an IP auth failure).
 - The bearer is an OAuth access token from the configured issuer (`TokenValidator`): signature, issuer, expiry and
   `aud` = this MCP resource are checked (a Workbench token does not work here; no token passthrough).
 - The token must name a person (`account_id` claim) who is a live member of the token's tenant (`tenant_id` claim).
@@ -41,6 +46,7 @@ from starlette.concurrency import run_in_threadpool
 from fastapi.responses import JSONResponse, Response
 from sqlalchemy import text
 from .. import obs
+from ..accounts.pats import PatStore, looks_like_pat
 from ..accounts.sessions import SessionStore
 from ..accounts.store import AccountError, AccountStore
 from ..api.auth_routes import RateLimiter, _client_ip, email_verified
@@ -112,16 +118,19 @@ class ToolError(Exception):
 def create_app(svc: Service, validator: TokenValidator, resource: str, *,
                limiter: RateLimiter | None = None, action_limiter: RateLimiter | None = None,
                ip_limiter: RateLimiter | None = None, max_body: int = MAX_BODY_BYTES,
-               accounts: AccountStore | None = None, userinfo: UserInfoFetcher | None = None) -> FastAPI:
+               accounts: AccountStore | None = None, userinfo: UserInfoFetcher | None = None,
+               pats: PatStore | None = None) -> FastAPI:
     """`accounts` enables resolving claim-less OIDC tokens to an account (the web login's AccountStore); without it
     such tokens are refused. The validator must then be built with require_tenant=False. `userinfo` fetches the email
-    for tokens that carry `sub` but no `email` (Cognito access tokens); without it such tokens are refused."""
+    for tokens that carry `sub` but no `email` (Cognito access tokens); without it such tokens are refused. `pats`
+    (default: a PatStore on svc.db) resolves `arpat_` personal access tokens."""
     app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
     limiter = limiter or RateLimiter(rate=60, per=60.0)               # every request, per person
     action_limiter = action_limiter or RateLimiter(rate=10, per=3600.0)  # fix_submit + pr_open, per person
     # pre-auth, per source IP: every request spends a token; 30 auth failures in 5 min lock the IP for the window
     ip_limiter = ip_limiter or RateLimiter(rate=120, per=60.0, max_failures=30, failure_window=300.0)
     members = SessionStore(svc.db)
+    pats = pats or PatStore(svc.db)
 
     @app.get("/healthz")
     def healthz(): return {"status": "ok"}
@@ -139,6 +148,7 @@ def create_app(svc: Service, validator: TokenValidator, resource: str, *,
     def authenticate(authorization: str | None) -> tuple[Principal, frozenset]:
         """Token -> person -> live membership of the token's tenant. Returns the principal and the person's role scopes."""
         token = bearer_from_header(authorization)
+        if looks_like_pat(token): return resolve_pat(token)      # never falls through to JWT validation
         p = validator.validate(token)   # signature, issuer, audience, expiry FIRST
         if p.account_id is None and not p.tenant and accounts is not None:
             return resolve_oidc_person(p, token)
@@ -146,6 +156,17 @@ def create_app(svc: Service, validator: TokenValidator, resource: str, *,
         if not p.tenant: raise AuthError("token has no tenant claim", 403, "insufficient_scope")
         role_scopes = members.principal(p.account_id, p.tenant).scopes      # AuthError 403 unless a member
         return p, role_scopes
+
+    def resolve_pat(token: str) -> tuple[Principal, frozenset]:
+        """A personal access token: hash -> equality lookup -> its account + organisation; scopes from the LIVE role."""
+        ref = pats.lookup(token)          # malformed, unknown, revoked or deleted-account => None
+        if ref is None: raise AuthError("invalid or revoked access token")
+        role_scopes = members.principal(ref.account_id, ref.tenant_id).scopes   # AuthError 403 unless still a member
+        try: pats.touch(ref)              # best effort: a failed last-used bump never fails the request
+        except Exception as e: log.warning("mcp token last_used update failed: %s", type(e).__name__)
+        granted = frozenset(t["scope"] for t in TOOLS.values() if t["role"] in role_scopes)
+        return Principal(f"account:{ref.account_id}", ref.tenant_id, granted, {"mcp_token_id": ref.token_id},
+                         ref.account_id, "pat"), role_scopes
 
     def identity_claims(p: Principal, token: str) -> dict:
         """sub/email/email_verified/name: from the token, or (no `email` in it) from the issuer's UserInfo endpoint.

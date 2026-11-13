@@ -137,7 +137,61 @@ async function renderDashboard() {
         h('td', {}, j.id.slice(0, 8)), h('td', {}, pill(j.status)), h('td', {}, j.outcome ? pill(j.outcome) : ''),
         h('td', {}, prCache[j.id] ? h('a', { href: prCache[j.id].url, target: '_blank' }, '#' + prCache[j.id].number) : ''),
         h('td', {}, j.created_at))))
-      : h('p', { class: 'empty' }, 'No fixes run yet.'));
+      : h('p', { class: 'empty' }, 'No fixes run yet.'),
+    renderMcpTokens());
+}
+
+// ---- MCP access tokens: create (secret shown once), list, revoke. The secret is never stored client-side.
+function renderMcpTokens() {
+  const box = h('section', { id: 'mcp-tokens' });
+  const label = h('input', { placeholder: 'label, e.g. Claude Desktop', maxlength: '64', id: 't-label' });
+  const msg = h('p', { class: 'mut' }, '');
+  const reveal = h('div', {});
+  const list = h('div', {}, h('p', { class: 'mut' }, 'Loading...'));
+  const ago = iso => {
+    if (!iso) return 'never';
+    const s = (Date.now() - new Date(iso).getTime()) / 1000;
+    if (s < 3600) return 'within the hour';
+    if (s < 86400) return Math.floor(s / 3600) + ' h ago';
+    return Math.floor(s / 86400) + ' days ago';
+  };
+  async function paint() {
+    const ts = await api('/v1/mcp-tokens');
+    list.replaceChildren(ts.length ? h('table', {},
+      h('tr', {}, ['Label', 'Created', 'Last used', 'Status', ''].map(x => h('th', {}, x))),
+      ...ts.map(t => h('tr', {},
+        h('td', {}, t.label), h('td', {}, fmtDate(t.created_at)), h('td', {}, ago(t.last_used_at)),
+        h('td', {}, t.revoked ? h('span', { class: 'pill bad' }, 'revoked') : h('span', { class: 'pill ok' }, 'active')),
+        h('td', {}, t.revoked ? '' : h('button', { class: 'danger', onclick: () => guarded(async () => {
+          if (!confirm(`Revoke "${t.label}"? MCP clients using it stop working immediately.`)) return;
+          await api('/v1/mcp-tokens/' + t.id, { method: 'DELETE' });
+          await paint();
+        }) }, 'Revoke')))))
+      : h('p', { class: 'empty' }, 'No tokens yet.'));
+  }
+  const create = h('button', { class: 'primary', style: 'color:#fff', onclick: () => guarded(async () => {
+    msg.textContent = '';
+    if (!label.value.trim()) { msg.textContent = 'Give the token a label.'; return; }
+    const t = await api('/v1/mcp-tokens', { method: 'POST', body: JSON.stringify({ label: label.value.trim() }) });
+    label.value = '';
+    const secret = h('input', { readonly: 'readonly', value: t.token, style: 'flex:1;font-family:monospace' });
+    reveal.replaceChildren(h('div', { class: 'card', style: 'border-color:var(--warn);margin:12px 0' },
+      h('h3', {}, 'Copy this token now'),
+      h('p', { class: 'mut' }, "It is shown only once and can't be recovered. Paste it into your MCP client as a bearer token."),
+      h('div', { class: 'row' }, secret,
+        h('button', { onclick: async () => {
+          try { await navigator.clipboard.writeText(secret.value); msg.textContent = 'Copied.'; }
+          catch (_) { secret.select(); msg.textContent = 'Select and copy it manually.'; }
+        } }, 'Copy'),
+        h('button', { onclick: () => reveal.replaceChildren() }, "I've saved it"))));
+    await paint();
+  }) }, 'Create token');
+  box.append(
+    h('h3', {}, 'MCP access tokens'),
+    h('p', { class: 'mut' }, 'Use a token to connect an MCP client (Claude Desktop, Continue, ...) with an "Authorization: Bearer <token>" header. It acts as you, in this organisation, with your current role.'),
+    h('div', { class: 'row' }, label, create), msg, reveal, list);
+  guarded(paint);
+  return box;
 }
 
 // ---- Connect repo

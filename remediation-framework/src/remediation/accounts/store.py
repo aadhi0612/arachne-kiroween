@@ -230,7 +230,7 @@ class AccountStore:
     # ---- deletion
     def delete_account(self, account_id: str) -> None:
         """Tombstone the identities and email for this month, scrub and soft-delete the account, drop its
-        identities, sessions and memberships. Organisations it solely owned are left ownerless, i.e. frozen."""
+        identities, sessions, MCP tokens and memberships. Organisations it solely owned are left ownerless, i.e. frozen."""
         now = self.clock()
         with self.db.account(account_id) as c:
             # row lock first: a concurrent identity link (FOR SHARE) waits, then sees deleted_at and re-resolves
@@ -249,6 +249,7 @@ class AccountStore:
             c.execute(text("DELETE FROM memberships WHERE account_id = :a"), {"a": account_id})
             c.execute(text("DELETE FROM identities WHERE account_id = :a"), {"a": account_id})
             c.execute(text("DELETE FROM sessions WHERE account_id = :a"), {"a": account_id})
+            c.execute(text("DELETE FROM mcp_tokens WHERE account_id = :a"), {"a": account_id})
             c.execute(text("UPDATE accounts SET email = '', email_norm = :n, display_name = NULL, deleted_at = now() "
                            "WHERE id = :a"), {"n": f"deleted:{account_id}", "a": account_id})
         frozen = [t for t in owned if self.is_frozen(t)]
