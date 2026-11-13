@@ -211,3 +211,39 @@ def check_billing_call(scope: Scope, method: str, *ids: str) -> None:
         require_system(scope)
     else:
         raise _violation()
+
+
+TENANT_SYSTEM_METHODS = ("create_tenant", "list_tenants")
+
+
+def check_tenant_call(scope: Scope, method: str, *ids: str) -> None:
+    """TenantRepo: create_tenant and list_tenants span every tenant and are system only (legacy: the admin insert and
+    the list_tenants() definer function); meta(tenant_id) is that tenant's, or system's."""
+    _check_ids(ids)
+    if method in TENANT_SYSTEM_METHODS:
+        require_system(scope)
+    elif method == "meta":
+        require_tenant(scope, ids[0], system=True)
+    else:
+        raise _violation()
+
+
+def check_tenant_data_call(scope: Scope, *ids: str) -> None:
+    """ProjectRepo, FindingRepo, WebhookDeliveryRepo (RLS tenant_isolation on projects, findings, webhook_deliveries):
+    the tenant's own (ids: tenant_id, then every other value that lands in a key: project id, repo, package, version,
+    advisory, delivery id), or system's (worker, webhook receiver, advisory fan-out)."""
+    _check_ids(ids)
+    require_tenant(scope, ids[0], system=True)
+
+
+def check_sync_call(scope: Scope, *ids: str) -> None:
+    """SyncRunRepo: upstream data syncs are global, not tenant data; system only (ids: the source name)."""
+    _check_ids(ids)
+    require_system(scope)
+
+
+def as_id(v):
+    """An id argument as the guards see it: a uuid.UUID becomes its string; anything else is passed through unchanged
+    (so None, ints or empty values reach `_check_ids` and are refused, instead of becoming "None")."""
+    import uuid
+    return str(v) if isinstance(v, uuid.UUID) else v

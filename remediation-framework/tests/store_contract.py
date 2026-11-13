@@ -2767,3 +2767,249 @@ BILLING_CASES: dict[str, Callable] = {
 def run_billing_contract(store, hooks: AccountHooks) -> None:
     for case in BILLING_CASES.values():
         case(store, hooks)
+
+
+# =====================================================================================================================
+# TenantRepo, ProjectRepo, FindingRepo, SyncRunRepo, WebhookDeliveryRepo (Task 36): the Database / Service SQL of today
+# (create_tenant, list_tenants, add_project, projects, _project, find_affected's upsert, record_sync_run, db_last_sync,
+# data_status, the GitHub webhook dedupe) behind the ports. Tenants are created in system scope; projects and findings
+# are tenant data, and a tenant scope never reaches another tenant's. Item-only mechanics (LIMITS serialisation,
+# severity index, forged cursors, inventory) are in test_store_projects.py.
+# =====================================================================================================================
+from remediation.store.errors import Unsupported  # noqa: E402
+
+ST0 = dt.datetime(2026, 11, 10, 12, 0, tzinfo=UTC)
+
+
+def _new_tenant(store) -> str:
+    return store.bind(SystemScope("test")).tenants.create_tenant(f"org-{uuid.uuid4().hex[:10]}")
+
+
+def _projects(store, tid, aid=None):
+    return store.bind(TenantScope(tid, aid)).projects
+
+
+def _findings(store, tid):
+    return store.bind(TenantScope(tid)).findings
+
+
+def _finding(pkg="lodash", ver="4.17.20", adv=None, kev=False, epss=0.1, **extra):
+    return {"package": pkg, "version": ver, "advisory": adv or f"GHSA-{uuid.uuid4().hex[:12]}", "fix_state": "fixed",
+            "fixed_versions": ["4.17.21"], "kev": kev, "epss": epss, "summary": "proto pollution", **extra}
+
+
+def test_list_tenants_system_only(store, hooks):
+    name = f"org-{uuid.uuid4().hex[:10]}"
+    tid = store.bind(SystemScope("test")).tenants.create_tenant(name, max_concurrency=3)
+    listed = {t["id"]: t for t in store.bind(SystemScope("test")).tenants.list_tenants()}
+    assert listed[tid]["name"] == name and listed[tid]["max_concurrency"] == 3
+    for scope in (TenantScope(tid), TenantScope(tid, str(uuid.uuid4())), PersonScope(str(uuid.uuid4())), PreAuthScope()):
+        with pytest.raises(ScopeViolation):
+            store.bind(scope).tenants.list_tenants()
+        with pytest.raises(ScopeViolation):
+            store.bind(scope).tenants.create_tenant(f"org-{uuid.uuid4().hex[:10]}")
+    meta = store.bind(TenantScope(tid)).tenants.meta(tid)
+    assert meta["id"] == tid and meta["name"] == name and meta["max_concurrency"] == 3
+    with pytest.raises(ScopeViolation):
+        store.bind(TenantScope(_new_tenant(store))).tenants.meta(tid)
+
+
+def test_repo_unique_per_tenant(store, hooks):
+    tid = _new_tenant(store)
+    pr = _projects(store, tid)
+    pid = pr.add_project(tid, "web", "org/web", params={"a": 1})
+    assert pr.add_project(tid, "web-renamed", "org/web", params={"b": 2}) == pid  # re-saving: same project, updated
+    rows = pr.projects(tid)
+    assert [r["id"] for r in rows] == [pid]
+    assert rows[0]["name"] == "web-renamed" and rows[0]["params"] == {"b": 2} and rows[0]["repo"] == "org/web"
+    assert pr.by_repo(tid, "org/web")["id"] == pid and pr.by_repo(tid, "org/other") is None
+    got = pr.get(tid, pid)
+    assert got["scm_provider"] == "github" and got["tenant_id"] == tid and got["name"] == "web-renamed"
+    assert pr.get(tid, str(uuid.uuid4())) is None
+
+
+def test_projects_sorted_by_name(store, hooks):
+    tid = _new_tenant(store)
+    pr = _projects(store, tid)
+    for n in ("zeta", "alpha", "mid"):
+        pr.add_project(tid, n, f"org/{n}-{uuid.uuid4().hex[:6]}")
+    assert [r["name"] for r in pr.projects(tid)] == ["alpha", "mid", "zeta"]
+
+
+def test_same_repo_two_tenants_ok(store, hooks):
+    a, b = _new_tenant(store), _new_tenant(store)
+    pa = _projects(store, a).add_project(a, "web", "org/shared")
+    pb = _projects(store, b).add_project(b, "web", "org/shared")
+    assert pa != pb
+    assert [r["id"] for r in _projects(store, a).projects(a)] == [pa]
+    assert [r["id"] for r in _projects(store, b).projects(b)] == [pb]
+
+
+def test_concurrent_connects_same_actor_serialised(store, hooks):
+    tid, aid = _new_tenant(store), str(uuid.uuid4())
+    before = hooks.limits_version(aid)
+    barrier, out, errs = threading.Barrier(4), [], []
+
+    def connect(i):
+        try:
+            barrier.wait()
+            out.append(_projects(store, tid, aid).add_project(tid, f"p{i}", f"org/r{i}-{uuid.uuid4().hex[:6]}"))
+        except Exception as e:  # pragma: no cover - surfaced below
+            errs.append(e)
+
+    ts = [threading.Thread(target=connect, args=(i,)) for i in range(4)]
+    for t in ts:
+        t.start()
+    for t in ts:
+        t.join()
+    assert not errs and len(set(out)) == 4
+    assert len(_projects(store, tid).projects(tid)) == 4
+    if before is not None:  # items: one LIMITS v bump per new connection (spec 2.5)
+        assert hooks.limits_version(aid) == before + 4
+
+
+def test_update_settings_rejects_unknown_mode(store, hooks):
+    tid = _new_tenant(store)
+    pr = _projects(store, tid)
+    pid = pr.add_project(tid, "web", f"org/{uuid.uuid4().hex[:8]}")
+    for bad in ("merge_everything", "", None, "SUGGEST"):
+        with pytest.raises(ValueError):
+            pr.update_settings(tid, pid, bad, True)
+    try:
+        pr.update_settings(tid, pid, "auto_safe", False)
+    except Unsupported:  # Postgres has no mode column (old plan Task 18 / Task 44 add it)
+        return
+    got = pr.get(tid, pid)
+    assert got["mode"] == "auto_safe" and got["generate_tests"] is False
+    with pytest.raises(LookupError):
+        pr.update_settings(tid, str(uuid.uuid4()), "suggest", True)
+
+
+def test_projects_isolated_between_tenants(store, hooks):
+    a, b = _new_tenant(store), _new_tenant(store)
+    pb = _projects(store, b).add_project(b, "secret", "org/secret")
+    pa_repo = _projects(store, a)
+    assert [r["id"] for r in pa_repo.projects(a)] == []
+    assert pa_repo.get(a, pb) is None and pa_repo.by_repo(a, "org/secret") is None
+    calls = [lambda r: r.projects(b), lambda r: r.get(b, pb), lambda r: r.by_repo(b, "org/secret"),
+             lambda r: r.add_project(b, "x", "org/x"), lambda r: r.update_settings(b, pb, "suggest", True)]
+    for scope in (TenantScope(a), TenantScope(a, str(uuid.uuid4())), PersonScope(str(uuid.uuid4())), PreAuthScope()):
+        for call in calls:
+            with pytest.raises(ScopeViolation):
+                call(store.bind(scope).projects)
+    for bad in ("", f"{b}#PROJ", None):
+        with pytest.raises(ScopeViolation):
+            store.bind(SystemScope("test")).projects.projects(bad)
+    assert [r["id"] for r in _projects(store, b).projects(b)] == [pb]  # nothing was added to b
+
+
+def test_finding_upsert_only_updates_kev_epss(store, hooks):
+    tid = _new_tenant(store)
+    pid = _projects(store, tid).add_project(tid, "web", f"org/{uuid.uuid4().hex[:8]}")
+    fr = _findings(store, tid)
+    f = _finding(kev=False, epss=0.1)
+    fr.upsert(tid, pid, f)
+    fr.upsert(tid, pid, {**f, "kev": True, "epss": 0.97, "summary": "CHANGED", "fix_state": "no_fix",
+                         "fixed_versions": []})
+    rows, nxt = fr.list(tid, project_id=pid)
+    assert nxt is None and len(rows) == 1
+    r = rows[0]
+    assert r["kev"] is True and r["epss"] == pytest.approx(0.97)
+    assert r["summary"] == "proto pollution" and r["fix_state"] == "fixed" and r["fixed_versions"] == ["4.17.21"]
+    assert (r["package"], r["version"], r["advisory"], r["project_id"]) == (f["package"], f["version"], f["advisory"], pid)
+    assert isinstance(r["epss"], float)
+    with pytest.raises(LookupError):  # the composite foreign key findings(tenant, project) -> projects
+        fr.upsert(tid, str(uuid.uuid4()), _finding())
+
+
+def test_findings_list_paginated(store, hooks):
+    tid = _new_tenant(store)
+    pid = _projects(store, tid).add_project(tid, "web", f"org/{uuid.uuid4().hex[:8]}")
+    fr = _findings(store, tid)
+    advs = {f"GHSA-{i:04d}-{uuid.uuid4().hex[:6]}" for i in range(5)}
+    for a in advs:
+        fr.upsert(tid, pid, _finding(adv=a))
+    seen, cursor, pages = [], None, 0
+    while True:
+        rows, cursor = fr.list(tid, limit=2, cursor=cursor)
+        assert len(rows) <= 2
+        seen += [r["advisory"] for r in rows]
+        pages += 1
+        if cursor is None:
+            break
+        assert pages < 10
+    assert sorted(seen) == sorted(advs)
+
+
+def test_findings_isolated_between_tenants(store, hooks):
+    a, b = _new_tenant(store), _new_tenant(store)
+    pa = _projects(store, a).add_project(a, "web", f"org/{uuid.uuid4().hex[:8]}")
+    pb = _projects(store, b).add_project(b, "web", f"org/{uuid.uuid4().hex[:8]}")
+    _findings(store, b).upsert(b, pb, _finding(adv="GHSA-secret-b"))
+    _findings(store, a).upsert(a, pa, _finding(adv="GHSA-mine-a"))
+    rows, _ = _findings(store, a).list(a)
+    assert [r["advisory"] for r in rows] == ["GHSA-mine-a"]
+    rows, _ = _findings(store, a).list(a, project_id=pb)  # b's project id under a's tenant: nothing
+    assert rows == []
+    with pytest.raises(LookupError):  # a cannot hang a finding on b's project
+        _findings(store, a).upsert(a, pb, _finding())
+    for scope in (TenantScope(a), TenantScope(a, str(uuid.uuid4())), PersonScope(str(uuid.uuid4())), PreAuthScope()):
+        with pytest.raises(ScopeViolation):
+            store.bind(scope).findings.list(b)
+        with pytest.raises(ScopeViolation):
+            store.bind(scope).findings.upsert(b, pb, _finding())
+    rows, _ = _findings(store, b).list(b)
+    assert [r["advisory"] for r in rows] == ["GHSA-secret-b"]
+
+
+def test_webhook_delivery_first_seen_once(store, hooks):
+    a, b = _new_tenant(store), _new_tenant(store)
+    d = str(uuid.uuid4())
+    wa = store.bind(TenantScope(a)).webhook_deliveries
+    assert wa.first_seen(a, d) is True
+    assert wa.first_seen(a, d) is False
+    assert store.bind(SystemScope("webhook")).webhook_deliveries.first_seen(a, d) is False
+    assert store.bind(TenantScope(b)).webhook_deliveries.first_seen(b, d) is True  # per tenant
+    with pytest.raises(ScopeViolation):
+        wa.first_seen(b, str(uuid.uuid4()))
+
+
+def test_sync_runs_last_by_status(store, hooks):
+    src = f"src{uuid.uuid4().hex[:8]}"
+    t = {"now": ST0}
+    s = hooks.with_clock(lambda: t["now"]).bind(SystemScope("sync")).sync_runs
+    s.record(src, "ok", {"n": 3, "ratio": 0.5}, None)
+    t["now"] = ST0 + dt.timedelta(hours=2)
+    s.record(src, "failed", {}, "boom")
+    t["now"] = ST0 + dt.timedelta(hours=1)  # recorded late: older than the failure, newer than the first ok
+    s.record(src, "ok", {}, None)
+    st = s.status(max_hours=48.0)
+    assert st["configured"] is True and st["max_age_hours"] == 48.0
+    mine = st["sources"][src]
+    assert dt.datetime.fromisoformat(mine["last_success"]) == ST0 + dt.timedelta(hours=1)
+    assert dt.datetime.fromisoformat(mine["last_failure"]) == ST0 + dt.timedelta(hours=2)
+    assert set(mine) >= {"stale", "age_hours", "last_success", "last_failure"}
+    last = s.last()
+    assert isinstance(last, dt.datetime) and last >= ST0 + dt.timedelta(hours=2)  # max over every source
+    with pytest.raises(ValueError):
+        s.record(src, "partial", {}, None)
+    for scope in (TenantScope(_new_tenant(store)), PersonScope(str(uuid.uuid4())), PreAuthScope()):
+        with pytest.raises(ScopeViolation):
+            store.bind(scope).sync_runs.record(src, "ok", {}, None)
+        with pytest.raises(ScopeViolation):
+            store.bind(scope).sync_runs.status()
+        with pytest.raises(ScopeViolation):
+            store.bind(scope).sync_runs.last()
+
+
+PROJECT_CASES: dict[str, Callable] = {
+    name: fn for name, fn in globals().items()
+    if name.startswith("test_") and callable(fn) and fn.__module__ == __name__
+    and name not in ACCOUNT_CASES and name not in SESSION_CASES and name not in LEDGER_CASES
+    and name not in QUEUE_CASES and name not in BILLING_CASES
+}
+
+
+def run_projects_contract(store, hooks: AccountHooks) -> None:
+    for case in PROJECT_CASES.values():
+        case(store, hooks)

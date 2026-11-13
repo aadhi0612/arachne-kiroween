@@ -41,10 +41,15 @@ class ItemBackedStore:
         from remediation.store.item.approvals import ItemApprovalRepo
         from remediation.store.item.audit import ItemAuditLog
         from remediation.store.item.billing import ItemBillingRepo, ItemPlanRepo
+        from remediation.store.item.findings import ItemFindingRepo
         from remediation.store.item.jobs import ItemJobQueue
         from remediation.store.item.ledger import ItemLedger
+        from remediation.store.item.projects import ItemProjectRepo
         from remediation.store.item.ratelimit import ItemRateLimiter
         from remediation.store.item.sessions import ItemSessionRepo
+        from remediation.store.item.sync_runs import ItemSyncRunRepo
+        from remediation.store.item.tenants import ItemTenantRepo
+        from remediation.store.item.webhooks import ItemWebhookDeliveryRepo
         ledger = ItemLedger(self.items, scope, self.salt, self.clock, audit=self.audit)
         return Repos(scope=scope, backend=self.backend,
                      accounts=ItemAccountRepo(self.items, scope, self.salt, self.clock, audit=self.audit),
@@ -55,4 +60,9 @@ class ItemBackedStore:
                      approvals=ItemApprovalRepo(self.items, scope, self.clock),
                      plans=ItemPlanRepo(self.items, scope, self.clock),
                      billing=ItemBillingRepo(self.items, scope, self.clock),
-                     audit=ItemAuditLog(self.items, scope, self.clock))
+                     audit=ItemAuditLog(self.items, scope, self.clock),
+                     tenants=ItemTenantRepo(self.items, scope, self.clock),
+                     projects=ItemProjectRepo(self.items, scope, self.clock),
+                     findings=ItemFindingRepo(self.items, scope, self.clock),
+                     sync_runs=ItemSyncRunRepo(self.items, scope, self.clock),
+                     webhook_deliveries=ItemWebhookDeliveryRepo(self.items, scope, self.clock))
