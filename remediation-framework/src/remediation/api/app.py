@@ -11,6 +11,7 @@ from ..auth import AuthError, TokenValidator, bearer_from_header, protected_reso
 from ..service import Service, NotApproved, NotFound
 from .auth_routes import BrowserAuth, auth_router
 from .billing_routes import billing_router
+from .token_routes import token_router
 from .usage_routes import denied_response, usage_router
 from ..metering.entitlements import Denied
 from ..secrets import tenant_secret_name, SecretNotFound
@@ -82,6 +83,7 @@ def create_app(svc: Service, validator: TokenValidator, resource: str, secrets, 
 
     if browser_auth is not None:
         app.include_router(auth_router(browser_auth))
+        app.include_router(token_router(svc.db, browser_auth))
     app.include_router(usage_router(svc, authenticate))
     from ..billing import NullProvider
     from ..billing.service import BillingService
