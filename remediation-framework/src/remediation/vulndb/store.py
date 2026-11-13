@@ -79,14 +79,23 @@ class VulnStore:
         return out
 
     def get(self, advisory_id: str) -> Advisory | None:
-        """By id or any alias (CVE/GHSA/OSV), case-insensitive."""
-        return self._by_id.get((advisory_id or "").strip().upper())
+        """By id or any alias (CVE/GHSA/OSV), case-insensitive; local first, then authoritative providers."""
+        hit = self._by_id.get((advisory_id or "").strip().upper())
+        for p in self.providers:
+            if hit is None and getattr(p, "authoritative", False):
+                hit = p.get(advisory_id)
+        return hit
 
     def by_package(self, ecosystem: str, package: str) -> list[Advisory]:
-        """Every local advisory naming this package (no live providers, no version filter)."""
+        """Every advisory naming this package: local, plus authoritative providers (the advisories table); no optional
+        live providers, no version filter."""
         eco = _norm_eco(ecosystem)
         out, seen = [], set()
-        for a in self._idx.get((eco, norm_name(eco, package)), []):
+        cands = list(self._idx.get((eco, norm_name(eco, package)), []))
+        for p in self.providers:
+            if getattr(p, "authoritative", False):
+                cands += p.query(eco, norm_name(eco, package), "")
+        for a in cands:
             if a.id not in seen:
                 seen.add(a.id); out.append(a)
         return out
@@ -104,7 +113,9 @@ class VulnStore:
         for p in self.providers:
             try:
                 cands.extend(p.query(eco, name, version))
-            except Exception:   # provider failure must not break the offline path
+            except Exception:   # an optional provider's failure must not break the offline path
+                if getattr(p, "authoritative", False):
+                    raise       # the advisories table is the data: an error must never read as "not vulnerable"
                 continue
         out, seen = [], set()
         for a in cands:

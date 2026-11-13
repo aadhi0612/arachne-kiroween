@@ -104,10 +104,11 @@ class GhsaGraphQL:
             after = d["pageInfo"]["endCursor"]
 
 
-def sync(provider: GhsaGraphQL, data_dir, state) -> dict:
+def sync(provider: GhsaGraphQL, data_dir, state, sink=None) -> dict:
     since = state.get("ghsa-graphql", "hwm")
     stats = {"fetched": 0, "admitted": 0, "withdrawn": 0, "skipped_unreviewed": 0, "mode": "incremental" if since else "full"}
     by_eco: dict[str, tuple[list, set]] = {}; newest = since
+    whole: list[dict] = []; gone: set[str] = set()   # whole records for the sink: a per-ecosystem split would clobber
     for n in provider.fetch_since(since):
         stats["fetched"] += 1
         newest = max(newest or "", n["updatedAt"])
@@ -116,7 +117,9 @@ def sync(provider: GhsaGraphQL, data_dir, state) -> dict:
         if n.get("withdrawnAt"):
             stats["withdrawn"] += 1
             for a in rec["affected"]: by_eco.setdefault(a["package"]["ecosystem"], ([], set()))[1].add(rec["id"])
+            gone.add(rec["id"])
             continue
+        whole.append(rec)
         for a in rec["affected"]:
             one = {**rec, "affected": [a]}
             by_eco.setdefault(a["package"]["ecosystem"], ([], set()))[0].append(one)
@@ -127,5 +130,6 @@ def sync(provider: GhsaGraphQL, data_dir, state) -> dict:
         for u in ups:
             m = merged.setdefault(u["id"], {**u, "affected": []}); m["affected"] += u["affected"]
         shards.merge(data_dir, "ghsa-graphql", eco, list(merged.values()), rem)
+    if sink and (whole or gone): stats["items"] = sink("ghsa-graphql", whole, gone, bulk=since is None)
     if newest and newest != since: state.set("ghsa-graphql", "hwm", newest)
     return stats

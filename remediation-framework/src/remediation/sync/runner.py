@@ -14,11 +14,13 @@ SOURCES = ("osv", "ghsa", "kev", "epss")
 
 def run_sync(sources, *, data_dir, kb, secrets=None, http=None, ecosystems=None, ghsa_mode="auto", record=None,
              osv_base=osv_bulk.BASE, graphql_url=ghsa_graphql.URL, ghsa_repo=ghsa_git.REPO, kev_url=feeds.KEV_URL, epss_url=feeds.EPSS_URL,
-             epss_filter=True, now=None) -> dict:
+             epss_filter=True, now=None, state=None, sink=None) -> dict:
+    """`state` (default: data_dir/state.json) may be the table-backed ItemSyncState; `sink` (optional AdvisorySink)
+    also writes every admitted OSV/GHSA record to the advisories table before that source's mark advances."""
     sources = list(SOURCES) if "all" in sources else list(sources)
     data_dir, kb = Path(data_dir), Path(kb)
     http = http or make_client()
-    state = SyncState(data_dir / "state.json")
+    state = state if state is not None else SyncState(data_dir / "state.json")
     report = {"started": (now or dt.datetime.now(dt.timezone.utc)).isoformat(), "sources": {}}
 
     def attempt(name, fn):
@@ -34,7 +36,8 @@ def run_sync(sources, *, data_dir, kb, secrets=None, http=None, ecosystems=None,
 
     if "osv" in sources:
         for eco in (ecosystems or DEFAULT_ECOSYSTEMS):
-            attempt(f"osv:{eco}", lambda eco=eco: osv_bulk.sync_ecosystem(http, eco, data_dir, state, base=osv_base))
+            attempt(f"osv:{eco}", lambda eco=eco: osv_bulk.sync_ecosystem(http, eco, data_dir, state, base=osv_base,
+                                                                              sink=sink))
     if "ghsa" in sources:
         def ghsa():
             mode = ghsa_mode
@@ -42,8 +45,8 @@ def run_sync(sources, *, data_dir, kb, secrets=None, http=None, ecosystems=None,
                 try: secrets.get("github_token"); mode = "graphql"
                 except (SecretNotFound, AttributeError): mode = "git"     # no token: the public git repo path
             if mode == "graphql":
-                return {"path": "graphql", **ghsa_graphql.sync(ghsa_graphql.GhsaGraphQL(lambda: secrets.get("github_token"), http, graphql_url), data_dir, state)}
-            return {"path": "git", **ghsa_git.sync(data_dir, state, data_dir / "cache", ghsa_repo)}
+                return {"path": "graphql", **ghsa_graphql.sync(ghsa_graphql.GhsaGraphQL(lambda: secrets.get("github_token"), http, graphql_url), data_dir, state, sink)}
+            return {"path": "git", **ghsa_git.sync(data_dir, state, data_dir / "cache", ghsa_repo, sink)}
         attempt("ghsa", ghsa)
     if "kev" in sources:
         attempt("kev", lambda: feeds.sync_kev(http, state, kb / "vulndb" / "kev.csv", kev_url))

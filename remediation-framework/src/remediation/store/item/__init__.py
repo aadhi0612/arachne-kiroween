@@ -28,7 +28,8 @@ class RecordingAudit:
 class ItemBackedStore:
     """`Store` over any ItemStore (memory or DynamoDB). `audit(tenant_id, actor, action, resource, detail)` receives
     audit events (default: a RecordingAudit, exposed as `.audit`). `blobs` (optional BlobStore) takes large job results;
-    it is given to the job queue only, not exposed as `Repos.blobs` (that port takes tenant_id per call, unscoped)."""
+    it is given to the job queue and the advisory repo (system-scope keys under `advisories/` only), not exposed as
+    `Repos.blobs` (that port takes tenant_id per call, unscoped)."""
 
     def __init__(self, items: ItemStore, salt: bytes, *, backend: str = "memory",
                  clock: Callable[[], dt.datetime] | None = None, audit=None, blobs=None):
@@ -38,6 +39,7 @@ class ItemBackedStore:
 
     def bind(self, scope: Scope) -> Repos:
         from remediation.store.item.accounts import ItemAccountRepo
+        from remediation.store.item.advisories import ItemAdvisoryRepo
         from remediation.store.item.approvals import ItemApprovalRepo
         from remediation.store.item.audit import ItemAuditLog
         from remediation.store.item.billing import ItemBillingRepo, ItemPlanRepo
@@ -65,4 +67,5 @@ class ItemBackedStore:
                      projects=ItemProjectRepo(self.items, scope, self.clock),
                      findings=ItemFindingRepo(self.items, scope, self.clock),
                      sync_runs=ItemSyncRunRepo(self.items, scope, self.clock),
+                     advisories=ItemAdvisoryRepo(self.items, scope, self.clock, blobs=self.blobs),
                      webhook_deliveries=ItemWebhookDeliveryRepo(self.items, scope, self.clock))
