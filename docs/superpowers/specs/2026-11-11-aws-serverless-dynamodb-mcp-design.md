@@ -134,6 +134,7 @@ person-led prefixes are what the IAM `dynamodb:LeadingKeys` condition binds to (
 |---|---|---|---|
 | Chain head | `CH#<chain>` | `HEAD` | `seq`, `hash` |
 | Entry | `CH#<chain>` | `E#<seq zero-padded 12>` | `actor`, `action`, `resource`, `detail`, `prev_hash`, `hash`, `ts`, `tenant_id` |
+| Chain registry | `CHAINS` | `CH#<chain>` | `chain`; written only in the transaction of a chain's first entry, never updated; `chains()` queries this partition to enumerate chains (the audit table has no scan or GSI). The audit-append IAM role (Task 41) needs `PutItem` on `PK = CHAINS` as well as `CH#*` |
 
 Chains: `T#<tenant_id>` for tenant events; `A#<account_id>` for person events that today have `tenant_id NULL`
 (billing, account deletion, MCP calls without a tenant); `SYS` for truly global events (sync runs). Today's chain is
@@ -370,11 +371,23 @@ Open question Q6.
 
 ### 2.7 Hash-chained audit
 
-- Append (one Tx, optimistic): read head `CH#<chain>/HEAD` (`seq`, `hash`); compute `hash = sha256(prev || tenant ||
-  actor || action || resource || canonical_json(detail) || ts)` (same fields as `audit_append`; JSON is canonicalised
-  with sorted keys because there is no `jsonb::text` normalisation any more); Tx = update head with condition `seq =
-  :read_seq` + Put entry `E#<seq+1>` with `attribute_not_exists`. Retry on conflict.
-- Immutability: the audit-append role has `PutItem`/`UpdateItem` on head and entry keys only, no `DeleteItem`; the
+- Append (one Tx, optimistic): read head `CH#<chain>/HEAD` (`seq`, `hash`); compute the entry hash (below); Tx =
+  update head with condition `seq = :read_seq` + Put entry `E#<seq+1>` with `attribute_not_exists` (+ Put the
+  registry item `CHAINS/CH#<chain>` on a chain's first entry). Retry on conflict.
+- Entry hash (`audit_hash`, version `arachne-audit-v2`): `hash = hex(sha256(F(v) || F(chain) || F(seq) || F(prev) ||
+  F(tenant) || F(actor) || F(action) || F(resource) || F(canonical_json(detail)) || F(ts)))`, where
+  - `v` is the literal `arachne-audit-v2`; `chain` is the chain name (`T#t`, `A#a`, `SYS`); `seq` is the entry's
+    position (the `E#` key) in ASCII decimal without padding; `prev` is the previous entry's hex hash (64 `0`s for
+    seq 1); `ts` is the entry's ISO timestamp string;
+  - `F(s)` for a string is the netstring `<byte length of UTF-8(s) in ASCII decimal>:<UTF-8(s)>,` and `F(None)` (an
+    absent `tenant` or `resource`) is the single byte `~`, so `None` and `""` (`0:,`) differ;
+  - `canonical_json` is `json.dumps(sort_keys=True, separators=(",", ":"), ensure_ascii=True)`, with integral
+    `Decimal`s as ints and others as their exact string (there is no `jsonb::text` normalisation any more).
+  The encoding is prefix-free, so no movement of characters across field boundaries keeps the hash, and an entry
+  moved to another position or chain no longer verifies. Unlike v1 (plain concatenation, as in the Postgres
+  `audit_append`), the item chain no longer shares the Postgres construction; the Postgres global chain is unchanged.
+- Immutability: the audit-append role has `PutItem`/`UpdateItem` on head and entry keys and `PutItem` on the
+  `CHAINS` registry partition only, no `DeleteItem`; the
   entry Put is conditional so it can never overwrite. A DynamoDB admin could still rewrite a chain, so the audit table
   stream feeds an anchor Lambda that writes each chain's head hash to the existing S3 Object Lock (COMPLIANCE) bucket
   hourly; `audit_verify(chain)` checks the chain and the latest anchor.

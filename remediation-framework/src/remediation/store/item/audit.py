@@ -8,9 +8,11 @@ Append (optimistic, one transaction): read `CH#<chain>/HEAD` (`seq`, `hash`), th
 A lost race (head moved) is re-read and retried, jittered, up to RETRY_BUDGET times, then Busy. If the head condition
 held but the entry already existed, the head was rolled back under live entries: ChainCorrupt, never an overwrite.
 
-Hash (spec 2.7, same fields as the Postgres `audit_append`): sha256(prev || tenant || actor || action || resource ||
-canonical_json(detail) || ts), `ts` the entry's ISO string, None tenant/resource as "". The stored `detail` is the
-canonical JSON string that was hashed (DynamoDB rejects floats and would return ints as Decimal, so a native map could
+Hash (spec 2.7, `audit_hash`): sha256 over an unambiguous length-prefixed encoding of
+(HASH_VERSION, chain, seq, prev, tenant, actor, action, resource, canonical_json(detail), ts): each field is
+`<UTF-8 byte length in ASCII decimal>:<bytes>,` and an absent (None) tenant/resource is the single byte `~`, so no
+change of field boundaries, position or chain keeps the hash. The stored `detail` is the canonical JSON string that was
+hashed (DynamoDB rejects floats and would return ints as Decimal, so a native map could
 not be re-hashed exactly); readers get it parsed. A detail over DETAIL_MAX_BYTES is replaced by
 `{"truncated": true, "bytes": n, "sha256": <of the full JSON>}` rather than refusing the audit (no BlobStore: entries
 stay small, and a verify never depends on S3).
@@ -103,9 +105,34 @@ def canonical_json(v) -> str:
     return json.dumps(v if v is not None else {}, sort_keys=True, separators=(",", ":"), default=_jsonable)
 
 
-def audit_hash(prev: str, tenant_id, actor, action, resource, detail: dict | None, ts: str) -> str:
-    s = (prev + (tenant_id or "") + actor + action + (resource or "") + canonical_json(detail) + ts)
-    return hashlib.sha256(s.encode("utf-8")).hexdigest()
+HASH_VERSION = "arachne-audit-v2"
+
+
+def _field(v: str | None) -> bytes:
+    """`<len>:<bytes>,` (netstring) for a string, `~` for None: prefix-free, so a sequence of fields parses one way."""
+    if v is None:
+        return b"~"
+    if not isinstance(v, str):
+        raise TypeError(f"audit hash fields are strings, got {type(v).__name__}")
+    b = v.encode("utf-8")
+    return str(len(b)).encode("ascii") + b":" + b + b","
+
+
+def audit_preimage(chain: str, seq: int, prev: str, tenant_id: str | None, actor: str, action: str,
+                   resource: str | None, detail: dict | None, ts: str) -> bytes:
+    """The exact bytes `audit_hash` digests (spec 2.7). `seq` is the entry's position (its key), `chain` its chain."""
+    if isinstance(seq, bool) or not isinstance(seq, int) or seq < 1:
+        raise ValueError("seq must be a positive int")
+    for name, v in (("chain", chain), ("prev", prev), ("actor", actor), ("action", action), ("ts", ts)):
+        if not isinstance(v, str):
+            raise TypeError(f"{name} must be a string")
+    return b"".join(_field(f) for f in (HASH_VERSION, chain, str(seq), prev, tenant_id, actor, action, resource,
+                                        canonical_json(detail), ts))
+
+
+def audit_hash(chain: str, seq: int, prev: str, tenant_id: str | None, actor: str, action: str, resource: str | None,
+               detail: dict | None, ts: str) -> str:
+    return hashlib.sha256(audit_preimage(chain, seq, prev, tenant_id, actor, action, resource, detail, ts)).hexdigest()
 
 
 def bounded_detail(detail: dict | None) -> dict:
@@ -144,7 +171,7 @@ class ItemAuditLog:
             seq = int(head["seq"]) if head is not None and "seq" in head else 0
             prev = head["hash"] if seq else GENESIS
             ts = iso(self.clock())
-            h = audit_hash(prev, tenant_id, actor, action, resource, detail, ts)
+            h = audit_hash(chain, seq + 1, prev, tenant_id, actor, action, resource, detail, ts)
             entry = {"type": "audit", "seq": seq + 1, "actor": actor, "action": action,
                      "detail": canonical_json(detail), "prev_hash": prev, "hash": h, "ts": ts}
             if tenant_id is not None:
@@ -204,7 +231,7 @@ class ItemAuditLog:
                     return expected
                 detail = json.loads(item["detail"])
                 if item["prev_hash"] != prev or item["hash"] != audit_hash(
-                        prev, item.get("tenant_id"), item["actor"], item["action"], item.get("resource"), detail,
+                        chain, expected, prev, item.get("tenant_id"), item["actor"], item["action"], item.get("resource"), detail,
                         item["ts"]):
                     return expected
                 prev, expected = item["hash"], expected + 1
