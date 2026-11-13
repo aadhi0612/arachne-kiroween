@@ -19,6 +19,7 @@ from remediation.store.item.audit import (
     AuditSink,
     ChainCorrupt,
     audit_hash,
+    audit_preimage,
     chain_for,
     canonical_json,
 )
@@ -57,10 +58,12 @@ def _rewrite(store, chain, at, **changes):
     store.items.write(Put(keys.audit_entry_key(chain, at), item))
 
 
-def _relink(store, chain, seq, tenant, actor, action, resource, detail):
-    """An admin forging entry `seq` self-consistently (its own hash is right) and fixing the head if it is the last."""
+def _relink(store, chain, seq, tenant, actor, action, resource, detail, *, hash_seq=None, hash_chain=None):
+    """An admin forging entry `seq` self-consistently (its own hash is right) and fixing the head if it is the last.
+    `hash_seq` / `hash_chain` hash it as if it sat at another position / in another chain."""
     item = dict(_entry(store, chain, seq))
-    h = audit_hash(item["prev_hash"], tenant, actor, action, resource, detail, item["ts"])
+    h = audit_hash(hash_chain or chain, hash_seq or seq, item["prev_hash"], tenant, actor, action, resource, detail,
+                   item["ts"])
     item.update(actor=actor, action=action, detail=canonical_json(detail), hash=h)
     store.items.write(Put(keys.audit_entry_key(chain, seq), item))
     head = store.items.get(keys.chain_head_key(chain))
@@ -81,19 +84,61 @@ def test_chain_for():
         chain_for("", None)
 
 
+TS = "2026-11-13T10:30:00.000000Z"
+
+
 def test_audit_hash_is_canonical_and_covers_every_field():
-    base = ("0" * 64, "t", "actor", "act", "res", {"b": 1, "a": [1, 2]}, "2026-11-13T10:30:00.000000Z")
+    base = ("T#t", 1, "0" * 64, "t", "actor", "act", "res", {"b": 1, "a": [1, 2]}, TS)
     h = audit_hash(*base)
-    assert h == audit_hash(base[0], "t", "actor", "act", "res", {"a": [1, 2], "b": 1}, base[6])  # key order
+    assert h == audit_hash("T#t", 1, base[2], "t", "actor", "act", "res", {"a": [1, 2], "b": 1}, TS)  # key order
     assert len(h) == 64
-    for i, other in enumerate(["1" * 64, "u", "actor2", "act2", "res2", {"b": 2, "a": [1, 2]}, "2026-11-13T10:30:01.000000Z"]):
+    for i, other in enumerate(["T#u", 2, "1" * 64, "u", "actor2", "act2", "res2", {"b": 2, "a": [1, 2]},
+                               "2026-11-13T10:30:01.000000Z"]):
         changed = list(base)
         changed[i] = other
         assert audit_hash(*changed) != h, i
-    assert audit_hash(base[0], None, "a", "b", None, None, base[6]) == audit_hash(base[0], "", "a", "b", "", {}, base[6])
+    # an absent tenant / resource is not the empty string
+    assert audit_hash("SYS", 1, base[2], None, "a", "b", None, None, TS) != audit_hash("SYS", 1, base[2], "", "a", "b",
+                                                                                         None, None, TS)
+    assert audit_hash("SYS", 1, base[2], None, "a", "b", None, None, TS) != audit_hash("SYS", 1, base[2], None, "a", "b",
+                                                                                         "", None, TS)
+    assert audit_hash("SYS", 1, base[2], None, "a", "b", None, None, TS) == audit_hash("SYS", 1, base[2], None, "a", "b",
+                                                                                         None, {}, TS)
     assert canonical_json({"b": 1, "a": "é"}) == '{"a":"\\u00e9","b":1}'
-    audit_hash(base[0], "t", "a", "b", None, {"args": "\ud800"}, base[6])
+    audit_hash("T#t", 1, base[2], "t", "a", "b", None, {"args": "\ud800"}, TS)
     assert canonical_json({"q": Decimal("3"), "r": Decimal("1.5")}) == '{"q":3,"r":"1.5"}'  # a lone surrogate (user input) hashes
+
+
+def test_audit_preimage_matches_spec_2_7_literally():
+    """Spec 2.7: F(s) = `<utf-8 byte length>:<utf-8 bytes>,`, F(None) = `~`, fields in this order."""
+    pre = audit_preimage("A#a1", 12, "0" * 64, None, "account:é", "job.submit", None, {"b": 1, "a": "x"}, TS)
+    assert pre == (b"16:arachne-audit-v2," b"4:A#a1," b"2:12," b"64:" + b"0" * 64 + b","
+                   b"~" b"10:account:\xc3\xa9," b"10:job.submit," b"~" b'15:{"a":"x","b":1},'
+                   b"27:2026-11-13T10:30:00.000000Z,")
+    import hashlib
+    assert audit_hash("A#a1", 12, "0" * 64, None, "account:é", "job.submit", None, {"b": 1, "a": "x"}, TS) == \
+        hashlib.sha256(pre).hexdigest()
+
+
+def test_field_boundary_shifts_change_the_hash():
+    """Under the v1 plain concatenation these pairs had the same preimage; length prefixes separate them."""
+    g = "0" * 64
+    naive = lambda *fs: "".join(f or "" for f in fs)  # noqa: E731 - the v1 construction, for the collision proof
+    assert naive(g, "t", "ab", "c", "r", TS) == naive(g, "t", "a", "bc", "r", TS)
+    assert audit_hash("T#t", 1, g, "t", "ab", "c", "r", None, TS) != audit_hash("T#t", 1, g, "t", "a", "bc", "r", None, TS)
+    # actor/action against tenant and resource, and the chain name against seq
+    assert audit_hash("SYS", 1, g, "tx", "y", "z", None, None, TS) != audit_hash("SYS", 1, g, "t", "xy", "z", None, None, TS)
+    assert audit_hash("SYS", 1, g, None, "x", "yz", None, None, TS) != audit_hash("SYS", 1, g, None, "x", "y", "z", None, TS)
+    assert naive("A#a1", "23") == naive("A#a12", "3")
+    assert audit_hash("A#a1", 23, g, None, "x", "y", None, None, TS) != audit_hash("A#a12", 3, g, None, "x", "y", None,
+                                                                                     None, TS)
+
+
+def test_hash_binds_position_and_chain():
+    g = "0" * 64
+    h = audit_hash("T#t", 1, g, "t", "x", "y", None, None, TS)
+    assert audit_hash("T#t", 2, g, "t", "x", "y", None, None, TS) != h
+    assert audit_hash("T#u", 1, g, "t", "x", "y", None, None, TS) != h
 
 
 # append ---------------------------------------------------------------------------------------------------------------
@@ -104,7 +149,7 @@ def test_append_increments_seq_and_links_hash(store):
     assert log.append(chain, t, "account:a", "pr.open", "j1") == 2
     e1, e2 = _entry(store, chain, 1), _entry(store, chain, 2)
     assert e1["prev_hash"] == GENESIS
-    assert e1["hash"] == audit_hash(GENESIS, t, "account:a", "job.submit", "j1", {"x": 1.5}, e1["ts"])
+    assert e1["hash"] == audit_hash(chain, 1, GENESIS, t, "account:a", "job.submit", "j1", {"x": 1.5}, e1["ts"])
     assert e2["prev_hash"] == e1["hash"]
     head = store.items.get(keys.chain_head_key(chain))
     assert int(head["seq"]) == 2 and head["hash"] == e2["hash"]
@@ -182,7 +227,7 @@ def test_tampered_seq_attribute_detected(store):
     log, chain = _log(store), chain_for(t, None)
     for i in range(3):
         log.append(chain, t, "x", f"a{i}")
-    _rewrite(store, chain, 2, seq=7)  # seq is not hashed: its key position is what verify checks
+    _rewrite(store, chain, 2, seq=7)  # the hash binds the key position; the attribute must agree with it
     assert log.verify(chain) == 2
 
 
@@ -202,6 +247,46 @@ def test_self_consistent_forgery_breaks_the_next_link(store):
         log.append(chain, t, "x", f"a{i}")
     _relink(store, chain, 2, t, "x", "forged", None, None)
     assert log.verify(chain) == 3
+
+
+def test_entry_hashed_for_another_position_fails_verify(store):
+    """Entry 2 forged with the right prev link and seq attribute but hashed as seq 1: only the position binding
+    catches it (under v1 it was indistinguishable from a genuine entry)."""
+    t = _t()
+    log, chain = _log(store), chain_for(t, None)
+    for i in range(2):
+        log.append(chain, t, "x", f"a{i}")
+    _relink(store, chain, 2, t, "x", "a1", None, None)
+    assert log.verify(chain) == 0  # the forging helper itself yields a valid entry at its true position
+    _relink(store, chain, 2, t, "x", "a1", None, None, hash_seq=1)
+    assert log.verify(chain) == 2
+
+
+def test_entry_moved_to_another_chain_fails_verify(store):
+    """Chain A's first entry, head and registry item copied verbatim into an empty chain B: under v1 B verified."""
+    a, b = f"A#{uuid.uuid4().hex[:10]}", f"A#{uuid.uuid4().hex[:10]}"
+    log = _log(store)
+    log.append(a, None, "account:x", "plan.change", "p", {"k": 1})
+    e1, head = dict(_entry(store, a, 1)), dict(store.items.get(keys.chain_head_key(a)))
+    for key, item in ((keys.audit_entry_key(b, 1), e1), (keys.chain_head_key(b), head),
+                      (keys.audit_chain_index_key(b), {"type": "audit_chain", "chain": b})):
+        item = {k: v for k, v in item.items() if k not in ("PK", "SK")}
+        store.items.write(Put(key, item))
+    assert log.head(b) == log.head(a)
+    assert log.verify(a) == 0
+    assert log.verify(b) == 1
+
+
+def test_empty_tenant_and_resource_round_trip(store):
+    """None and "" hash differently, so an explicit "" must survive the store for verify to recompute it."""
+    chain = f"A#{uuid.uuid4().hex[:10]}"
+    log = _log(store)
+    log.append(chain, "", "x", "y", "", None)
+    log.append(chain, None, "x", "y", None, None)
+    rows = log.entries(chain)
+    assert (rows[0]["tenant_id"], rows[0]["resource"]) == ("", "")
+    assert (rows[1]["tenant_id"], rows[1]["resource"]) == (None, None)
+    assert log.verify(chain) == 0
 
 
 def test_deleted_middle_entry_detected(store):

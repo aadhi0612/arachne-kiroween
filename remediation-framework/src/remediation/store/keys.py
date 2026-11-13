@@ -237,7 +237,10 @@ def audit_entry_key(chain: str, seq: int) -> ItemKey:
     return ItemKey("audit", f"CH#{chain}", f"E#{seq:012d}")
 
 
-AUDIT_CHAINS_PARTITION = "CHAINS"  # one registry item per chain, written with its first entry (no scan, no GSI)
+# One registry item `CHAINS/CH#<chain>` per chain, written only in its first-append transaction, so `chains()` can
+# enumerate chains without a scan or GSI (spec 1.2). The audit-append IAM role (Task 41) needs PutItem on
+# `PK = CHAINS` as well as on `CH#*`.
+AUDIT_CHAINS_PARTITION = "CHAINS"
 
 
 def audit_chain_index_key(chain: str) -> ItemKey:
