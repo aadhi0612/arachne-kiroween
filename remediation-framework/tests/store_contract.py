@@ -2983,6 +2983,9 @@ def test_sync_runs_last_by_status(store, hooks):
     s.record(src, "failed", {}, "boom")
     t["now"] = ST0 + dt.timedelta(hours=1)  # recorded late: older than the failure, newer than the first ok
     s.record(src, "ok", {}, None)
+    t["now"] = ST0 - dt.timedelta(hours=5)  # a stale run recorded last never moves the summary back
+    s.record(src, "ok", {}, None)
+    s.record(src, "failed", {}, "old")
     st = s.status(max_hours=48.0)
     assert st["configured"] is True and st["max_age_hours"] == 48.0
     mine = st["sources"][src]
