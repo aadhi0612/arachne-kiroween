@@ -101,3 +101,28 @@ Branch `feature/accounts-billing-scm-ui`. Code: `remediation-framework/src/remed
 
 The first commit picked up another agent's already-staged web-UI files. I soft-reset it and recommitted only the MCP
 paths with `git commit -- <paths>`. The other agent's staging is intact.
+
+## Cognito / plain OIDC tokens (sub + email, no account_id / tenant_id claims)
+
+- **Path:** the validator still checks signature, issuer, `aud` and expiry first. After that, a token that has
+  neither `account_id` nor `tenant_id` is resolved with the web login's own `AccountStore.sign_in(issuer, sub, email,
+  email_verified(claims), name)`. The provider is the issuer, the same one `BrowserAuth` uses, so it hits the same
+  identity row. Its tenant is the personal org via `SessionStore.principal(account_id, None)`, which is the browser
+  session default. Membership, role scopes, token scopes, metering, rate limits and RLS are unchanged from that point.
+- **Unchanged:** tokens that carry the claims behave exactly as before. A token with only one of the two claims is
+  still refused (401 or 403). `TokenValidator(require_tenant=False)` is opt-in and only `mcp_app` sets it. The API
+  validator and the OIDC client stay strict. Resolution is off when no `AccountStore` is passed (unmetered dev).
+- **Tests (`test_mcp_oidc_resolution.py`, 12):**
+  - wrong issuer, attacker key, web-client audience and expired tokens get 401, `sign_in` is never called and no
+    account is created
+  - an unverified email cannot create an account or link to an existing one
+  - the first call self-signs-up into an owner of a personal org, and a repeat call with the same sub reuses that
+    account
+  - a web-first account is linked by verified email and sees its own projects
+  - quota, cross-account `not_found`, token scopes, and a rate-limit bucket shared with claim tokens
+- **Open gap (infra, not code):** a real Cognito token still cannot reach this path.
+  - The ID token's `aud` is the web client id, not `MCP_AUDIENCE`, and it has no `scope`, so it would get no tools.
+  - The access token has no `aud` and no `email`.
+  - Making it work needs Cognito to issue an MCP-audience token that carries `email` and `mcp:*` scopes, for example
+    a resource server plus an access-token customisation. Relaxing the audience check or granting scopes implicitly
+    was deliberately not done.

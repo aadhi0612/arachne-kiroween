@@ -3,7 +3,9 @@
 - Signature via issuer JWKS (cached); alg allowlist (no 'none', no HS*).
 - `aud` MUST contain this resource's identifier => tokens minted for other services are rejected,
   and we NEVER forward an inbound token anywhere (no token passthrough): downstream calls use our own credentials.
-- Scopes come from `scope`; tenant from a configurable claim. Both are required.
+- Scopes come from `scope`; tenant from a configurable claim. Both are required, except that a validator built with
+  `require_tenant=False` (the MCP server only) accepts a token with no tenant claim: the caller must then resolve the
+  person and organisation itself (see mcp/server.py `authenticate`).
 - The person (for metering) comes from an optional, configurable account claim (a UUID).
 - `usage:admin` is an operator scope: it is only ever taken from bearer tokens, never mapped from an org role.
 """
@@ -42,9 +44,9 @@ class Principal:
 
 class TokenValidator:
     def __init__(self, issuer: str, audience: str, jwks_uri: str | None = None, jwks: dict | None = None,
-                 tenant_claim="tenant_id", leeway=10, jwks_ttl=300, account_claim="account_id"):
+                 tenant_claim="tenant_id", leeway=10, jwks_ttl=300, account_claim="account_id", require_tenant=True):
         self.issuer, self.audience, self.tenant_claim, self.leeway = issuer, audience, tenant_claim, leeway
-        self.account_claim = account_claim
+        self.account_claim, self.require_tenant = account_claim, require_tenant
         self._static = PyJWKSet.from_dict(jwks) if jwks else None
         self._client = PyJWKClient(jwks_uri, cache_keys=True, lifespan=jwks_ttl) if jwks_uri and not jwks else None
 
@@ -69,13 +71,13 @@ class TokenValidator:
         except jwt.InvalidAudienceError: raise AuthError("token audience does not match this resource")
         except jwt.PyJWTError as e: raise AuthError(f"invalid token: {type(e).__name__}")
         tenant = claims.get(self.tenant_claim)
-        if not tenant: raise AuthError("token has no tenant claim", 403, "insufficient_scope")
+        if not tenant and self.require_tenant: raise AuthError("token has no tenant claim", 403, "insufficient_scope")
         scopes = frozenset((claims.get("scope") or "").split())
         account = claims.get(self.account_claim)
         if account is not None:
             try: account = str(uuid.UUID(str(account)))
             except ValueError: raise AuthError("token has a malformed account claim")
-        return Principal(claims["sub"], str(tenant), scopes, claims, account)
+        return Principal(claims["sub"], str(tenant) if tenant else "", scopes, claims, account)
 
 
 def bearer_from_header(h: str | None) -> str:
