@@ -183,6 +183,46 @@ def test_bootstrap_selects_one_shared_store_from_the_setting(tmp_path):
     assert not unmetered.metered and unmetered.storage.bind(PreAuthScope()).backend == "memory"
 
 
+def test_prod_refuses_the_in_memory_store(tmp_path):
+    """Memory is per process and lost on restart: the API, worker and MCP processes would each hold their own ledger
+    and queue. Prod refuses to start on it; the dev/test profiles may use it."""
+    from remediation import bootstrap
+    from remediation.billing import ConfigError
+    (tmp_path / "account_identity_salt").write_text("s3cret-salt")
+    env = {"SECRET_PROVIDER": "file", "SECRETS_DIR": str(tmp_path), "REMEDIATION_STORE": "memory",
+           "LOCAL_SCM_DIR": str(tmp_path / "scm")}
+    for prod in ({**env, "PROFILE": "prod"}, env):                       # explicit prod, and unset (= prod)
+        with pytest.raises(ConfigError, match="memory"):
+            bootstrap.build_service(prod)
+    for profile in ("dev", "test", "testbed"):
+        assert bootstrap.build_service({**env, "PROFILE": profile}).storage.bind(PreAuthScope()).backend == "memory"
+
+
+def test_browser_login_needs_a_stable_salt_and_restarts_keep_the_same_person(tmp_path, db, pg_urls):
+    """No salt + browser login is refused in every profile (a per-process salt would make every restart sign the
+    same person up again). With the configured salt, two fresh service instances over the same durable store resolve
+    the returning person to the same account and the same allowance keys."""
+    from remediation import bootstrap
+    from remediation.billing import ConfigError
+    nosalt = tmp_path / "nosalt"
+    nosalt.mkdir()
+    login = {"OIDC_CLIENT_ID": "web", "PROFILE": "dev", "SECRET_PROVIDER": "file", "LOCAL_SCM_DIR": str(tmp_path / "scm")}
+    with pytest.raises(ConfigError, match="identity salt"):
+        bootstrap.build_service({**login, "SECRETS_DIR": str(nosalt), "REMEDIATION_STORE": "memory"})
+    sec = tmp_path / "sec"
+    sec.mkdir()
+    (sec / "account_identity_salt").write_text("restart-salt")
+    (sec / "database_url").write_text(pg_urls[1])
+    env = {**login, "SECRETS_DIR": str(sec), "REMEDIATION_STORE": "postgres"}
+    sub, email = uuid.uuid4().hex[:12], f"back-{uuid.uuid4().hex[:8]}@example.com"
+    seen = []
+    for _ in range(2):                                                   # two process starts
+        svc = bootstrap.build_service(env)
+        acct = svc.storage.bind(PreAuthScope()).accounts.sign_in("cognito", sub, email, True, "Back")
+        seen.append((acct.id, svc.storage.bind(SystemScope("probe")).ledger.keys_for(acct.id)))
+    assert seen[0] == seen[1]
+
+
 def test_worker_runs_job_on_memory_store(store, mirror, tmp_path, monkeypatch):
     monkeypatch.setenv("PROFILE", "test")
     ports = open_store("memory", salt=SALT, backoff_base=0)
@@ -450,6 +490,42 @@ def test_deleted_account_jobs_still_settle_by_the_stored_key(W):
     if W.items is not None:
         assert [reservation(W, org, j)["state"] for j in (released, rejected, verified)] == ["RELEASED", "RELEASED",
                                                                                             "CONSUMED"]
+
+
+def test_deleted_account_verified_job_is_held_by_the_stored_key(W):
+    """The worker's SUCCESS settle (mark_awaiting) for a person deleted while the job was queued: the hold is set
+    through the job's stored key (not keys_for, which is gone), so the use is kept for the approval hold age and the
+    later PR consumes it."""
+    org, b, a = org_with_member(W)
+    jid = submit(W, a, project(W, org, b.aid), tenant=org)
+    assert job_item(W, org, jid)["status"] == "queued"
+    W.acc.delete_account(a.aid)
+    assert drain(W, org, jid)["outcome"] == "verified"                       # Service._settle -> mark_awaiting
+    if W.items is not None:
+        r = reservation(W, org, jid)
+        assert (r["state"], r["awaiting_approval"]) == ("RESERVED", True)
+        # held for the approval hold age: a reaper with a zero job age and no keep list leaves it
+        W.ports.bind(SystemScope("reaper")).ledger.reap(keep=(), max_age=dt.timedelta(0))
+        assert reservation(W, org, jid)["state"] == "RESERVED"
+    W.svc.decide(org, jid, "open_pr", True, "b")
+    assert W.svc.open_pr(org, jid, "b", account_id=b.aid).created
+    assert trail(W, org, jid) == [("reserve", None), ("consume", None)]
+
+
+def test_find_affected_writes_the_inventory_the_advisory_fan_out_matches(W):
+    """Ruling 30 end to end: the dependencies find_affected reads from a real repo are indexed so that a real synced
+    advisory's package fans out to this project (without the inventory write the fan-out finds nothing)."""
+    if W.items is None:
+        pytest.skip("Postgres has no dependency inventory or advisory fan-out")
+    a = person(W)
+    pid = project(W, a.tenant, a.aid)
+    sysrepo = W.ports.bind(SystemScope("sync")).advisories
+    adv = W.svc.vulns.by_package("PyPI", "acme-yamlish")[0]
+    sysrepo.put(adv, dt.datetime.now(UTC))                                  # the sync writer's own keying
+    pkgs = [(af.ecosystem, af.name) for af in adv.affected]
+    assert all((a.tenant, pid) not in sysrepo.affected_tenants(e, n) for e, n in pkgs)
+    W.svc.find_affected(a.tenant, pid)
+    assert any((a.tenant, pid) in sysrepo.affected_tenants(e, n) for e, n in pkgs)
 
 
 def test_job_views_never_show_the_allowance_keys(W):
