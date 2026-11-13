@@ -1,0 +1,5 @@
+terraform.tfvars
+*.tfvars.json
+# Plan files embed planned values (incl. generated secrets) in plaintext.
+*.plan
+*.tfplan

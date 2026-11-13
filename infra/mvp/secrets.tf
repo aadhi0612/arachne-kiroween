@@ -1,15 +1,7 @@
 # The app reads secrets itself at runtime by NAME (SECRET_PROVIDER=aws -> GetSecretValue), expecting plain strings.
 # Values are generated here (never hardcoded). NOTE: they are stored in Terraform state -> state must be encrypted.
-resource "random_password" "db_app" {
-  length  = 32
-  special = false # embedded in a URL
-}
-
-resource "random_password" "db_owner" {
-  length  = 32
-  special = false
-}
-
+# DB credentials/URLs were removed with Aurora; the serverless (DynamoDB) backend will need its own IAM, not secrets.
+# NO CONSUMER YET: nothing in this module reads these until the new compute exists and is granted GetSecretValue.
 resource "random_password" "account_salt" {
   length = 48
 }
@@ -23,11 +15,7 @@ resource "random_password" "billing_webhook" {
 }
 
 locals {
-  db_host = aws_rds_cluster.pg.endpoint
-  db_name = aws_rds_cluster.pg.database_name
   secret_values = {
-    database_url          = "postgresql+psycopg://rem_app:${random_password.db_app.result}@${local.db_host}:5432/${local.db_name}"
-    database_owner_url    = "postgresql+psycopg://rem_owner:${random_password.db_owner.result}@${local.db_host}:5432/${local.db_name}"
     account_identity_salt = random_password.account_salt.result
     session_state_key     = random_password.session_state_key.result
     # Cognito app-client secret, read by bootstrap.build_browser_auth via OIDC_CLIENT_SECRET_NAME.
