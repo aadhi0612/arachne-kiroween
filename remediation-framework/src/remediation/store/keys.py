@@ -237,6 +237,13 @@ def audit_entry_key(chain: str, seq: int) -> ItemKey:
     return ItemKey("audit", f"CH#{chain}", f"E#{seq:012d}")
 
 
+AUDIT_CHAINS_PARTITION = "CHAINS"  # one registry item per chain, written with its first entry (no scan, no GSI)
+
+
+def audit_chain_index_key(chain: str) -> ItemKey:
+    return ItemKey("audit", AUDIT_CHAINS_PARTITION, f"CH#{chain}")
+
+
 # advisories ---------------------------------------------------------------------------------------------------------
 def advisory_package_key(eco: str, name: str, advisory_id: str) -> ItemKey:
     return ItemKey("advisories", f"PKG#{eco}#{name}", f"ADV#{advisory_id}")

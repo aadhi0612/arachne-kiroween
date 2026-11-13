@@ -19,6 +19,7 @@ from remediation.metering.ledger import Ledger
 from remediation.queue import Queue
 from remediation.store.errors import ScopeViolation
 from remediation.store.factory import Repos
+from remediation.store.item.audit import SYSTEM_CHAIN, check_append_args, check_chain_call
 from remediation.store.item.billing import (
     FREE_PLAN,
     GRACE,
@@ -544,6 +545,27 @@ class PgBillingRepo:
                                   {"k": idempotency_key, "a": aid, "q": qty}).scalar())
 
 
+class PgAuditLog:
+    """AuditLog over today's `audit_append` / `audit_verify`: one global chain, so every chain argument maps to it
+    (scope still checked per chain, as on items). `append` returns the global row id; `verify` checks the whole log."""
+
+    def __init__(self, db, scope: Scope):
+        self._db, self.scope = db, scope
+
+    def append(self, chain, tenant_id, actor, action, resource=None, detail=None) -> int:
+        check_chain_call(self.scope, chain)
+        check_append_args(chain, tenant_id)
+        return self._db.audit(tenant_id, actor, action, resource, detail)
+
+    def verify(self, chain) -> int:
+        check_chain_call(self.scope, chain)
+        return self._db.audit_verify()
+
+    def chains(self) -> list[str]:
+        require_system(self.scope)
+        return [SYSTEM_CHAIN]
+
+
 class PostgresStore:
     def __init__(self, db, salt: bytes, clock: Callable[[], dt.datetime] | None = None):
         self.db, self.salt, self.clock = db, salt, clock
@@ -565,4 +587,5 @@ class PostgresStore:
             approvals=PgApprovalRepo(self.db, scope),
             plans=PgPlanRepo(self.db, scope),
             billing=PgBillingRepo(self.db, scope, self.clock),
+            audit=PgAuditLog(self.db, scope),
         )
