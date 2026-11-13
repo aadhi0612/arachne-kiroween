@@ -62,6 +62,13 @@ def _norm_eco(e: str) -> str:
     return {"pypi": "PyPI", "npm": "npm", "maven": "Maven", "crates.io": "crates.io", "packagist": "Packagist"}.get(e.lower(), e)
 
 
+def package_key(ecosystem: str, name: str) -> tuple[str, str]:
+    """(ecosystem, name) as every store key spells a package: the one normalisation shared by the advisory sync writer
+    and the dependency inventory, so an inventory entry and an advisory of the same package always meet."""
+    e = _norm_eco(ecosystem or "")
+    return e, norm_name(e, name or "")
+
+
 def affected_ranges(af: Affected, version: str) -> Optional[dict]:
     """Return {'fixed': str|None} if version is inside any affected range, else None."""
     eco = af.ecosystem

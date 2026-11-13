@@ -1,4 +1,5 @@
-"""Server-side browser sessions and the session -> Principal mapping.
+"""Server-side browser sessions and the session -> Principal mapping: the Postgres implementation of the SessionRepo
+port (wrapped by store.postgres.PgSessionRepo); the web login reaches it only through `store.bind(scope).sessions`.
 
 The raw session id lives only in the `__Host-sid` cookie; the `sessions` table stores its SHA-256 hash. Lookup and
 revocation happen before the person is known, so they go through the SECURITY DEFINER functions `session_lookup` /

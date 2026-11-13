@@ -1,23 +1,24 @@
 """Billing service: checkout, and applying provider webhook events to the person's subscription and plan.
 
-Events are recorded in the inbox first (committed on its own) and applied in a second transaction that also marks them
-processed, so a crash between the two is retried by the provider instead of lost. A person's events serialise on an
-advisory lock and apply only when strictly newer by (provider event time, event id); stale or replayed ones change
-nothing. The plan in `account_plans` follows the subscription:
+Every read and write goes through the storage ports (`BillingService(store, provider)`): the person's own scope for
+checkout and portal reads, SystemScope for what the webhook and the sweep do (the BillingRepo writes are system only).
+Events are recorded in the inbox first and applied in a second step that also marks them processed, so a crash between
+the two is retried by the provider instead of lost. A person's events apply only when strictly newer by (provider
+event time, event id); stale or replayed ones change nothing (the repo serialises them: an advisory lock on Postgres,
+version conditions on items). The person's plan follows the subscription:
 active/trialing -> the plan; past_due -> the plan until a 7-day grace ends; canceled -> the plan until the period end;
 afterwards Hatchling. `sweep` performs the time-based reversions (the worker calls it periodically).
+Audit events about a person carry `account_id`, so on the item backends they land on that person's chain.
 """
 from __future__ import annotations
-import json
 import logging
 import uuid
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from typing import Callable
 
-from sqlalchemy import text
-from sqlalchemy.exc import IntegrityError
-
+from ..store.item.billing import UnknownAccountOrPlan
+from ..store.scopes import PersonScope, SystemScope
 from .provider import BillingEvent, CheckoutSession
 
 log = logging.getLogger(__name__)
@@ -41,63 +42,56 @@ def _utcnow() -> datetime:
 
 
 class BillingService:
-    def __init__(self, db, provider, ledger=None, clock: Callable[[], datetime] = _utcnow):
-        self.db, self.provider, self.ledger, self.clock = db, provider, ledger, clock
+    def __init__(self, store, provider, clock: Callable[[], datetime] = _utcnow):
+        self.store, self.provider, self.clock = store, provider, clock
 
     @property
     def enabled(self) -> bool:
         return self.provider.name != "none"
 
+    def _system(self):
+        return self.store.bind(SystemScope("billing"))
+
+    def _audit(self, actor: str, action: str, resource: str, detail: dict, account_id: str | None = None) -> None:
+        self.store.audit(None, actor, action, resource, detail, account_id=account_id)
+
     # -- customer-facing ----------------------------------------------------------------------------------------
     def checkout(self, account_id: str, plan_code: str, urls: CheckoutUrls) -> CheckoutSession:
         aid = str(account_id)
-        with self.db.account(aid) as c:
-            plan = c.execute(text("SELECT code FROM plans WHERE code = :c AND code <> :f"),
-                             {"c": plan_code, "f": FREE_PLAN}).first()
-            email = c.execute(text("SELECT email FROM accounts WHERE id = :a"), {"a": aid}).scalar()
-        if plan is None: raise UnknownPlan(plan_code)
-        self._ensure_customer(aid, email)
+        mine = self.store.bind(PersonScope(aid))
+        plan = mine.plans.get(plan_code) if isinstance(plan_code, str) and plan_code and "#" not in plan_code else None
+        if plan is None or plan_code == FREE_PLAN: raise UnknownPlan(plan_code)
+        self._ensure_customer(aid, mine.accounts.get(aid).email)
         s = self.provider.start_checkout(aid, plan_code, urls.success, urls.cancel)
-        self.db.audit(None, f"account:{aid}", "billing.checkout_started", aid, {"plan": plan_code, "provider": self.provider.name})
+        self._audit(f"account:{aid}", "billing.checkout_started", aid, {"plan": plan_code, "provider": self.provider.name},
+                    account_id=aid)
         return s
 
     def portal(self, account_id: str, return_url: str) -> str:
         aid = str(account_id)
-        with self.db.account(aid) as c:
-            email = c.execute(text("SELECT email FROM accounts WHERE id = :a"), {"a": aid}).scalar()
-        self._ensure_customer(aid, email)
+        self._ensure_customer(aid, self.store.bind(PersonScope(aid)).accounts.get(aid).email)
         return self.provider.portal_url(aid, return_url)
 
     def _ensure_customer(self, aid: str, email: str | None) -> None:
-        with self.db.account(aid) as c:
-            have = c.execute(text("SELECT 1 FROM billing_customers WHERE account_id = :a"), {"a": aid}).first()
-        if have: return
+        if self.store.bind(PersonScope(aid)).billing.get_customer(aid): return
         cid = self.provider.create_customer(aid, email or "")
-        with self.db.system() as c:
-            c.execute(text("SELECT billing_upsert_customer(CAST(:a AS uuid), :p, :c)"),
-                      {"a": aid, "p": self.provider.name, "c": cid})
+        self._system().billing.put_customer(aid, self.provider.name, cid)
 
     # -- webhooks -----------------------------------------------------------------------------------------------
     def apply_event(self, event: BillingEvent) -> None:
-        payload = json.dumps({"id": event.id, "type": event.type, "account_id": event.account_id, "plan_code": event.plan_code,
-                              "status": event.status, "period_end": event.period_end.isoformat() if event.period_end else None,
-                              "occurred_at": event.occurred_at.isoformat() if isinstance(event.occurred_at, datetime) else None})
-        prov = self.provider.name
-        with self.db.system() as c:
-            todo = c.execute(text("SELECT billing_record_event(:p, :e, CAST(:d AS jsonb))"),
-                             {"p": prov, "e": event.id, "d": payload}).scalar()
+        payload = {"id": event.id, "type": event.type, "account_id": event.account_id, "plan_code": event.plan_code,
+                   "status": event.status, "period_end": event.period_end.isoformat() if event.period_end else None,
+                   "occurred_at": event.occurred_at.isoformat() if isinstance(event.occurred_at, datetime) else None}
+        todo = self._system().billing.record_event(self.provider.name, event.id, payload, self.clock())
         if not todo: return            # already processed: a duplicate delivery
         try:
             self._process(event)
-        except IntegrityError as e:
-            if getattr(getattr(e, "orig", None), "sqlstate", None) != "23503": raise
+        except UnknownAccountOrPlan:
             self._ignore(event, "unknown_account_or_plan")      # permanent: retrying cannot help
-            return
 
     def _ignore(self, event: BillingEvent, reason: str) -> None:
-        with self.db.system() as c:
-            c.execute(text("SELECT billing_mark_event_processed(:p, :e)"), {"p": self.provider.name, "e": event.id})
-        self.db.audit(None, f"billing:{self.provider.name}", "billing.event_ignored", event.id, {"reason": reason})
+        self._system().billing.mark_processed(self.provider.name, event.id, self.clock())
+        self._audit(f"billing:{self.provider.name}", "billing.event_ignored", event.id, {"reason": reason})
 
     def _process(self, event: BillingEvent) -> None:
         try: aid = str(uuid.UUID(event.account_id))
@@ -106,28 +100,22 @@ class BillingService:
         if status not in _STATUSES: return self._ignore(event, "bad_status")
         ts = event.occurred_at          # the provider's own event time, never the arrival time: a retry keeps its original
         if not isinstance(ts, datetime) or ts.tzinfo is None: return self._ignore(event, "missing_event_time")
-        now = self.clock()
-        with self.db.system() as c:
-            cur = c.execute(text("SELECT * FROM billing_subscription_lock(CAST(:a AS uuid))"), {"a": aid}).mappings().first()
-            plan = event.plan_code or (cur["plan_code"] if cur else FREE_PLAN)
-            period_end = event.period_end or (cur["current_period_end"] if cur else None)
-            grace = None
-            if status == "past_due":
-                grace = cur["grace_until"] if cur and cur["status"] == "past_due" and cur["grace_until"] else ts + GRACE
-            applied = c.execute(text("SELECT billing_apply_subscription(CAST(:a AS uuid), :p, :s, :pe, :sub, :ts, :eid, :g)"),
-                                {"a": aid, "p": plan, "s": status, "pe": period_end, "sub": None, "ts": ts, "eid": event.id,
-                                 "g": grace}).scalar()
-            effective = plan if _entitled(status, period_end, grace, now) else FREE_PLAN
-            if applied:
-                c.execute(text("SELECT billing_set_plan(CAST(:a AS uuid), :p)"), {"a": aid, "p": effective})
-            c.execute(text("SELECT billing_mark_event_processed(:p, :e)"), {"p": self.provider.name, "e": event.id})
-        if applied:
-            self.db.audit(None, f"billing:{self.provider.name}", "billing.subscription_changed", aid,
-                          {"event": event.id, "status": status, "plan": plan, "effective_plan": effective})
+        now, decided = self.clock(), {}
+
+        def effective(merged: dict) -> str:
+            eff = merged["plan_code"] if _entitled(merged["status"], merged["current_period_end"],
+                                                   merged["grace_until"], now) else FREE_PLAN
+            decided.update(plan=merged["plan_code"], effective=eff)
+            return eff
+
+        result = self._system().billing.apply_subscription(aid, self.provider.name, event.id, ts, event.plan_code,
+                                                           status, event.period_end, effective, grace=GRACE)
+        actor = f"billing:{self.provider.name}"
+        if result == "applied":
+            self._audit(actor, "billing.subscription_changed", aid, {"event": event.id, "status": status,
+                        "plan": decided["plan"], "effective_plan": decided["effective"]}, account_id=aid)
         else:
-            reason = "duplicate" if cur and cur["last_event_id"] == event.id else "stale"
-            self.db.audit(None, f"billing:{self.provider.name}", "billing.event_ignored", aid,
-                          {"event": event.id, "reason": reason})
+            self._audit(actor, "billing.event_ignored", aid, {"event": event.id, "reason": result}, account_id=aid)
 
     def report_overage(self, account_id: str, job_id: str) -> None:
         """Tell the provider about one metered overage use (idempotent by job); never raises into the caller."""
@@ -139,11 +127,9 @@ class BillingService:
 
     def sweep(self, now: datetime | None = None) -> int:
         """Revert people whose grace or paid period has run out to Hatchling. Returns how many changed."""
-        with self.db.system() as c:
-            ids = [str(r[0]) for r in c.execute(text("SELECT billing_expire(:n)"), {"n": now or self.clock()})]
-        for aid in ids:
-            self.db.audit(None, f"billing:{self.provider.name}", "billing.plan_expired", aid, {"plan": FREE_PLAN})
-        return len(ids)
+        def expired(aid: str) -> None:
+            self._audit(f"billing:{self.provider.name}", "billing.plan_expired", aid, {"plan": FREE_PLAN}, account_id=aid)
+        return self._system().billing.expire(now or self.clock(), on_expired=expired)
 
 
 def overage_allowed(status: str) -> bool:

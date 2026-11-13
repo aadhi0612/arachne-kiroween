@@ -21,6 +21,7 @@ from remediation.store.item.accounts import iso
 from remediation.store.item.jobs import _failed, _parse, retrying
 from remediation.store.items import Check, Exists, ItemStore, NotExists, Put, Set, Update
 from remediation.store.scopes import Scope, as_id, check_tenant_data_call
+from remediation.vulndb.models import package_key
 
 SEVERITY_RANK = {"CRITICAL": 4, "HIGH": 3, "MODERATE": 2, "MEDIUM": 2, "LOW": 1, "UNKNOWN": 0}
 MAX_LIST = 1000
@@ -78,7 +79,11 @@ class ItemFindingRepo:
         retrying(attempt)
 
     def upsert_inventory(self, tenant_id, project_id, eco, name, version) -> None:
+        """Ecosystem and name are stored normalised exactly as the advisory sync writer keys packages
+        (vulndb.models.package_key), so the advisory fan-out (`DEP#<eco>#<name>`) finds every spelling."""
         t, p = as_id(tenant_id), as_id(project_id)
+        if isinstance(eco, str) and isinstance(name, str):
+            eco, name = package_key(eco, name)
         check_tenant_data_call(self.scope, t, p, eco, name)  # version is an attribute, not a key part
         try:
             self.items.transact([

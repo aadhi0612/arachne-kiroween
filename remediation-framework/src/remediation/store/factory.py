@@ -76,6 +76,9 @@ def open_store(backend: str | None = None, **cfg) -> Store:
       postgres: db (remediation.db.Database) or url; salt (bytes); clock (optional)
       memory:   salt; clock; items (optional MemoryItemStore); audit (optional event sink); blobs (optional BlobStore)
       dynamodb: salt; env; client (a boto3 DynamoDB client) or endpoint_url / region; clock; audit; blobs
+    Every backend also takes `session_ttl` (seconds, default accounts.sessions.DEFAULT_TTL_SECONDS). The store's
+    `.audit` is the flat audit callable of the legacy `db.audit` shape (plus `account_id=` / `chain=`): on the item
+    backends it defaults to the durable per-chain AuditSink over the same ItemStore, never an in-process recorder.
     """
     backend = backend or os.environ.get("REMEDIATION_STORE") or "postgres"
     if backend not in BACKENDS:
@@ -88,7 +91,7 @@ def open_store(backend: str | None = None, **cfg) -> Store:
         if db is None:
             from remediation.db import Database
             db = Database(cfg["url"])
-        return PostgresStore(db, cfg["salt"], clock=cfg.get("clock"))
+        return PostgresStore(db, cfg["salt"], clock=cfg.get("clock"), **_ttl(cfg))
     from remediation.store.item import ItemBackedStore
     if backend == "memory":
         from remediation.store.memory_items import MemoryItemStore
@@ -96,8 +99,16 @@ def open_store(backend: str | None = None, **cfg) -> Store:
     else:
         items = open_dynamo_items(cfg["env"], client=cfg.get("client"), region=cfg.get("region"),
                                   endpoint_url=cfg.get("endpoint_url"))
-    return ItemBackedStore(items, cfg["salt"], backend=backend, clock=cfg.get("clock"), audit=cfg.get("audit"),
-                           blobs=cfg.get("blobs"))
+    audit = cfg.get("audit")
+    if audit is None:
+        from remediation.store.item.audit import AuditSink
+        audit = AuditSink(items, cfg.get("clock"))
+    return ItemBackedStore(items, cfg["salt"], backend=backend, clock=cfg.get("clock"), audit=audit,
+                           blobs=cfg.get("blobs"), **_ttl(cfg))
+
+
+def _ttl(cfg: dict) -> dict:
+    return {"session_ttl": int(cfg["session_ttl"])} if cfg.get("session_ttl") is not None else {}
 
 
 def open_dynamo_items(env: str, *, client=None, region: str | None = None, endpoint_url: str | None = None):

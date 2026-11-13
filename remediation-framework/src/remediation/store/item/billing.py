@@ -238,6 +238,13 @@ class ItemBillingRepo:
         item = self.items.get(keys.billing_customer_key(aid))
         return item["provider_customer_id"] if item else None
 
+    def subscription(self, account_id: str) -> dict | None:
+        """The person's subscription ({plan_code, status, current_period_end, grace_until}) or None (Entitlements'
+        "paying" read: the ledger's own overage condition reads the same item)."""
+        aid = str(account_id)
+        check_billing_call(self.scope, "subscription", aid)
+        return self._sub_view(self.items.get(keys.subscription_key(aid)))
+
     def put_customer(self, account_id: str, provider: str, provider_customer_id: str) -> None:
         """billing_upsert_customer: one customer per person, replaced on a later call."""
         aid = str(account_id)

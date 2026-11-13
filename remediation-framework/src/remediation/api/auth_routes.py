@@ -5,8 +5,10 @@
   The cookie is SameSite=Lax because the IdP -> callback hop is a top-level cross-site GET.
 - `GET /auth/callback` checks state (constant time) against that cookie, exchanges the code (with the verifier) at
   the IdP, verifies the ID token (JWKS signature, ALGS allowlist, iss, aud/azp, exp, iat, nonce), signs the person in
-  through AccountStore, creates a session and sets `__Host-sid` (HttpOnly, Secure, SameSite=Lax, Path=/; the raw id
-  only ever lives in the cookie, the DB keeps its SHA-256). Every failure is a 400 and clears the state cookie.
+  through the AccountRepo port, creates a session and sets `__Host-sid` (HttpOnly, Secure, SameSite=Lax, Path=/; the
+  raw id only ever lives in the cookie, the store keeps its SHA-256). Every failure is a 400 and clears the state cookie.
+- Storage: `BrowserAuth.store` is a `remediation.store` Store. Sign-in, session lookup and revocation bind the
+  pre-auth scope (the person is not known yet); everything after that binds the signed-in person's own scope.
 - Account-takeover guard: email_verified is passed as True only when the ID token asserts it (boolean true or the
   string "true"); otherwise sign-in is refused. For GitHub federation through the real IdP (Cognito), the IdP must be
   configured to assert email_verified only for emails GitHub reports as verified.
@@ -36,9 +38,10 @@ from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from fastapi.responses import JSONResponse, RedirectResponse
 
-from ..accounts.sessions import SessionStore, Session
-from ..accounts.store import AccountError, AccountStore, SignInRefused
+from ..accounts.sessions import Session
+from ..accounts.store import AccountError, SignInRefused
 from ..auth import ALGS, AuthError, Principal, TokenValidator
+from ..store.scopes import PersonScope, PreAuthScope
 
 SESSION_COOKIE = "__Host-sid"
 STATE_COOKIE = "__Host-oidc"
@@ -168,19 +171,29 @@ class OIDCClient:
 @dataclass
 class BrowserAuth:
     oidc: OIDCClient
-    sessions: SessionStore
-    accounts: AccountStore
+    store: object                     # remediation.store Store (accounts, sessions, ledger ports)
     state_key: bytes                  # 32 bytes, AES-256-GCM key for the login-state cookie
     cookie_secure: bool = True
     limiter: RateLimiter = field(default_factory=RateLimiter)
-    provider: str | None = None       # identity provider name for AccountStore; defaults to the issuer
+    provider: str | None = None       # identity provider name for sign-in; defaults to the issuer
     after_login: str = "/app"
-    ledger: object | None = None      # metering Ledger: fills /auth/me "usage" when configured
+    metered: bool = False             # metering configured: fills /auth/me "usage"
 
     def __post_init__(self):
         if len(self.state_key) != 32:
             raise ValueError("state_key must be 32 bytes")
         self._aead = AESGCM(self.state_key)
+
+    # ---- ports, each bound to the narrowest scope
+    def preauth(self):
+        return self.store.bind(PreAuthScope())
+
+    def mine(self, account_id: str):
+        return self.store.bind(PersonScope(str(account_id)))
+
+    @property
+    def session_ttl(self) -> int:
+        return self.preauth().sessions.ttl_seconds
 
     # ---- login-state cookie
     def seal(self, data: dict) -> str:
@@ -206,7 +219,7 @@ class BrowserAuth:
 
     def session(self, request: Request) -> Session:
         raw = request.cookies.get(SESSION_COOKIE)
-        s = self.sessions.lookup(raw) if raw else None
+        s = self.preauth().sessions.lookup(raw) if raw else None
         if s is None:
             raise AuthError("no valid session")
         if request.method not in SAFE_METHODS and not _ct_equal(request.headers.get("x-csrf-token", ""), s.csrf_token):
@@ -215,7 +228,7 @@ class BrowserAuth:
 
     def principal(self, request: Request) -> Principal:
         s = self.session(request)
-        return self.sessions.principal(s.account_id, request.headers.get("x-tenant-id"))
+        return self.mine(s.account_id).sessions.principal(s.account_id, request.headers.get("x-tenant-id"))
 
 
 def _client_ip(request: Request) -> str:
@@ -258,20 +271,20 @@ def auth_router(b: BrowserAuth) -> APIRouter:
             b.limiter.record_failure(ip)
             return _fail(400, str(e))
         try:
-            acct = b.accounts.sign_in(b.provider or b.oidc.issuer, str(claims["sub"]), str(claims.get("email") or ""),
-                                      email_verified(claims), claims.get("name"))
+            acct = b.preauth().accounts.sign_in(b.provider or b.oidc.issuer, str(claims["sub"]),
+                                                str(claims.get("email") or ""), email_verified(claims), claims.get("name"))
         except SignInRefused as e:
             return _fail(403, str(e))
-        raw, _ = b.sessions.create(acct.id)
+        raw, _ = b.mine(acct.id).sessions.create(acct.id)
         resp = RedirectResponse(b.after_login, 303)
         resp.delete_cookie(STATE_COOKIE, **b._cookie_kw())
-        resp.set_cookie(SESSION_COOKIE, raw, max_age=max(b.sessions.ttl_seconds, 0), **b._cookie_kw())
+        resp.set_cookie(SESSION_COOKIE, raw, max_age=max(b.session_ttl, 0), **b._cookie_kw())
         return resp
 
     @r.post("/logout", status_code=204)
     def logout(request: Request):
         b.session(request)                      # valid session + CSRF required
-        b.sessions.revoke(request.cookies[SESSION_COOKIE])
+        b.preauth().sessions.revoke(request.cookies[SESSION_COOKIE])
         resp = Response(status_code=204)
         resp.delete_cookie(SESSION_COOKIE, **b._cookie_kw())
         return resp
@@ -279,13 +292,14 @@ def auth_router(b: BrowserAuth) -> APIRouter:
     @r.get("/me")
     def me(request: Request, response: Response):
         s = b.session(request)
+        mine = b.mine(s.account_id)
         try:
-            acct = b.accounts.get(s.account_id)
+            acct = mine.accounts.get(s.account_id)
         except AccountError:
             raise AuthError("no valid session")
         response.headers["x-csrf-token"] = s.csrf_token
         return {"account": {"id": acct.id, "email": acct.email, "display_name": acct.display_name},
-                "memberships": b.sessions.memberships(acct.id),
-                "usage": b.ledger.status(acct.id).to_dict() if b.ledger is not None else None}
+                "memberships": mine.sessions.memberships(acct.id),
+                "usage": mine.ledger.status(acct.id).to_dict() if b.metered else None}
 
     return r

@@ -1,9 +1,11 @@
 """Usage routes: the caller's own allowance, "request more uses", and the operator queue that grants or declines.
 
 - `GET /v1/usage` and `POST /v1/usage/requests` act only on the authenticated person (session, or a bearer token
-  carrying the account claim); there is no account parameter, so nobody can read or file for someone else.
+  carrying the account claim); there is no account parameter, so nobody can read or file for someone else. They use
+  the ledger port bound to that person's own scope (`request.app.state.store.bind(PersonScope(account))`).
 - `/v1/admin/usage/*` needs scope `usage:admin`, taken only from bearer tokens: an organisation role (session) never
-  grants it. Grants and declines are audited.
+  grants it. Only after that check is the ledger bound to SystemScope. Requests, grants and declines are audited by
+  the ledger itself (one event each, on every backend), never again here.
 - Entitlement refusals: quota codes are HTTP 402 with the ways forward, everything else is 403 `{"error": code}`.
 """
 from __future__ import annotations
@@ -16,6 +18,7 @@ from pydantic import BaseModel, Field
 from ..auth import USAGE_ADMIN, AuthError, Principal
 from ..metering.entitlements import Decision, refusal_body
 from ..metering.ledger import NoPendingRequest, RequestPending
+from ..store.scopes import PersonScope, SystemScope
 
 
 class UsageRequestIn(BaseModel):
@@ -32,12 +35,13 @@ def denied_response(d: Decision) -> JSONResponse:
     return JSONResponse(body, status)
 
 
-def usage_router(svc, authenticate: Callable[[Request], Principal]) -> APIRouter:
+def usage_router(authenticate: Callable[[Request], Principal]) -> APIRouter:
     r = APIRouter(prefix="/v1")
 
-    def ledger():
-        if svc.ledger is None: raise HTTPException(503, "metering is not configured")
-        return svc.ledger
+    def store(request: Request):
+        s = getattr(request.app.state, "store", None)
+        if s is None: raise HTTPException(503, "metering is not configured")
+        return s
 
     def person(request: Request) -> Principal:
         p = authenticate(request)
@@ -50,34 +54,36 @@ def usage_router(svc, authenticate: Callable[[Request], Principal]) -> APIRouter
             raise AuthError(f"missing scope: {USAGE_ADMIN}", 403, "insufficient_scope")
         return p
 
+    def mine(request: Request, p: Principal):
+        return store(request).bind(PersonScope(str(p.account_id))).ledger
+
+    def system(request: Request):
+        return store(request).bind(SystemScope("usage-admin")).ledger
+
     @r.get("/usage")
-    def usage(p: Principal = Depends(person)):
-        return ledger().status(p.account_id).to_dict()
+    def usage(request: Request, p: Principal = Depends(person)):
+        return mine(request, p).status(p.account_id).to_dict()
 
     @r.post("/usage/requests", status_code=201)
-    def request_more(body: UsageRequestIn, p: Principal = Depends(person)):
-        try: rid = ledger().request_more(p.account_id, body.message)
+    def request_more(request: Request, body: UsageRequestIn, p: Principal = Depends(person)):
+        try: rid = mine(request, p).request_more(p.account_id, body.message)
         except RequestPending: return JSONResponse({"error": "request_pending"}, 409)
-        svc.db.audit(None, p.sub, "usage.request", rid, {"account_id": p.account_id})
         return {"id": rid, "status": "pending"}
 
     @r.get("/admin/usage/requests")
-    def list_requests(status: str = "pending", p: Principal = Depends(admin)):
+    def list_requests(request: Request, status: str = "pending", p: Principal = Depends(admin)):
         if status not in ("pending", "granted", "declined"): raise HTTPException(422, "bad status")
-        return ledger().list_requests(status)
+        return system(request).list_requests(status)
 
     @r.post("/admin/usage/requests/{rid}/decide")
-    def decide(rid: str, body: UsageDecisionIn, p: Principal = Depends(admin)):
-        led = ledger()
-        req = next((x for x in led.list_requests("pending") if x["id"] == rid), None)
-        if req is None: raise HTTPException(404, "no pending request")
+    def decide(request: Request, rid: str, body: UsageDecisionIn, p: Principal = Depends(admin)):
+        led = system(request)
+        if not any(x["id"] == rid for x in led.list_requests("pending")): raise HTTPException(404, "no pending request")
         try:
             if body.decline: led.decline(rid, p.sub)
             elif body.granted_qty > 0: led.grant(rid, body.granted_qty, p.sub)
             else: raise HTTPException(422, "granted_qty must be positive unless declining")
         except NoPendingRequest: raise HTTPException(404, "no pending request")
-        action = "usage.decline" if body.decline else "usage.grant"
-        svc.db.audit(None, p.sub, action, rid, {"account_id": req["account_id"], "granted_qty": 0 if body.decline else body.granted_qty})
         return {"id": rid, "status": "declined" if body.decline else "granted"}
 
     return r

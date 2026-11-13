@@ -12,7 +12,7 @@ from collections.abc import Callable
 
 from sqlalchemy import text
 
-from remediation.accounts.sessions import Session, SessionStore
+from remediation.accounts.sessions import DEFAULT_TTL_SECONDS, Session, SessionStore
 from remediation.accounts.store import Account, AccountError, AccountStore, Forbidden
 from remediation.auth import Principal
 from remediation.metering.ledger import Ledger
@@ -33,9 +33,13 @@ from remediation.store.item.billing import (
 from remediation.store.item.projects import validate_settings
 from remediation.store.item.ratelimit import epoch_us, interval_us, utc_day, validate_limits
 from remediation.store.scopes import (
+    LEDGER_PERSON_METHODS,
+    LEDGER_SYSTEM_METHODS,
     Scope,
+    SystemScope,
     as_id,
     check_account_call,
+    check_ledger_call,
     check_billing_call,
     check_plan_call,
     check_rate_limit_call,
@@ -241,10 +245,6 @@ class PgRateLimiter:
 Rule = Callable[[Scope, dict], None]
 
 
-def _person(arg: str) -> Rule:
-    return lambda scope, a: require_person(scope, str(a[arg]), system=True)
-
-
 def _tenant(arg: str) -> Rule:
     return lambda scope, a: require_tenant(scope, str(a[arg]), system=True)
 
@@ -275,11 +275,17 @@ class Scoped:
         return call
 
 
-LEDGER_RULES: dict[str, Rule] = {
-    **{m: _person("account_id") for m in ("keys_for", "reserve", "transfer", "consume", "is_overage", "release",
-                                          "mark_awaiting", "status", "request_more")},
-    **{m: _system for m in ("reap", "list_requests", "grant", "decline")},
-}
+def _ledger(method: str) -> Rule:
+    """store.scopes.check_ledger_call, as the item ledger applies it (ids that could reach another key are refused)."""
+    if method in LEDGER_SYSTEM_METHODS:
+        return lambda scope, a: check_ledger_call(scope, method)
+    return lambda scope, a: check_ledger_call(scope, method, *(as_id(a[k]) for k in
+                                                                ("account_id", "job_id", "old_job_id", "new_job_id")
+                                                                if k in a))
+
+
+LEDGER_RULES: dict[str, Rule] = {m: _ledger(m) for m in (*LEDGER_PERSON_METHODS, *LEDGER_SYSTEM_METHODS)
+                                 if m != "reserve_ops"}
 QUEUE_RULES: dict[str, Rule] = {
     **{m: _tenant("tenant_id") for m in ("enqueue", "find", "claim_specific", "heartbeat", "complete", "fail", "get",
                                          "list", "event", "events")},
@@ -290,10 +296,13 @@ QUEUE_RULES: dict[str, Rule] = {
 class PgLedger(Scoped):
     """UsageLedger over Ledger (scope rules as LEDGER_RULES). The settles also take the item backend's `email_key`
     (the key stored on the job, Ruling 23) and ignore it: the SQL functions find the reservation by job id, so they
-    never depended on the live profile."""
+    never depended on the live profile. As the item ledger does, request_more / grant / decline write their own audit
+    event (actions usage.request / usage.grant / usage.decline, detail account_id + granted_qty), so callers never
+    audit them a second time (Ruling 26)."""
 
-    def __init__(self, ledger: Ledger, scope: Scope):
+    def __init__(self, ledger: Ledger, scope: Scope, audit: Callable | None = None):
         super().__init__(ledger, scope, LEDGER_RULES)
+        self._audit = audit or (lambda *a, **k: None)
 
     def consume(self, account_id, job_id, now=None, *, email_key=None) -> bool:
         return self.__getattr__("consume")(account_id, job_id, now)
@@ -306,6 +315,35 @@ class PgLedger(Scoped):
 
     def is_overage(self, account_id, job_id, *, email_key=None) -> bool:
         return self.__getattr__("is_overage")(account_id, job_id)
+
+    def request_more(self, account_id, message) -> str:
+        rid = self.__getattr__("request_more")(account_id, message)
+        aid = str(account_id)
+        self._audit(None, f"account:{aid}", "usage.request", rid, {"account_id": aid}, account_id=aid)
+        return rid
+
+    def _pending_requester(self, rid: str) -> str | None:
+        """The person who filed pending request `rid` (read before deciding it, as the legacy route did)."""
+        try:
+            uuid.UUID(rid)
+        except ValueError:
+            return None
+        with self._t.db.system() as c:
+            r = c.execute(text("SELECT account_id FROM usage_request_list('pending') WHERE id = CAST(:r AS uuid)"),
+                          {"r": rid}).first()
+        return str(r[0]) if r else None
+
+    def grant(self, request_id, qty, admin, now=None) -> None:
+        rid = str(request_id)
+        aid = self._pending_requester(rid) if isinstance(self._scope, SystemScope) else None
+        self.__getattr__("grant")(request_id, qty, admin, now)
+        self._audit(None, admin, "usage.grant", rid, {"account_id": aid, "granted_qty": qty}, account_id=aid)
+
+    def decline(self, request_id, admin) -> None:
+        rid = str(request_id)
+        aid = self._pending_requester(rid) if isinstance(self._scope, SystemScope) else None
+        self.__getattr__("decline")(request_id, admin)
+        self._audit(None, admin, "usage.decline", rid, {"account_id": aid, "granted_qty": 0}, account_id=aid)
 
 
 class PgJobQueue(Scoped):
@@ -464,6 +502,14 @@ class PgBillingRepo:
         with self._db.account(aid) as c:
             return c.execute(text("SELECT provider_customer_id FROM billing_customers WHERE account_id = :a"),
                              {"a": aid}).scalar()
+
+    def subscription(self, account_id: str) -> dict | None:
+        aid = str(account_id)
+        check_billing_call(self.scope, "subscription", aid)
+        with self._db.account(aid) as c:
+            r = c.execute(text("SELECT plan_code, status, current_period_end, grace_until FROM subscriptions "
+                               "WHERE account_id = :a"), {"a": aid}).mappings().first()
+        return dict(r) if r else None
 
     def put_customer(self, account_id: str, provider: str, provider_customer_id: str) -> None:
         aid = str(account_id)
@@ -759,11 +805,25 @@ class PgWebhookDeliveryRepo:
                                   "ON CONFLICT DO NOTHING"), {"t": str(tenant_id), "d": str(delivery_id)}).rowcount == 1
 
 
+class PgAuditSink:
+    """The flat audit callable of the Postgres backend, in AuditSink's shape (`tenant_id, actor, action, resource=None,
+    detail=None, *, account_id=None, chain=None`). Postgres keeps one global chain, so `account_id` / `chain` (which
+    pick the per-person chain on items) are accepted and ignored."""
+
+    def __init__(self, db):
+        self._db = db
+
+    def __call__(self, tenant_id, actor, action, resource=None, detail=None, *, account_id=None, chain=None) -> int:
+        return self._db.audit(tenant_id, actor, action, resource, detail)
+
+
 class PostgresStore:
-    def __init__(self, db, salt: bytes, clock: Callable[[], dt.datetime] | None = None):
+    def __init__(self, db, salt: bytes, clock: Callable[[], dt.datetime] | None = None,
+                 session_ttl: int = DEFAULT_TTL_SECONDS):
         self.db, self.salt, self.clock = db, salt, clock
+        self.audit = PgAuditSink(db)
         self._accounts = AccountStore(db, salt, clock)
-        self._sessions = SessionStore(db, clock=clock)
+        self._sessions = SessionStore(db, session_ttl, clock=clock)
         self._ledger = Ledger(db, salt)
         self._queue = Queue(db)
         self._limiter = InProcessRateLimiter(clock)
@@ -775,7 +835,7 @@ class PostgresStore:
             accounts=PgAccountRepo(self._accounts, scope),
             sessions=PgSessionRepo(self._sessions, scope),
             rate_limits=PgRateLimiter(self._limiter, scope),
-            ledger=PgLedger(self._ledger, scope),
+            ledger=PgLedger(self._ledger, scope, self.audit),
             jobs=PgJobQueue(self._queue, self._ledger, self._accounts, scope),
             approvals=PgApprovalRepo(self.db, scope),
             plans=PgPlanRepo(self.db, scope),

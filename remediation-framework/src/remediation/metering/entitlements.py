@@ -5,7 +5,8 @@ Quota is checked at submit (the reservation); open_pr does not re-check it.
 """
 from __future__ import annotations
 from dataclasses import dataclass, field
-from sqlalchemy import text
+
+from ..store.scopes import PersonScope, TenantScope
 
 ACTIONS = ("connect_repo", "submit_job", "open_pr", "set_mode_auto", "invite_member")
 _QUOTA_OPTIONS = ["upgrade", "request_more", "wait"]
@@ -55,24 +56,37 @@ def _ok() -> Decision:
     return Decision(True, "ok", {})
 
 
+PAYING = ("active", "trialing")  # subscription states that may run past the allowance (as the ledger's overage rule)
+
+
 class Entitlements:
-    def __init__(self, db, ledger, store, payments_enabled: bool = False):
-        self.db, self.ledger, self.store = db, ledger, store
+    """`Entitlements(store)`: every read goes through a storage port, each bound to the narrowest scope that may make
+    it: the person's own (PersonScope) for membership, plan, usage, subscription, repo and seat counts; the tenant's
+    (TenantScope naming the person) for the freeze check, and only after membership is confirmed. Storage errors
+    (Busy, ScopeViolation) propagate to the caller unchanged: a contended ledger is never reported as
+    quota_exhausted."""
+
+    def __init__(self, store, payments_enabled: bool = False):
+        self.store = store
         self.payments_enabled = payments_enabled      # a billing provider is configured (bootstrap sets it)
 
     def can(self, account_id: str, action: str, *, tenant_id: str | None = None, now=None) -> Decision:
         if action not in ACTIONS:
             raise ValueError(f"unknown action: {action}")
         aid = str(account_id)
+        mine = self.store.bind(PersonScope(aid))
         if tenant_id is not None:
-            if not self._is_member(aid, tenant_id):
-                return Decision(False, "not_a_member", {"tenant_id": str(tenant_id)})
-            if self.store.is_frozen(str(tenant_id)):
-                return Decision(False, "org_frozen", {"tenant_id": str(tenant_id)})
+            tid = str(tenant_id)
+            if not mine.accounts.is_member(aid, tid):
+                return Decision(False, "not_a_member", {"tenant_id": tid})
+            if self.store.bind(TenantScope(tid, aid)).accounts.is_frozen(tid):
+                return Decision(False, "org_frozen", {"tenant_id": tid})
         if action == "open_pr":
             return _ok()
-        status = self.ledger.status(aid, now)
-        plan = self._plan(aid, status.plan)
+        status = mine.ledger.status(aid, now)
+        plan = mine.plans.get(status.plan)
+        if plan is None:
+            raise LookupError(f"plan {status.plan!r} is not in the catalog")
         if action == "submit_job":
             if status.remaining > 0:
                 return _ok()
@@ -82,66 +96,33 @@ class Entitlements:
             if plan["overage_mode"] == "metered":
                 if not self.payments_enabled:
                     return Decision(False, "payments_not_enabled", {"resets_at": status.resets_at, "options": list(_QUOTA_OPTIONS)})
-                if self._paying(aid, plan["code"]):
+                if self._paying(mine, aid, plan["code"]):
                     return Decision(True, "ok", {"overage": True})
             return Decision(False, "quota_exhausted", {"resets_at": status.resets_at, "options": list(_QUOTA_OPTIONS)})
         if action == "set_mode_auto":
-            if plan["features"].get("auto_safe") is True:
+            if (plan.get("features") or {}).get("auto_safe") is True:
                 return _ok()
             return Decision(False, "feature_locked", {"feature": "auto_safe", "plan": plan["code"]})
         if action == "connect_repo":
-            used = self._count_owned(aid, "SELECT count(*) FROM projects")
-            return self._limit(used, plan["repo_limit"], "repo_limit", plan["code"])
+            return self._limit(mine.accounts.count_owned(aid), plan["repo_limit"], "repo_limit", plan["code"])
         if action == "invite_member":
-            return self._limit(self._seats(aid), plan["seat_limit"], "seat_limit", plan["code"])
+            return self._limit(mine.accounts.seats(aid), plan["seat_limit"], "seat_limit", plan["code"])
         raise ValueError(f"unhandled action: {action}")
 
-    def _paying(self, aid: str, plan_code: str) -> bool:
-        with self.db.account(aid) as c:
-            return c.execute(text("SELECT 1 FROM subscriptions WHERE plan_code = :p AND status IN ('active', 'trialing')"),
-                             {"p": plan_code}).first() is not None
+    def is_frozen(self, tenant_id: str) -> bool:
+        """The freeze check for a write that carries no person (a bearer token without an account claim): bound to
+        that tenant's own scope."""
+        tid = str(tenant_id)
+        return self.store.bind(TenantScope(tid)).accounts.is_frozen(tid)
+
+    @staticmethod
+    def _paying(repos, aid: str, plan_code: str) -> bool:
+        """An active/trialing subscription on this same plan (the ledger's overage condition reads the same item)."""
+        sub = repos.billing.subscription(aid)
+        return sub is not None and sub["status"] in PAYING and sub["plan_code"] == plan_code
 
     @staticmethod
     def _limit(used: int, limit, code: str, plan: str) -> Decision:
         if limit is not None and used >= limit:
             return Decision(False, code, {"limit": limit, "used": used, "plan": plan, "options": ["upgrade"]})
         return _ok()
-
-    def _is_member(self, aid: str, tenant_id: str) -> bool:
-        with self.db.account(aid) as c:
-            return c.execute(text("SELECT 1 FROM memberships WHERE account_id = :a AND tenant_id = :t"),
-                             {"a": aid, "t": str(tenant_id)}).first() is not None
-
-    def _plan(self, aid: str, code: str) -> dict:
-        with self.db.account(aid) as c:
-            r = c.execute(text("SELECT code, repo_limit, seat_limit, overage_mode, features FROM plans WHERE code = :c"),
-                          {"c": code}).mappings().one()
-        return dict(r)
-
-    def _seats(self, aid: str) -> int:
-        """Seats across every org this person owns: distinct live members (owners included) plus distinct live invites
-        whose email is not already a counted member. Sets are unioned in Python so cross-org duplicates count once."""
-        members: set[str] = set()
-        member_emails: set[str] = set()
-        invited: set[str] = set()
-        for t in self._owned_tenants(aid):
-            with self.db.tenant(t) as c:
-                for r in c.execute(text("SELECT account_id, email_exact FROM seat_emails(CAST(:t AS uuid))"), {"t": t}):
-                    members.add(str(r[0]))
-                    member_emails.add(r[1])
-                invited.update(r[0] for r in c.execute(text(
-                    "SELECT email_exact FROM invitations WHERE accepted_at IS NULL AND expires_at > now()")))
-        return len(members) + len(invited - member_emails)
-
-    def _owned_tenants(self, aid: str) -> list[str]:
-        with self.db.account(aid) as c:
-            return [str(r[0]) for r in c.execute(
-                text("SELECT tenant_id FROM memberships WHERE account_id = :a AND role = 'owner'"), {"a": aid})]
-
-    def _count_owned(self, aid: str, sql: str) -> int:
-        """Run a tenant-scoped count in every organisation this person owns and sum the results."""
-        total = 0
-        for t in self._owned_tenants(aid):
-            with self.db.tenant(t) as c:
-                total += c.execute(text(sql)).scalar()
-        return total

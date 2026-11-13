@@ -712,14 +712,16 @@ def test_requests_and_decisions_are_audited(item_store):
     _sys(item_store).grant(r1, 3, ADMIN, LNOW)
     r2 = led.request_more(aid, "more")
     _sys(item_store).decline(r2, ADMIN)
-    evs = [e for e in item_store.audit.events if e["action"].startswith("usage.")]
+    from store_contract import audit_events
+    evs = [e for e in audit_events(item_store)  # the DynamoDB tables are shared by the session: only this person's
+           if e["action"].startswith("usage.") and (e["detail"] or {}).get("account_id") == aid]
     assert [(e["action"], e["actor"], e["resource"], e["tenant_id"], e["detail"]) for e in evs] == [
         ("usage.request", f"account:{aid}", r1, None, {"account_id": aid}),
         ("usage.grant", ADMIN, r1, None, {"account_id": aid, "granted_qty": 3}),
         ("usage.request", f"account:{aid}", r2, None, {"account_id": aid}),
         ("usage.decline", ADMIN, r2, None, {"account_id": aid, "granted_qty": 0}),
     ]
-    assert "alice" not in repr(item_store.audit.events)
+    assert "alice" not in repr(audit_events(item_store))
 
 
 def test_stale_request_index_rows_are_filtered():

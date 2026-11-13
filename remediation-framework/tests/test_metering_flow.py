@@ -3,6 +3,10 @@
 Real Postgres (as rem_app), real dev IdP + browser sessions, real pipeline on the seeded repos with the mock LLM.
 One use = one PR created: failed/unverifiable/no-fix/dead jobs release, a verified job holds its reservation while
 awaiting approval, open_pr consumes exactly once.
+
+Entitlements, the browser session/account side and the /v1/usage routes run on the storage ports (the Postgres
+backend here); Service, the worker and MCP still run on Database/Queue/Ledger until Task 39, so this flow is
+Postgres-only (the memory/DynamoDB parity of the wired parts is in test_ports_wiring_accounts.py).
 """
 import datetime as dt
 import json
@@ -15,7 +19,6 @@ from fastapi.testclient import TestClient
 from sqlalchemy import create_engine, text
 
 from remediation import cli, devidp, obs
-from remediation.accounts.sessions import SessionStore
 from remediation.accounts.store import AccountStore
 from remediation.agents.llm import MockLLM
 from remediation.api.app import create_app
@@ -29,6 +32,7 @@ from remediation.registry import MirrorMetaClient
 from remediation.scm.local import LocalSCM
 from remediation.secrets import FileSecretProvider
 from remediation.service import Service
+from remediation.store.factory import open_store
 from remediation.worker import Worker
 from conftest import KB, REPOS
 from test_sessions_api import CALLBACK, CLIENT, ISS, API, callback, start_login
@@ -54,14 +58,15 @@ def w(db, pg_urls, store, mirror, tmp_path, monkeypatch):
     monkeypatch.setenv("PROFILE", "test")
     idp = devidp.DevIdP(ISS)
     idp_http = TestClient(devidp.create_app(idp=idp, client_secret="dev-secret", code_clients={CLIENT: [CALLBACK]}), base_url=ISS)
-    acc, led = AccountStore(db, SALT), Ledger(db, SALT)
+    acc, led, ports = AccountStore(db, SALT), Ledger(db, SALT), open_store("postgres", db=db, salt=SALT)
     svc = Service(db, Queue(db, backoff_base=0), store, MirrorMetaClient(mirror.url), mirror.url, KB, MockLLM(),
-                  LocalSCM(tmp_path / "scm"), ledger=led, entitlements=Entitlements(db, led, acc))
+                  LocalSCM(tmp_path / "scm"), ledger=led, entitlements=Entitlements(ports))
     oidc = OIDCClient(issuer=ISS, client_id=CLIENT, authorize_url=ISS + "/authorize", token_url=ISS + "/token",
                       redirect_uri=CALLBACK, http=idp_http, jwks=idp.jwks())
-    browser = BrowserAuth(oidc=oidc, sessions=SessionStore(db), accounts=acc, state_key=os.urandom(32),
-                          limiter=RateLimiter(rate=10_000), ledger=led)
-    app = create_app(svc, TokenValidator(ISS, API, jwks=idp.jwks()), API, FileSecretProvider(tmp_path), browser_auth=browser)
+    browser = BrowserAuth(oidc=oidc, store=ports, state_key=os.urandom(32), limiter=RateLimiter(rate=10_000),
+                          metered=True)
+    app = create_app(svc, TokenValidator(ISS, API, jwks=idp.jwks()), API, FileSecretProvider(tmp_path), browser_auth=browser,
+                     store=ports)
     mcp = TestClient(create_mcp(svc, TokenValidator(ISS, MCPR, jwks=idp.jwks()), MCPR), raise_server_exceptions=False)
     yield SimpleNamespace(db=db, svc=svc, led=led, acc=acc, idp=idp, idp_http=idp_http, app=app, mcp=mcp,
                           bearer=TestClient(app, base_url=API, raise_server_exceptions=False))

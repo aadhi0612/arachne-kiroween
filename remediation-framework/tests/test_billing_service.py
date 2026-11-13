@@ -16,6 +16,7 @@ from remediation.api.billing_routes import MAX_WEBHOOK_BYTES, billing_router
 from remediation.billing import BadSignature, BillingEvent, NullProvider
 from remediation.billing.placeholder import PlaceholderProvider
 from remediation.billing.service import BillingService, CheckoutUrls
+from remediation.store.factory import open_store
 
 SECRET = b"svc-test-secret"
 T0 = datetime(2026, 11, 10, 12, 0, tzinfo=timezone.utc)
@@ -39,8 +40,13 @@ def prov(clock):
 
 
 @pytest.fixture()
-def svc(db, prov, clock):
-    return BillingService(db, prov, clock=clock)
+def ports(db):
+    return open_store("postgres", db=db, salt=SALT)
+
+
+@pytest.fixture()
+def svc(ports, prov, clock):
+    return BillingService(ports, prov, clock=clock)
 
 
 def mk(db):
@@ -289,12 +295,11 @@ SALT = b"billing-svc-salt"
 
 
 @pytest.fixture()
-def meter(db, clock):
-    from remediation.accounts.store import AccountStore
+def meter(db, ports, clock):
     from remediation.metering.entitlements import Entitlements
     from remediation.metering.ledger import Ledger
     led = Ledger(db, SALT)
-    return SimpleNamespace(led=led, ent=Entitlements(db, led, AccountStore(db, SALT), payments_enabled=True))
+    return SimpleNamespace(led=led, ent=Entitlements(ports, payments_enabled=True))
 
 
 def use_up(led, aid, n):
@@ -306,7 +311,7 @@ def can(meter, aid):
     return meter.ent.can(aid, "submit_job", now=NOW)
 
 
-def test_paying_metered_plan_continues_past_allowance_and_reports_overage(db, svc, prov, meter, owner):
+def test_paying_metered_plan_continues_past_allowance_and_reports_overage(db, ports, svc, prov, meter, owner):
     from remediation.service import Service
     a = mk(db)
     send(svc, prov, "checkout.completed", a, "weaver", at=T0)
@@ -316,7 +321,7 @@ def test_paying_metered_plan_continues_past_allowance_and_reports_overage(db, sv
     job = str(uuid.uuid4())
     meter.led.reserve(a, job, NOW)                        # the ledger now lets it through
     assert not meter.led.is_overage(a, job)               # a reservation is not yet a consumed use
-    fake = SimpleNamespace(job_account=Service.job_account, ledger=meter.led, billing=BillingService(db, PlaceholderProvider(SECRET, db=db)))
+    fake = SimpleNamespace(job_account=Service.job_account, ledger=meter.led, billing=BillingService(ports, PlaceholderProvider(SECRET, db=db)))
     Service._consume(fake, {"id": job, "account_id": a})
     assert meter.led.is_overage(a, job)
     assert owner(f"SELECT count(*) FROM billing_usage_reports WHERE idempotency_key='job:{job}'") == 1
@@ -469,17 +474,17 @@ def test_webhook_internal_error_is_generic_500_without_leak(db, svc, prov, monke
     assert r.status_code == 500 and r.json() == {"error": "internal"} and "SECRET" not in r.text
 
 
-def test_webhook_non_badsignature_parse_error_is_500(db, svc):
+def test_webhook_non_badsignature_parse_error_is_500(ports, svc):
     class Boom(PlaceholderProvider):
         def parse_webhook(self, headers, body): raise KeyError("leaky-internal")
-    s = BillingService(db, Boom(SECRET))
+    s = BillingService(ports, Boom(SECRET))
     app = FastAPI(); app.include_router(billing_router(s, lambda r: None, "https://api.test"))
     r = TestClient(app, raise_server_exceptions=False).post("/webhooks/billing/placeholder", content=b"{}")
     assert r.status_code == 500 and "leaky" not in r.text
 
 
-def test_null_provider_endpoints_409_and_webhook_404(db):
-    s = BillingService(db, NullProvider())
+def test_null_provider_endpoints_409_and_webhook_404(db, ports):
+    s = BillingService(ports, NullProvider())
     a = mk(db)
     app = FastAPI(); app.include_router(billing_router(s, lambda r: SimpleNamespace(account_id=a), "https://api.test"))
     c = TestClient(app, raise_server_exceptions=False)
