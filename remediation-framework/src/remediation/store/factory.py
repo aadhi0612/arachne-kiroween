@@ -74,8 +74,8 @@ class Store(Protocol):
 def open_store(backend: str | None = None, **cfg) -> Store:
     """cfg by backend:
       postgres: db (remediation.db.Database) or url; salt (bytes); clock (optional)
-      memory:   salt; clock; items (optional MemoryItemStore); audit (optional event sink)
-      dynamodb: salt; env; client (a boto3 DynamoDB client) or endpoint_url / region; clock; audit
+      memory:   salt; clock; items (optional MemoryItemStore); audit (optional event sink); blobs (optional BlobStore)
+      dynamodb: salt; env; client (a boto3 DynamoDB client) or endpoint_url / region; clock; audit; blobs
     """
     backend = backend or os.environ.get("REMEDIATION_STORE") or "postgres"
     if backend not in BACKENDS:
@@ -96,7 +96,8 @@ def open_store(backend: str | None = None, **cfg) -> Store:
     else:
         items = open_dynamo_items(cfg["env"], client=cfg.get("client"), region=cfg.get("region"),
                                   endpoint_url=cfg.get("endpoint_url"))
-    return ItemBackedStore(items, cfg["salt"], backend=backend, clock=cfg.get("clock"), audit=cfg.get("audit"))
+    return ItemBackedStore(items, cfg["salt"], backend=backend, clock=cfg.get("clock"), audit=cfg.get("audit"),
+                           blobs=cfg.get("blobs"))
 
 
 def open_dynamo_items(env: str, *, client=None, region: str | None = None, endpoint_url: str | None = None):

@@ -42,6 +42,7 @@ from collections.abc import Callable
 from remediation.accounts.store import Forbidden
 from remediation.queue import BACKOFF_BASE_S, backoff
 from remediation.store import keys
+from remediation.store.blobs import evidence_key
 from remediation.store.errors import (
     Busy,
     ConditionFailed,
@@ -75,8 +76,8 @@ QUEUE_SHARDS = 8
 EVENT_TTL = dt.timedelta(days=180)
 MAX_ERROR = 2000
 MAX_MESSAGE = 1000
-# The JSON result kept on the job item (DynamoDB items are at most 400 KB, the rest of the job is small).
-# TODO(Task 34): the S3 blob store takes the full result; this cap then only guards a missing / failed blob write.
+# The largest JSON result kept whole on the job item (DynamoDB items are at most 400 KB, the rest of the job is small);
+# a larger one goes to the blob store (Task 34) and the item keeps `result_ref` and a stub.
 MAX_RESULT_BYTES = 300_000
 LEASE_EXPIRED = " [lease expired]"
 DEFAULT_MAX_CONCURRENCY = 2
@@ -145,8 +146,8 @@ def _job_out(i: dict) -> dict:
 
 
 class ItemJobQueue:
-    """`ledger` is the ItemLedger bound to the same scope (enqueue reserves through it); `blobs` (Task 34's BlobStore,
-    optional) receives the full result on complete."""
+    """`ledger` is the ItemLedger bound to the same scope (enqueue reserves through it); `blobs` (a BlobStore,
+    optional) takes results over MAX_RESULT_BYTES on complete, and get() reads them back."""
 
     def __init__(self, items: ItemStore, scope: Scope, clock: Callable[[], dt.datetime] | None = None, blobs=None,
                  *, ledger=None, backoff_base: int = BACKOFF_BASE_S, retry_budget: int = RETRY_BUDGET,
@@ -329,19 +330,26 @@ class ItemJobQueue:
 
     def complete(self, tenant_id, job_id, worker_id, outcome, result):
         """running -> done by the lease holder; False when the lease was lost (another worker owns the job).
-        A result over MAX_RESULT_BYTES with no blob store to hold it cannot be kept: the job goes to the terminal
-        `dead` state instead (never re-claimed or retried) and OversizedResult is raised."""
+        A result of at most MAX_RESULT_BYTES (JSON) is kept whole on the item. A larger one goes to the blob store at
+        evidence_key(t, j) (only after checking this worker still holds the job, so a stale worker does not overwrite
+        the holder's blob); the item keeps `result_ref` and a stub `{outcome, result_truncated, result_bytes}`. With
+        no blob store, or when the blob write raises, it cannot be kept: the job goes to the terminal `dead` state
+        instead (never re-claimed or retried, as a re-run could open a second PR) and OversizedResult is raised."""
         t, j, w = str(tenant_id), str(job_id), str(worker_id)
         check_queue_call(self.scope, "complete", t, j)
-        summary = json.dumps(result, default=str)
-        size = len(summary.encode("utf-8"))
-        ref = None
-        if self.blobs is not None:
-            ref = self.blobs.put(f"{t}/{j}.json", summary.encode("utf-8"), tenant_id=t)
-        oversized = size > MAX_RESULT_BYTES
-        if oversized:  # keep a stub on the item; the full result is in the blob (when there is one)
+        data = json.dumps(result, default=str).encode("utf-8")
+        size = len(data)
+        summary, ref, blob_error = data.decode("utf-8"), None, ""
+        if size > MAX_RESULT_BYTES:
             summary = json.dumps({"outcome": outcome, "result_truncated": True, "result_bytes": size})
-        terminal = oversized and ref is None
+            if self.blobs is not None:
+                if self._held(t, j, w) is None:
+                    return False
+                try:
+                    ref = self.blobs.put(evidence_key(t, j), data, tenant_id=t)
+                except Exception as e:  # any failure: dead-letter below rather than leave the job to be retried
+                    blob_error = f"; blob write failed: {type(e).__name__}"
+        terminal = size > MAX_RESULT_BYTES and ref is None
 
         def attempt(n: int) -> bool:
             job = self._held(t, j, w)
@@ -350,7 +358,7 @@ class ItemJobQueue:
             ops = [Set("status", "dead" if terminal else "done"), Set("outcome", outcome),
                    Set("result_summary", summary), Set("updated_at", iso(self.clock())), *_LEASE_FIELDS]
             if terminal:
-                ops.append(Set("error", f"result too large to store ({size} bytes)"))
+                ops.append(Set("error", f"result too large to store ({size} bytes){blob_error}"))
             if ref is not None:
                 ops.append(Set("result_ref", ref))
             self.items.transact([Update(keys.job_key(t, j), ops, self._holder_cond(job, w)), self._release_slot(t)],
@@ -450,7 +458,12 @@ class ItemJobQueue:
         t, j = str(tenant_id), str(job_id)
         check_queue_call(self.scope, "get", t, j)
         item = self.items.get(keys.job_key(t, j))
-        return _job_out(item) if item else None
+        if item is None:
+            return None
+        out = _job_out(item)
+        if out["result_ref"] and self.blobs is not None:  # the full result (list() keeps the stub: no blob reads)
+            out["result"] = json.loads(self.blobs.get(out["result_ref"], tenant_id=t))
+        return out
 
     def list(self, tenant_id, limit=100):
         """Newest first, through the tenant's GSI2 listing (eventually consistent: a job enqueued a moment ago may be

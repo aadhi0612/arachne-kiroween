@@ -19,6 +19,7 @@ def test_run_queue_contract_runs_every_case(store_backend):  # noqa: F811
 
 # Item backends only -------------------------------------------------------------------------------------------------
 import datetime as dt  # noqa: E402
+import json  # noqa: E402
 import uuid  # noqa: E402
 
 from remediation.metering.ledger import QuotaExhausted  # noqa: E402
@@ -555,27 +556,96 @@ def test_oversized_result_dead_letters_the_job_and_never_loops(item_env):
     assert q.get(t, j)["status"] == "dead" and q.reconcile_running(t) == (0, 0)
 
 
-def test_oversized_result_with_a_blob_store_completes(item_env):
-    """With a blob store (Task 34) the full result goes to the blob; the item keeps a stub and the ref."""
-    from remediation.store.item.jobs import MAX_RESULT_BYTES, ItemJobQueue
-    store, h, _ = item_env
+# Task 34: large results in the blob store ----------------------------------------------------------------------------
+def _blob_q(store, t, blobs):
+    from remediation.store.item.jobs import ItemJobQueue
+    return ItemJobQueue(store.items, TenantScope(t), store.clock, blobs)
+
+
+def _running(store, h, blobs):
+    from remediation.store.blobs import MemoryBlobStore
     t, _, p = _qorg(store, h)
-    blobs = {}
-
-    class Blobs:
-        def put(self, key, data, *, tenant_id=None, content_type="application/json"):
-            assert key.startswith(f"{tenant_id}/")
-            blobs[key] = data
-            return f"s3://b/{key}"
-
-    q = ItemJobQueue(store.items, TenantScope(t), store.clock, Blobs())
-    j, _ = _q(store, t).enqueue(t, p, _key())
+    blobs = blobs if blobs is not None else MemoryBlobStore("b")
+    q = _blob_q(store, t, blobs)
+    j, _ = q.enqueue(t, p, _key())
     q.claim_specific(t, j, "w1")
-    big = {"outcome": "verified", "log": "x" * (MAX_RESULT_BYTES + 1)}
-    assert q.complete(t, j, "w1", "verified", big) is True
+    return t, j, q, blobs
+
+
+def _big():
+    from remediation.store.item.jobs import MAX_RESULT_BYTES
+    return {"outcome": "verified", "log": "x" * (MAX_RESULT_BYTES + 1)}
+
+
+def test_small_result_stays_inline_with_no_blob(item_env):
+    """At or under MAX_RESULT_BYTES nothing changes: the full result is on the item, no blob, no ref."""
+    from remediation.store.item.jobs import MAX_RESULT_BYTES
+    store, h, _ = item_env
+    t, j, q, blobs = _running(store, h, None)
+    pad = MAX_RESULT_BYTES - len(json.dumps({"log": ""}))
+    at_limit = {"log": "x" * pad}
+    assert len(json.dumps(at_limit).encode()) == MAX_RESULT_BYTES
+    assert q.complete(t, j, "w1", "verified", at_limit) is True
     job = q.get(t, j)
-    assert (job["status"], job["result_ref"]) == ("done", f"s3://b/{t}/{j}.json")
-    assert job["result"]["result_truncated"] is True and len(blobs[f"{t}/{j}.json"]) > MAX_RESULT_BYTES
+    assert (job["status"], job["result"], job["result_ref"]) == ("done", at_limit, None)
+    assert blobs._objects == {} and "result_ref" not in _raw_job(store, t, j)
+
+
+def test_large_result_goes_to_the_blob_and_get_resolves_it(item_env):
+    """Over the cap: the full JSON is in the blob at the evidence key, the item holds the ref and a small stub, and
+    get() returns the full result transparently."""
+    store, h, _ = item_env
+    t, j, q, blobs = _running(store, h, None)
+    big = _big()
+    assert q.complete(t, j, "w1", "verified", big) is True
+    raw = _raw_job(store, t, j)
+    assert raw["status"] == "done" and raw["result_ref"] == f"s3://b/{t}/{j}.json"
+    stub = json.loads(raw["result_summary"])
+    assert stub == {"outcome": "verified", "result_truncated": True, "result_bytes": len(json.dumps(big).encode())}
+    assert json.loads(blobs.get(raw["result_ref"], tenant_id=t)) == big
+    job = q.get(t, j)
+    assert job["result"] == big and job["result_ref"] == raw["result_ref"]
+    # without a blob store the reader still gets the stub and the ref (no error)
+    plain = _q(store, t).get(t, j)
+    assert plain["result"]["result_truncated"] is True and plain["result_ref"] == raw["result_ref"]
+    # a listing never reads blobs: it shows the stub
+    assert [x["result"] for x in q.list(t) if x["id"] == j] in ([], [stub])
+
+
+def test_lost_lease_writes_no_blob(item_env):
+    """A worker that no longer holds the job must not write (and so overwrite) the job's blob."""
+    store, h, _ = item_env
+    t, j, q, blobs = _running(store, h, None)
+    assert q.complete(t, j, "w2", "verified", _big()) is False
+    assert blobs._objects == {} and q.get(t, j)["status"] == "running"
+
+
+def test_failed_blob_write_dead_letters_the_job(item_env):
+    """The blob put raising must not leave the job running for fail() to retry (a re-run could open a second PR): the
+    job goes to the terminal `dead` state as when there is no blob store at all."""
+    from remediation.store.blobs import MemoryBlobStore
+    from remediation.store.item.jobs import OversizedResult
+
+    class Down(MemoryBlobStore):
+        def put(self, *a, **kw):
+            raise ConnectionError("s3 unreachable")
+
+    store, h, _ = item_env
+    t, j, q, _ = _running(store, h, Down("b"))
+    with pytest.raises(OversizedResult):
+        q.complete(t, j, "w1", "verified", _big())
+    job = _q(store, t).get(t, j)
+    assert job["status"] == "dead" and "too large" in job["error"] and "ConnectionError" in job["error"]
+    assert job["result_ref"] is None and q.fail(t, j, "w1", "x") is None and q.reconcile_running(t) == (0, 0)
+
+
+def test_open_store_threads_the_blob_store_to_the_queue():
+    from remediation.store.blobs import MemoryBlobStore
+    from remediation.store.factory import open_store
+    blobs = MemoryBlobStore("b")
+    store = open_store("memory", salt=SALT, blobs=blobs)
+    assert store.bind(TenantScope("t")).jobs.blobs is blobs
+    assert open_store("memory", salt=SALT).bind(TenantScope("t")).jobs.blobs is None
 
 
 def test_claim_after_an_aba_requeue_reports_the_stored_attempts(item_env):
