@@ -37,17 +37,27 @@ class UnknownPlan(ValueError):
     """The requested plan is not a purchasable plan."""
 
 
+class InvalidEvent(ValueError):
+    """A signed webhook whose event id can never be stored (empty, too long, or holding `#`, which would reach another
+    key): permanent, so the endpoint answers 400 rather than a retryable 500."""
+
+
+MAX_EVENT_ID = 255
+
+
 def _utcnow() -> datetime:
     return datetime.now(timezone.utc)
 
 
 class BillingService:
     def __init__(self, store, provider, clock: Callable[[], datetime] = _utcnow):
+        """`store` is None when the service runs unmetered (no identity salt, non-prod): billing is then off whatever
+        the provider, so checkout and portal answer payments_not_enabled, webhooks 404 and the sweep does nothing."""
         self.store, self.provider, self.clock = store, provider, clock
 
     @property
     def enabled(self) -> bool:
-        return self.provider.name != "none"
+        return self.provider.name != "none" and self.store is not None
 
     def _system(self):
         return self.store.bind(SystemScope("billing"))
@@ -79,6 +89,8 @@ class BillingService:
 
     # -- webhooks -----------------------------------------------------------------------------------------------
     def apply_event(self, event: BillingEvent) -> None:
+        if not isinstance(event.id, str) or not event.id or len(event.id) > MAX_EVENT_ID or "#" in event.id:
+            raise InvalidEvent("unusable event id")
         payload = {"id": event.id, "type": event.type, "account_id": event.account_id, "plan_code": event.plan_code,
                    "status": event.status, "period_end": event.period_end.isoformat() if event.period_end else None,
                    "occurred_at": event.occurred_at.isoformat() if isinstance(event.occurred_at, datetime) else None}
@@ -126,7 +138,9 @@ class BillingService:
             log.error("billing usage report failed for job %s: %s", job_id, type(e).__name__)
 
     def sweep(self, now: datetime | None = None) -> int:
-        """Revert people whose grace or paid period has run out to Hatchling. Returns how many changed."""
+        """Revert people whose grace or paid period has run out to Hatchling. Returns how many changed (0, silently,
+        when billing is not configured)."""
+        if self.store is None: return 0
         def expired(aid: str) -> None:
             self._audit(f"billing:{self.provider.name}", "billing.plan_expired", aid, {"plan": FREE_PLAN}, account_id=aid)
         return self._system().billing.expire(now or self.clock(), on_expired=expired)

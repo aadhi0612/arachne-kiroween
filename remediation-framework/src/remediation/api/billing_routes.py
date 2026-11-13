@@ -3,7 +3,8 @@
 - `POST /v1/billing/checkout` and `GET /v1/billing/portal` act on the authenticated person only. With no billing
   provider configured they answer 409 `payments_not_enabled`.
 - `POST /webhooks/billing/{provider}`: unauthenticated by session; the provider's signature is the credential. The body
-  is capped at 256 KB and the route is rate limited per client. A bad signature is 400; duplicates are 200; any other
+  is capped at 256 KB and the route is rate limited per client. A bad signature or an unstorable event id is 400;
+  duplicates are 200; with billing not configured (no provider, or unmetered) the route is 404; any other
   failure is a generic 500 (nothing from the request or the exception is echoed) so the provider retries.
 """
 from __future__ import annotations
@@ -17,7 +18,7 @@ from pydantic import BaseModel, Field
 
 from ..auth import AuthError, Principal
 from ..billing import BadSignature, PaymentsNotEnabled
-from ..billing.service import BillingService, CheckoutUrls, UnknownPlan
+from ..billing.service import BillingService, CheckoutUrls, InvalidEvent, UnknownPlan
 from .auth_routes import RateLimiter, _client_ip
 
 log = logging.getLogger(__name__)
@@ -81,6 +82,8 @@ def billing_router(billing: BillingService, authenticate: Callable[[Request], Pr
             log.exception("billing webhook parse failed"); return JSONResponse({"error": "internal"}, 500)
         try:
             await run_in_threadpool(billing.apply_event, event)      # blocking DB work stays off the event loop
+        except InvalidEvent:
+            return JSONResponse({"error": "invalid_event"}, 400)     # permanent: a retry could never succeed
         except Exception:
             log.exception("billing event apply failed"); return JSONResponse({"error": "internal"}, 500)
         return {"status": "ok"}
