@@ -30,14 +30,19 @@ from remediation.store.item.billing import (
     validate_plan,
     validate_subscription_args,
 )
+from remediation.store.item.projects import validate_settings
 from remediation.store.item.ratelimit import epoch_us, interval_us, utc_day, validate_limits
 from remediation.store.scopes import (
     Scope,
+    as_id,
     check_account_call,
     check_billing_call,
     check_plan_call,
     check_rate_limit_call,
     check_session_call,
+    check_sync_call,
+    check_tenant_call,
+    check_tenant_data_call,
     require_person,
     require_system,
     require_tenant,
@@ -587,6 +592,173 @@ class PgAuditLog:
         raise Unsupported("Postgres keeps one global audit chain with no per-chain head")
 
 
+def _row(r) -> dict:
+    """A row with its uuid columns as strings (the item backend's ids are strings)."""
+    return {k: (str(v) if isinstance(v, uuid.UUID) else v) for k, v in dict(r._mapping).items()}
+
+
+class PgTenantRepo:
+    """TenantRepo over Database.create_tenant / list_tenants() and the tenants table (RLS tenant_self)."""
+
+    def __init__(self, db, scope: Scope):
+        self._db, self.scope = db, scope
+
+    def create_tenant(self, name: str, max_concurrency: int = 2) -> str:
+        check_tenant_call(self.scope, "create_tenant")
+        return self._db.create_tenant(name, max_concurrency)
+
+    def list_tenants(self):
+        check_tenant_call(self.scope, "list_tenants")
+        return [{k: (str(v) if isinstance(v, uuid.UUID) else v) for k, v in r.items()} for r in self._db.list_tenants()]
+
+    def meta(self, tenant_id) -> dict | None:
+        check_tenant_call(self.scope, "meta", as_id(tenant_id))
+        with self._db.tenant(tenant_id) as c:
+            r = c.execute(text("SELECT * FROM tenants WHERE id = CAST(:t AS uuid)"), {"t": str(tenant_id)}).first()
+            return _row(r) if r else None
+
+
+class PgProjectRepo:
+    """ProjectRepo over Database.add_project / projects and Service._project's SQL. Postgres has no mode column yet
+    (old plan Task 18), so update_settings validates and then raises Unsupported."""
+
+    def __init__(self, db, scope: Scope):
+        self._db, self.scope = db, scope
+
+    def add_project(self, tenant_id, name, repo, local_path=None, params=None, scm="github") -> str:
+        check_tenant_data_call(self.scope, as_id(tenant_id), repo)
+        return self._db.add_project(tenant_id, name, repo, local_path, params, scm)
+
+    def projects(self, tenant_id):
+        check_tenant_data_call(self.scope, as_id(tenant_id))
+        return [{k: (str(v) if isinstance(v, uuid.UUID) else v) for k, v in r.items()} for r in self._db.projects(tenant_id)]
+
+    def _one(self, tenant_id, where: str, **p) -> dict | None:
+        with self._db.tenant(tenant_id) as c:
+            r = c.execute(text(f"SELECT * FROM projects WHERE {where}"), p).first()  # nosec B608
+            return _row(r) if r else None
+
+    def get(self, tenant_id, project_id):
+        check_tenant_data_call(self.scope, as_id(tenant_id), as_id(project_id))
+        try:
+            uuid.UUID(str(project_id))
+        except ValueError:
+            return None
+        return self._one(tenant_id, "id = CAST(:i AS uuid)", i=str(project_id))
+
+    def by_repo(self, tenant_id, repo):
+        check_tenant_data_call(self.scope, as_id(tenant_id), repo)
+        return self._one(tenant_id, "repo = :r", r=repo)
+
+    def update_settings(self, tenant_id, project_id, mode: str, generate_tests: bool) -> None:
+        check_tenant_data_call(self.scope, as_id(tenant_id), as_id(project_id))
+        validate_settings(mode, generate_tests)
+        raise Unsupported("projects have no mode column on Postgres")
+
+
+class PgFindingRepo:
+    """FindingRepo over the findings table (find_affected's upsert). No severity column and no inventory on Postgres:
+    list is newest first, and severity_min / upsert_inventory raise Unsupported."""
+
+    def __init__(self, db, scope: Scope):
+        self._db, self.scope = db, scope
+
+    def upsert(self, tenant_id, project_id, finding: dict) -> None:
+        f = finding
+        check_tenant_data_call(self.scope, as_id(tenant_id), as_id(project_id), f.get("package"), f.get("version"),
+                               f.get("advisory"))
+        if self._db_project(tenant_id, project_id) is None:
+            raise LookupError("project not found")
+        with self._db.tenant(tenant_id) as c:
+            c.execute(text("INSERT INTO findings(tenant_id,project_id,package,version,advisory,fix_state,fixed_versions,"
+                           "kev,epss,summary) VALUES (:t,:p,:pk,:v,:a,:fs,CAST(:fv AS jsonb),:k,:e,:s) "
+                           "ON CONFLICT (project_id,package,version,advisory) DO UPDATE SET kev=EXCLUDED.kev, "
+                           "epss=EXCLUDED.epss"),
+                      {"t": str(tenant_id), "p": str(project_id), "pk": f["package"], "v": f["version"],
+                       "a": f["advisory"], "fs": f["fix_state"], "fv": json.dumps(f.get("fixed_versions") or []),
+                       "k": bool(f.get("kev", False)), "e": float(f.get("epss") or 0), "s": f.get("summary")})
+
+    def _db_project(self, tenant_id, project_id):
+        try:
+            uuid.UUID(str(project_id))
+        except ValueError:
+            return None
+        with self._db.tenant(tenant_id) as c:
+            return c.execute(text("SELECT 1 FROM projects WHERE id = CAST(:i AS uuid)"), {"i": str(project_id)}).first()
+
+    def list(self, tenant_id, project_id=None, severity_min=None, limit=100, cursor=None):
+        check_tenant_data_call(self.scope, as_id(tenant_id), *([] if project_id is None else [as_id(project_id)]))
+        if severity_min is not None:
+            raise Unsupported("findings have no severity column on Postgres")
+        if isinstance(limit, bool) or not isinstance(limit, int) or not 1 <= limit <= 1000:
+            raise ValueError("limit must be 1..1000")
+        try:
+            offset = int(cursor or 0)
+        except ValueError:
+            offset = -1
+        if offset < 0:
+            raise ScopeViolation("outside the bound scope")
+        if project_id is not None and self._db_project(tenant_id, project_id) is None:
+            return [], None
+        sql = ("SELECT * FROM findings ORDER BY created_at DESC, id LIMIT :n OFFSET :o" if project_id is None else
+               "SELECT * FROM findings WHERE project_id = CAST(:p AS uuid) ORDER BY created_at DESC, id LIMIT :n OFFSET :o")
+        with self._db.tenant(tenant_id) as c:
+            rows = [_row(r) for r in c.execute(text(sql), {"p": str(project_id), "n": limit + 1, "o": offset})]
+        nxt = str(offset + limit) if len(rows) > limit else None
+        return rows[:limit], nxt
+
+    def upsert_inventory(self, tenant_id, project_id, eco, name, version) -> None:
+        check_tenant_data_call(self.scope, as_id(tenant_id), as_id(project_id), eco, name, version)
+        raise Unsupported("no dependency inventory on Postgres")
+
+
+class PgSyncRunRepo:
+    """SyncRunRepo over sync_runs (Service.record_sync_run / db_last_sync / data_status SQL), system only. The
+    `sync.<status>` audit event stays with Service, as today."""
+
+    def __init__(self, db, scope: Scope, clock: Callable[[], dt.datetime] | None = None):
+        self._db, self.scope, self.clock = db, scope, clock
+
+    def record(self, source, status, stats, error):
+        check_sync_call(self.scope, source)
+        if status not in ("ok", "failed"):
+            raise ValueError("status must be ok or failed")
+        with self._db.system() as c:
+            c.execute(text("INSERT INTO sync_runs(source,status,stats,error,finished_at) "
+                           "VALUES (:s,:st,CAST(:x AS jsonb),:e,coalesce(:f, now()))"),
+                      {"s": source, "st": status, "x": json.dumps(stats or {}, default=str), "e": error,
+                       "f": self.clock() if self.clock else None})
+
+    def last(self):
+        check_sync_call(self.scope)
+        with self._db.system() as c:
+            return c.execute(text("SELECT max(finished_at) FROM sync_runs")).scalar()
+
+    def status(self, max_hours: float = 48.0) -> dict:
+        from remediation.sync.state import staleness
+        check_sync_call(self.scope)
+        with self._db.system() as c:
+            rows = c.execute(text("SELECT source, max(finished_at) FILTER (WHERE status='ok'), "
+                                  "max(finished_at) FILTER (WHERE status='failed') FROM sync_runs GROUP BY source")).all()
+        src = {r[0]: {**staleness(r[1].isoformat() if r[1] else None, max_hours),
+                      "last_failure": r[2].isoformat() if r[2] else None} for r in rows}
+        return {"configured": bool(src), "stale": (not src) or any(v["stale"] for v in src.values()), "sources": src,
+                "max_age_hours": max_hours}
+
+
+class PgWebhookDeliveryRepo:
+    """WebhookDeliveryRepo over webhook_deliveries (the API's GitHub dedupe insert)."""
+
+    def __init__(self, db, scope: Scope):
+        self._db, self.scope = db, scope
+
+    def first_seen(self, tenant_id, delivery_id) -> bool:
+        check_tenant_data_call(self.scope, as_id(tenant_id), as_id(delivery_id))
+        with self._db.tenant(tenant_id) as c:
+            return c.execute(text("INSERT INTO webhook_deliveries(tenant_id,delivery_id) VALUES (:t,:d) "
+                                  "ON CONFLICT DO NOTHING"), {"t": str(tenant_id), "d": str(delivery_id)}).rowcount == 1
+
+
 class PostgresStore:
     def __init__(self, db, salt: bytes, clock: Callable[[], dt.datetime] | None = None):
         self.db, self.salt, self.clock = db, salt, clock
@@ -609,4 +781,9 @@ class PostgresStore:
             plans=PgPlanRepo(self.db, scope),
             billing=PgBillingRepo(self.db, scope, self.clock),
             audit=PgAuditLog(self.db, scope),
+            tenants=PgTenantRepo(self.db, scope),
+            projects=PgProjectRepo(self.db, scope),
+            findings=PgFindingRepo(self.db, scope),
+            sync_runs=PgSyncRunRepo(self.db, scope, self.clock),
+            webhook_deliveries=PgWebhookDeliveryRepo(self.db, scope),
         )

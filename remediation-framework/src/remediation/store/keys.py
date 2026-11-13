@@ -138,6 +138,28 @@ def sync_run_key(source: str, finished_at: str, run_id: str) -> ItemKey:
     return _main(f"SYNC#{source}", f"{finished_at}#{run_id}")
 
 
+# One summary item per sync source `SYNCSRC/SRC#<source>` (last ok / last failed finish times), so `last()` and
+# `status()` read every source without a scan. Not in spec 1.2 (Task 36).
+SYNC_SOURCES_PARTITION = "SYNCSRC"
+
+
+def sync_source_key(source: str) -> ItemKey:
+    return _main(SYNC_SOURCES_PARTITION, f"SRC#{source}")
+
+
+def findings_index_pk(t: str) -> str:
+    """GSI2 partition of a tenant's findings (`<severity rank>#<first_seen>` sort key)."""
+    return f"T#{t}#FIND"
+
+
+def dependency_index_pk(eco: str, name: str) -> str:
+    """GSI1 partition of the cross-tenant dependency inventory (advisory fan-out, system role only)."""
+    return f"DEP#{eco}#{name}"
+
+
+TENANTS_INDEX_PK = "TENANTS"  # GSI1 partition listing every tenant meta (system role only)
+
+
 def limits_key(a: str) -> ItemKey:
     """Per-person serialisation point for seat and repo limits (spec 2.5): its `v` is bumped by invite / connect."""
     return _main(account_partition(a), "LIMITS")

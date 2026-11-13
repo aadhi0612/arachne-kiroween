@@ -323,7 +323,7 @@ def test_open_store_backends_and_unsupported_repos(monkeypatch):
     for port in PORTS:
         assert getattr(repos, port) is not None
     with pytest.raises(Unsupported):
-        repos.findings.list("t")  # not on items yet (Task 36)
+        repos.connections.list("t")  # not on items yet (Task 43)
     with pytest.raises(ValueError):
         open_store("sqlite", salt=SALT)
     with pytest.raises(ValueError):

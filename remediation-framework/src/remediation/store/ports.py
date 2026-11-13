@@ -111,6 +111,7 @@ class ConnectionRepo(Protocol):
 class FindingRepo(Protocol):
     def upsert(self, tenant_id, project_id, finding: dict) -> None: ...
     def list(self, tenant_id, project_id=None, severity_min=None, limit=100, cursor=None) -> tuple[list[dict], str | None]: ...
+    def upsert_inventory(self, tenant_id, project_id, eco, name, version) -> None: ...  # DEP# fan-out index (Task 37)
 
 
 class PlanRepo(Protocol):
