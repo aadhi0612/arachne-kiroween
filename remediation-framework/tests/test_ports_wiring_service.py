@@ -430,10 +430,11 @@ def test_deleted_account_jobs_still_settle_by_the_stored_key(W):
     the job item stored at enqueue (the live profile, and so keys_for, are gone): none is left RESERVED, and the PR
     is consumed, not released."""
     org, b, a = org_with_member(W)
-    released = submit(W, a, project(W, org, b.aid, "py-nofix"), tenant=org)
     verified, rejected = (submit(W, a, project(W, org, b.aid), tenant=org) for _ in range(2))
     for j in (verified, rejected):
         assert drain(W, org, j)["outcome"] == "verified"
+    released = submit(W, a, project(W, org, b.aid, "py-nofix"), tenant=org)  # queued: runs only after the delete
+    assert job_item(W, org, released)["status"] == "queued"
     if W.items is not None:
         assert job_item(W, org, verified)["email_key"] and reservation(W, org, verified)["awaiting_approval"] is True
     W.acc.delete_account(a.aid)
