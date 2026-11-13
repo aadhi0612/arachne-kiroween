@@ -392,3 +392,11 @@ def test_malformed_pat_never_reaches_the_store(w):
     with Spy(w.ports) as spy:
         assert rpc(w.mcp, bearer(PREFIX + "short"), "tools/list").status_code == 401
     assert not [c for c in spy.calls if "PAT" in " ".join(c) or "mcp_token" in " ".join(c)]
+
+
+# ---------------------------------------------------------------- dashboard
+def test_dashboard_has_the_mcp_tokens_section(w):
+    a = person(w)
+    shell = a.c.get("/app")
+    assert shell.status_code == 200 and "MCP access tokens" in shell.text and "/v1/mcp-tokens" in shell.text
+    assert "Copy this token now" in shell.text and "innerHTML" not in shell.text
