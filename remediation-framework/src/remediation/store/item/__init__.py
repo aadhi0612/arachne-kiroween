@@ -27,11 +27,12 @@ class RecordingAudit:
 
 class ItemBackedStore:
     """`Store` over any ItemStore (memory or DynamoDB). `audit(tenant_id, actor, action, resource, detail)` receives
-    audit events (default: a RecordingAudit, exposed as `.audit`)."""
+    audit events (default: a RecordingAudit, exposed as `.audit`). `blobs` (optional BlobStore) takes large job results;
+    it is given to the job queue only, not exposed as `Repos.blobs` (that port takes tenant_id per call, unscoped)."""
 
     def __init__(self, items: ItemStore, salt: bytes, *, backend: str = "memory",
-                 clock: Callable[[], dt.datetime] | None = None, audit=None):
-        self.items, self.salt, self.backend = items, salt, backend
+                 clock: Callable[[], dt.datetime] | None = None, audit=None, blobs=None):
+        self.items, self.salt, self.backend, self.blobs = items, salt, backend, blobs
         self.clock = clock or (lambda: dt.datetime.now(dt.timezone.utc))
         self.audit = audit if audit is not None else RecordingAudit()
 
@@ -49,7 +50,7 @@ class ItemBackedStore:
                      sessions=ItemSessionRepo(self.items, scope, self.clock),
                      rate_limits=ItemRateLimiter(self.items, scope, self.clock),
                      ledger=ledger,
-                     jobs=ItemJobQueue(self.items, scope, self.clock, ledger=ledger),
+                     jobs=ItemJobQueue(self.items, scope, self.clock, self.blobs, ledger=ledger),
                      approvals=ItemApprovalRepo(self.items, scope, self.clock),
                      plans=ItemPlanRepo(self.items, scope, self.clock),
                      billing=ItemBillingRepo(self.items, scope, self.clock))
