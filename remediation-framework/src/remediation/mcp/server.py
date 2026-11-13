@@ -4,7 +4,8 @@ Point your own MCP client at `POST <MCP_PUBLIC_URL>/mcp` with `Authorization: Be
 docs/mcp-client-setup.md. Every request is authenticated, there is no anonymous access:
 
 - A personal access token (`arpat_...`, created in the web app; accounts/pats.py) is checked FIRST, by prefix: it is
-  hashed and matched by equality (`mcp_token_lookup`), never passed to JWT validation. A live, unrevoked token of a
+  hashed and matched by equality (`mcp_token_lookup`), never passed to JWT validation. PATs live in Postgres only:
+  without a PatStore (the item backends) every `arpat_` bearer is a 401. A live, unrevoked token of a
   live account resolves to its stored account + organisation; its scopes are the MCP tool scopes that the person's
   CURRENT role in that organisation allows (looked up per request, so role changes and removals apply immediately).
   last_used_at is bumped best effort. Unknown/revoked/malformed => 401 (counts as an IP auth failure).
@@ -13,9 +14,10 @@ docs/mcp-client-setup.md. Every request is authenticated, there is no anonymous 
 - The token must name a person (`account_id` claim) who is a live member of the token's tenant (`tenant_id` claim).
   The tenant is the only organisation the call can see: every query runs under that tenant's RLS scope.
 - A verified token from the configured issuer that carries NEITHER claim (a plain OIDC token, e.g. Cognito: `sub` +
-  `email`) is resolved like a web login: `AccountStore.sign_in(issuer, sub, email, email_verified, name)` (same
-  provider name, so the same identity row; first call self-signs-up, an existing verified email links), then the
-  person's personal organisation, exactly as a browser session defaults it (`SessionStore.principal(account, None)`).
+  `email`) is resolved like a web login: `accounts.sign_in(issuer, sub, email, email_verified, name)` (the
+  pre-auth-bound AccountRepo; same provider name, so the same identity; first call self-signs-up, an existing verified
+  email links), then the person's personal organisation, exactly as a browser session defaults it
+  (`SessionRepo.principal(account, None)` bound to that person).
   A token with only one of the two claims is refused as before. Signature/issuer/audience/expiry are checked first.
 - A Cognito ACCESS token (no `aud`, no `email`; admitted by the validator via the MCP resource-server scope) has its
   email fetched from the issuer's OIDC UserInfo endpoint with the same bearer (`userinfo` fetcher, injectable). The
@@ -34,7 +36,11 @@ docs/mcp-client-setup.md. Every request is authenticated, there is no anonymous 
 - Auth and tool dispatch (JWT/JWKS, DB, git checkouts) run in the threadpool, never on the event loop, so one slow
   call does not stall other requests.
 - Arguments are schema-checked (types, sizes, no unknown keys) before the call is appended to the hash-chained
-  audit log, so oversized or garbage input is never persisted.
+  audit log, so oversized or garbage input is never persisted. MCP audits go to the person's chain `A#<account>`
+  (spec 2.7; the tenant id is still recorded); Postgres keeps one global chain.
+- Every tool reads and writes through Service (tenant scope of the token's organisation). `advisory_explain` shares
+  its advisory-only part through a cache that only SystemScope may write (Ruling 30): project findings are added per
+  call and never cached.
 """
 from __future__ import annotations
 import base64, json, logging, os, uuid
@@ -44,15 +50,16 @@ import httpx
 from fastapi import FastAPI, Request
 from starlette.concurrency import run_in_threadpool
 from fastapi.responses import JSONResponse, Response
-from sqlalchemy import text
 from .. import obs
 from ..accounts.pats import PatStore, looks_like_pat
-from ..accounts.sessions import SessionStore
-from ..accounts.store import AccountError, AccountStore
+from ..accounts.store import AccountError
 from ..api.auth_routes import RateLimiter, _client_ip, email_verified
 from ..auth import AuthError, Principal, TokenValidator, bearer_from_header, protected_resource_metadata
 from ..metering.entitlements import Denied, refusal_body
 from ..service import Service, NotApproved, NotFound
+from ..store.errors import Busy, ScopeViolation
+from ..store.item.audit import chain_for
+from ..store.scopes import PersonScope
 from ..vulndb.models import affected_ranges, norm_name, _norm_eco
 
 log = logging.getLogger("remediation.mcp")
@@ -118,19 +125,25 @@ class ToolError(Exception):
 def create_app(svc: Service, validator: TokenValidator, resource: str, *,
                limiter: RateLimiter | None = None, action_limiter: RateLimiter | None = None,
                ip_limiter: RateLimiter | None = None, max_body: int = MAX_BODY_BYTES,
-               accounts: AccountStore | None = None, userinfo: UserInfoFetcher | None = None,
+               accounts=None, userinfo: UserInfoFetcher | None = None,
                pats: PatStore | None = None) -> FastAPI:
-    """`accounts` enables resolving claim-less OIDC tokens to an account (the web login's AccountStore); without it
-    such tokens are refused. The validator must then be built with require_tenant=False. `userinfo` fetches the email
-    for tokens that carry `sub` but no `email` (Cognito access tokens); without it such tokens are refused. `pats`
-    (default: a PatStore on svc.db) resolves `arpat_` personal access tokens."""
+    """`accounts` (anything with the AccountRepo `sign_in`, e.g. `store.bind(PreAuthScope()).accounts`) enables
+    resolving claim-less OIDC tokens to an account; without it such tokens are refused. The validator must then be
+    built with require_tenant=False. `userinfo` fetches the email for tokens that carry `sub` but no `email` (Cognito
+    access tokens); without it such tokens are refused. `pats` (a PatStore, Postgres only) resolves `arpat_` personal
+    access tokens; without it they are refused."""
     app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
     limiter = limiter or RateLimiter(rate=60, per=60.0)               # every request, per person
     action_limiter = action_limiter or RateLimiter(rate=10, per=3600.0)  # fix_submit + pr_open, per person
     # pre-auth, per source IP: every request spends a token; 30 auth failures in 5 min lock the IP for the window
     ip_limiter = ip_limiter or RateLimiter(rate=120, per=60.0, max_failures=30, failure_window=300.0)
-    members = SessionStore(svc.db)
-    pats = pats or PatStore(svc.db)
+    def role_scopes_of(account_id, tenant) -> frozenset:
+        """The person's live role scopes in `tenant` (AuthError 403 unless a member), read under that person's scope."""
+        try: return svc.storage.bind(PersonScope(str(account_id))).sessions.principal(str(account_id), tenant).scopes
+        except ScopeViolation: raise AuthError("not a member of that tenant", 403, "insufficient_scope")
+
+    def personal_org(account_id) -> Principal:
+        return svc.storage.bind(PersonScope(str(account_id))).sessions.principal(str(account_id), None)
 
     @app.get("/healthz")
     def healthz(): return {"status": "ok"}
@@ -154,14 +167,14 @@ def create_app(svc: Service, validator: TokenValidator, resource: str, *,
             return resolve_oidc_person(p, token)
         if p.account_id is None: raise AuthError("token is not tied to an account (no account claim)")
         if not p.tenant: raise AuthError("token has no tenant claim", 403, "insufficient_scope")
-        role_scopes = members.principal(p.account_id, p.tenant).scopes      # AuthError 403 unless a member
+        role_scopes = role_scopes_of(p.account_id, p.tenant)                # AuthError 403 unless a member
         return p, role_scopes
 
     def resolve_pat(token: str) -> tuple[Principal, frozenset]:
         """A personal access token: hash -> equality lookup -> its account + organisation; scopes from the LIVE role."""
-        ref = pats.lookup(token)          # malformed, unknown, revoked or deleted-account => None
+        ref = pats.lookup(token) if pats is not None else None   # malformed, unknown, revoked, deleted => None
         if ref is None: raise AuthError("invalid or revoked access token")
-        role_scopes = members.principal(ref.account_id, ref.tenant_id).scopes   # AuthError 403 unless still a member
+        role_scopes = role_scopes_of(ref.account_id, ref.tenant_id)     # AuthError 403 unless still a member
         try: pats.touch(ref)              # best effort: a failed last-used bump never fails the request
         except Exception as e: log.warning("mcp token last_used update failed: %s", type(e).__name__)
         granted = frozenset(t["scope"] for t in TOOLS.values() if t["role"] in role_scopes)
@@ -191,7 +204,7 @@ def create_app(svc: Service, validator: TokenValidator, resource: str, *,
             acct = accounts.sign_in(validator.issuer, str(c["sub"]), str(c["email"]), email_verified(c), c.get("name"))
         except AccountError as e:
             raise AuthError(f"sign-in refused: {e}")
-        sp = members.principal(acct.id, None)          # personal organisation, as a browser session defaults it
+        sp = personal_org(acct.id)                     # personal organisation, as a browser session defaults it
         return replace(p, tenant=sp.tenant, account_id=acct.id), sp.scopes
 
     def allowed(t, p, role_scopes): return t["scope"] in p.scopes and t["role"] in role_scopes
@@ -250,14 +263,16 @@ def create_app(svc: Service, validator: TokenValidator, resource: str, *,
         if not isinstance(args, dict): return tool_err(mid, {"error": "invalid_argument", "detail": "arguments must be an object"})
         if not allowed(t, p, role_scopes):
             obs.MCP_CALLS.labels(name, "denied").inc()
-            svc.db.audit(p.tenant, p.sub, "mcp.denied", name, {"needed": t["scope"], "role_needs": t["role"], "account_id": p.account_id})
+            svc.audit(p.tenant, p.sub, "mcp.denied", name, {"needed": t["scope"], "role_needs": t["role"], "account_id": p.account_id},
+                      chain=chain_for(None, p.account_id))
             return err(mid, -32001, f"insufficient_scope: {t['scope']} (and an org role allowing {t['role']})", 403)
         if t.get("action") and not action_limiter.allow(person):
             obs.MCP_CALLS.labels(name, "rate_limited").inc()
             return tool_err(mid, {"error": "rate_limited", "retry_after_seconds": int(action_limiter.per / action_limiter.rate) + 1})
         try: _check_args(t, args)               # validate BEFORE auditing: garbage/oversized input is never persisted
         except ToolError as e: obs.MCP_CALLS.labels(name, "error").inc(); return tool_err(mid, e.body)
-        svc.db.audit(p.tenant, p.sub, "mcp.call", name, {"args": {k: v for k, v in args.items() if k != "token"}, "account_id": p.account_id})
+        svc.audit(p.tenant, p.sub, "mcp.call", name, {"args": {k: v for k, v in args.items() if k != "token"}, "account_id": p.account_id},
+                  chain=chain_for(None, p.account_id))
         try:
             out = _dispatch(svc, p, name, args)
         except ToolError as e: obs.MCP_CALLS.labels(name, "error").inc(); return tool_err(mid, e.body)
@@ -270,9 +285,12 @@ def create_app(svc: Service, validator: TokenValidator, resource: str, *,
         except PermissionError:
             obs.MCP_CALLS.labels(name, "denied").inc()
             return tool_err(mid, {"error": "account_required"})
-        except (NotFound, KeyError):
+        except (NotFound, KeyError, ScopeViolation):
             obs.MCP_CALLS.labels(name, "not_found").inc()
             return tool_err(mid, {"error": "not_found"})
+        except Busy as e:
+            obs.MCP_CALLS.labels(name, "busy").inc()
+            return tool_err(mid, {"error": "busy", "retry_after_seconds": max(int(e.retry_after_s), 1)})
         except Exception:
             log.exception("tool failed"); obs.MCP_CALLS.labels(name, "error").inc()
             return tool_err(mid, {"error": "internal_error"})
@@ -376,28 +394,35 @@ def _search(store, a):
     return {"items": page, "next_cursor": _enc(off + limit) if off + limit < len(items) else None}
 
 
-def _explain(svc, p, a):
-    adv = svc.store.get(a["advisory_id"])
-    if adv is None: raise NotFound(a["advisory_id"])
-    ke = _kev_epss(svc.store, adv)
+def _advisory_body(adv) -> dict:
+    """The advisory-only part of an explanation (no tenant data, no live KEV/EPSS): what the shared cache holds."""
     affected = [{"ecosystem": af.ecosystem, "package": af.name, "ranges": [r["events"] for r in af.ranges], "fixed_versions": _fixed(af)}
                 for af in adv.affected]
     guidance = [f"{x['ecosystem']}/{x['package']}: upgrade to {x['fixed_versions'][0]} or later" if x["fixed_versions"]
                 else f"{x['ecosystem']}/{x['package']}: no fixed version known; consider removing, replacing or isolating it"
                 for x in affected]
-    impact = (f"Severity {adv.severity}. " + ("Listed in CISA KEV (known exploited). " if ke["kev"] else "Not in CISA KEV. ")
+    return {"advisory_id": adv.id, "aliases": adv.aliases, "summary": adv.summary, "details": adv.details[:4000],
+            "severity": adv.severity, "affected": affected, "fix_guidance": guidance, "references": adv.references[:20],
+            "source": adv.source, "license": adv.license, "modified": adv.modified or None}
+
+
+def _explain(svc, p, a):
+    adv = svc.vulns.get(a["advisory_id"])
+    if adv is None: raise NotFound(a["advisory_id"])
+    ke = _kev_epss(svc.vulns, adv)
+    body = svc.cached_explanation(adv.id, adv.modified or None)
+    cached = body is not None
+    if not cached:
+        body = _advisory_body(adv)
+        svc.cache_explanation(adv.id, body)          # system-bound write (Ruling 30); advisory-only body
+    impact = (f"Severity {body['severity']}. " + ("Listed in CISA KEV (known exploited). " if ke["kev"] else "Not in CISA KEV. ")
               + f"EPSS {ke['epss']:.3f}.")
-    out = {"advisory_id": adv.id, "aliases": adv.aliases, "summary": adv.summary, "details": adv.details[:4000],
-           "severity": adv.severity, "impact": impact, **ke, "affected": affected, "fix_guidance": guidance,
-           "references": adv.references[:20], "source": adv.source, "license": adv.license,
-           "generated_by": "template", "cached": False}
-    if a.get("project_id"):
+    out = {**{k: v for k, v in body.items() if k != "modified"}, "impact": impact, **ke,
+           "generated_by": "template", "cached": cached}
+    if a.get("project_id"):                           # this tenant's findings: per call, never cached
         pid = _uuid(a["project_id"]); svc._project(p.tenant, pid)      # NotFound outside this tenant
-        ids = [adv.id, *adv.aliases]
-        with svc.db.tenant(p.tenant) as c:
-            rows = c.execute(text("SELECT package, version, fix_state, fixed_versions FROM findings WHERE project_id=:p AND advisory = ANY(:a)"),
-                             {"p": pid, "a": ids}).mappings().all()
-        out["project"] = {"project_id": pid, "findings": [dict(r) for r in rows],
+        rows = svc.project_findings(p.tenant, pid, [adv.id, *adv.aliases])
+        out["project"] = {"project_id": pid, "findings": rows,
                           "note": None if rows else "no recorded finding; run repos_affected for this project to scan it"}
     return out
 
@@ -407,7 +432,7 @@ def _repos_affected(svc, p, a):
         projects = [svc._project(p.tenant, _uuid(a["project_id"]))]
         off, limit = 0, 1
     else:
-        projects, off, limit = svc.db.projects(p.tenant), _offset(a.get("cursor")), a.get("limit", 5)
+        projects, off, limit = svc.projects(p.tenant), _offset(a.get("cursor")), a.get("limit", 5)
     items, errors = [], []
     for proj in projects[off:off + limit]:
         pid = str(proj["id"])
@@ -422,11 +447,10 @@ def _repos_affected(svc, p, a):
 
 def _job_status(svc, p, a):
     jid = _uuid(a["job_id"])
-    j = svc.q.get(p.tenant, jid)
+    j = svc.job(p.tenant, jid)
     if not j: raise NotFound(jid)
     r = j["result"] or {}
-    with svc.db.tenant(p.tenant) as c:
-        appr = {row.kind: row.status for row in c.execute(text("SELECT kind, status FROM approvals WHERE job_id=:j"), {"j": jid})}
+    appr = svc.job_approvals(p.tenant, jid)
     return {"job_id": jid, "project_id": str(j["project_id"]), "status": j["status"], "outcome": r.get("outcome"),
             "confidence": r.get("confidence"), "versions": r.get("versions") or {}, "error": r.get("error"),
             "gates": [{"name": g.get("name"), "status": g.get("status")} for g in r.get("gates", [])],
@@ -434,12 +458,12 @@ def _job_status(svc, p, a):
 
 
 def _usage(svc, p):
-    return svc.ledger.status(p.account_id).to_dict() if svc.ledger is not None else None
+    return svc.usage(p.account_id)
 
 
 def _dispatch(svc: Service, p: Principal, name: str, a: dict):
-    if name == "advisories_latest": return _latest(svc.store, a)
-    if name == "advisories_search": return _search(svc.store, a)
+    if name == "advisories_latest": return _latest(svc.vulns, a)
+    if name == "advisories_search": return _search(svc.vulns, a)
     if name == "advisory_explain": return _explain(svc, p, a)
     if name == "repos_affected": return _repos_affected(svc, p, a)
     if name == "propose_version": return svc.propose_version(p.tenant, _uuid(a["project_id"]), a["package"])

@@ -22,9 +22,11 @@ from remediation.store.errors import ScopeViolation
 MAX_PRESIGN_TTL_S = 3600
 
 
-def evidence_key(tenant_id: str, job_id: str) -> str:
-    """Where a job's full result (its evidence) is kept."""
-    return f"{tenant_id}/{job_id}.json"
+def evidence_key(tenant_id: str, job_id: str, attempt: int | None = None) -> str:
+    """Where a job's full result (its evidence) is kept. With `attempt` (the job's attempt number, as the queue writes
+    it) each attempt gets its own key, so a stalled worker of an earlier attempt can never overwrite the blob of the
+    attempt that holds the job now."""
+    return f"{tenant_id}/{job_id}.json" if attempt is None else f"{tenant_id}/{job_id}/{int(attempt)}.json"
 
 
 @runtime_checkable

@@ -390,16 +390,6 @@ def test_session_ttl_is_threaded_to_every_backend(db):
         assert store.bind(PreAuthScope()).sessions.ttl_seconds == 60
 
 
-def test_bootstrap_refuses_an_item_store_until_service_is_wired(db):
-    from remediation.billing import ConfigError
-    from remediation.bootstrap import build_store
-    with pytest.raises(ConfigError, match="Task 39"):
-        build_store(db, b"salt", {"REMEDIATION_STORE": "memory"})
-    store = build_store(db, b"salt", {"SESSION_TTL_SECONDS": "120"})
-    assert store.bind(PreAuthScope()).backend == "postgres"
-    assert store.bind(PreAuthScope()).sessions.ttl_seconds == 120
-
-
 # ---- fix round 1: unmetered billing, unstorable webhook ids, non-uuid ids on Postgres -------------------------------
 def test_unmetered_billing_is_off_quietly(caplog):
     """No identity salt (unmetered dev) means no store: billing is off whatever the provider. The worker's sweep is a
@@ -411,7 +401,7 @@ def test_unmetered_billing_is_off_quietly(caplog):
     for provider in (NullProvider(), PlaceholderProvider(SECRET)):
         svc = BillingService(None, provider)
         assert svc.enabled is False and svc.sweep() == 0
-        fake = SimpleNamespace(billing=svc, ledger=None)
+        fake = SimpleNamespace(billing=svc, metered=False)
         with caplog.at_level("ERROR"):
             assert Service.reap_usage(fake) == 0
         assert "billing sweep failed" not in caplog.text

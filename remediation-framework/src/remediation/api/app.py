@@ -5,7 +5,6 @@ from pathlib import Path
 from fastapi import FastAPI, Request, HTTPException, Depends, Response
 from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
 from pydantic import BaseModel
-from sqlalchemy import text
 from .. import obs, webhooks, evidence
 from ..auth import AuthError, TokenValidator, bearer_from_header, protected_resource_metadata, Principal, SCOPES
 from ..service import Service, NotApproved, NotFound
@@ -44,9 +43,11 @@ class DecisionIn(BaseModel):
 
 
 def create_app(svc: Service, validator: TokenValidator, resource: str, secrets, issuer_public: str = "",
-               browser_auth: BrowserAuth | None = None, store=None) -> FastAPI:
+               browser_auth: BrowserAuth | None = None, store=None, pats=None) -> FastAPI:
     """`store` is the storage port Store (remediation.store) the accounts, usage and billing routes bind per request
-    (`app.state.store`); None means metering is not configured."""
+    (`app.state.store`); None means metering is not configured. The data routes go through `svc` (Service binds the
+    caller's tenant scope itself). `pats` (accounts.pats.PatStore) enables the MCP token routes; it exists on the
+    Postgres backend only, so on the item backends those routes are absent."""
     app = FastAPI(title="Remediation Workbench", docs_url=None, redoc_url=None, openapi_url=None)
     app.state.store = store
 
@@ -95,7 +96,8 @@ def create_app(svc: Service, validator: TokenValidator, resource: str, secrets, 
 
     if browser_auth is not None:
         app.include_router(auth_router(browser_auth))
-        app.include_router(token_router(svc.db, browser_auth))
+        if pats is not None:
+            app.include_router(token_router(svc.audit, browser_auth, pats))
     app.include_router(usage_router(authenticate))
     from ..billing import NullProvider
     from ..billing.service import BillingService
@@ -108,7 +110,7 @@ def create_app(svc: Service, validator: TokenValidator, resource: str, secrets, 
 
     @app.get("/readyz")
     def readyz():
-        try: svc.db.ping()
+        try: svc.ping()
         except Exception: return JSONResponse({"status": "db_unavailable"}, 503)
         try: data = svc.data_status(float(__import__("os").environ.get("SYNC_STALE_HOURS", "48")))
         except Exception: data = {"stale": True, "error": "status unavailable"}
@@ -137,13 +139,14 @@ def create_app(svc: Service, validator: TokenValidator, resource: str, secrets, 
     # ---- projects
     @app.get("/api/projects")
     def projects(p: Principal = need("projects:read")):
-        return [{**r, "id": str(r["id"]), "tenant_id": str(r["tenant_id"]), "created_at": str(r["created_at"])} for r in svc.db.projects(p.tenant)]
+        return [{**r, "id": str(r["id"]), "tenant_id": str(r["tenant_id"]), "created_at": str(r["created_at"])} for r in svc.projects(p.tenant)]
 
     @app.post("/api/projects", status_code=201)
     def add_project(body: ProjectIn, p: Principal = need("projects:write")):
         svc.check_add_project(p.account_id, p.tenant, body.repo)
-        pid = svc.db.add_project(p.tenant, body.name, body.repo, body.local_path, body.params)
-        svc.db.audit(p.tenant, p.sub, "project.upsert", pid, {"repo": body.repo}); return {"id": pid}
+        try: pid = svc.add_project(p.tenant, p.sub, body.name, body.repo, body.local_path, body.params, account_id=p.account_id)
+        except NotFound: raise HTTPException(404, "organisation not found")
+        return {"id": pid}
 
     @app.post("/api/projects/{pid}/scan")
     def scan(pid: str, p: Principal = need("findings:read", "jobs:submit")):
@@ -152,9 +155,8 @@ def create_app(svc: Service, validator: TokenValidator, resource: str, secrets, 
 
     @app.get("/api/findings")
     def findings(p: Principal = need("findings:read")):
-        with svc.db.tenant(p.tenant) as c:
-            rows = c.execute(text("SELECT f.*, pr.name AS project_name FROM findings f JOIN projects pr ON pr.id=f.project_id ORDER BY f.kev DESC, f.epss DESC, f.created_at DESC")).all()
-        return [{**dict(r._mapping), "id": str(r.id), "tenant_id": str(r.tenant_id), "project_id": str(r.project_id), "created_at": str(r.created_at)} for r in rows]
+        return [{**f, "id": str(f["id"]), "tenant_id": str(f["tenant_id"]), "project_id": str(f["project_id"]),
+                 "created_at": str(f["created_at"])} for f in svc.findings(p.tenant)]
 
     # ---- jobs
     @app.post("/api/jobs", status_code=202)
@@ -164,26 +166,32 @@ def create_app(svc: Service, validator: TokenValidator, resource: str, secrets, 
                                        account_id=p.account_id)
         except Denied: raise
         except PermissionError: return JSONResponse({"error": "account_required"}, 403)
+        except NotFound: raise HTTPException(404, "project not found")
         except Exception as e:
             if "foreign key" in str(e).lower() or "violates" in str(e).lower(): raise HTTPException(404, "project not found")
             raise
         return {"job_id": jid, "created": created}
 
+    # never shown: timestamps are re-added as strings; the allowance keys (salted identity hashes) and the blob ref are
+    # internal to metering and storage
+    HIDDEN = ("result", "created_at", "updated_at", "run_after", "locked_until", "email_key", "identity_key", "result_ref")
+
     def _job_out(j, full=False):
-        o = {k: (str(v) if k in ("id", "tenant_id", "project_id") else v) for k, v in j.items() if k not in ("result", "created_at", "updated_at", "run_after", "locked_until")}
+        o = {k: (str(v) if k in ("id", "tenant_id", "project_id", "account_id") and v is not None else v)
+             for k, v in j.items() if k not in HIDDEN}
         o["created_at"] = str(j["created_at"])
         if full: o["result"] = j["result"]
         else: o["versions"] = (j.get("result") or {}).get("versions")
         return o
 
     @app.get("/api/jobs")
-    def jobs(p: Principal = need("jobs:read")): return [_job_out(j) for j in svc.q.list(p.tenant)]
+    def jobs(p: Principal = need("jobs:read")): return [_job_out(j) for j in svc.jobs(p.tenant)]
 
     @app.get("/api/jobs/{jid}")
     def job(jid: str, p: Principal = need("jobs:read")):
-        j = svc.q.get(p.tenant, jid)
+        j = svc.job(p.tenant, jid)
         if not j: raise HTTPException(404, "job not found")
-        o = _job_out(j, True); o["events"] = [{**e, "ts": str(e["ts"])} for e in svc.q.events(p.tenant, jid)]
+        o = _job_out(j, True); o["events"] = [{**e, "ts": str(e["ts"])} for e in svc.job_events(p.tenant, jid)]
         o["markdown"] = evidence.render_markdown(j["result"], jid) if j["result"] and "outcome" in j["result"] else None
         return o
 
@@ -218,14 +226,12 @@ def create_app(svc: Service, validator: TokenValidator, resource: str, secrets, 
         if not webhooks.verify(secret, body, request.headers.get("x-hub-signature-256")): raise HTTPException(401, "bad signature")
         delivery = request.headers.get("x-github-delivery")
         if not delivery: raise HTTPException(400, "missing delivery id")
-        with svc.db.tenant(tenant_id) as c:
-            ins = c.execute(text("INSERT INTO webhook_deliveries(tenant_id,delivery_id) VALUES (:t,:d) ON CONFLICT DO NOTHING"), {"t": tenant_id, "d": delivery}).rowcount
-        if not ins: return {"status": "duplicate_ignored"}      # replay protection
+        if not svc.webhook_first_seen(tenant_id, delivery): return {"status": "duplicate_ignored"}      # replay protection
         payload = json.loads(body or b"{}"); event = request.headers.get("x-github-event", "")
         repo = (payload.get("repository") or {}).get("full_name")
         if event in ("push", "repository_vulnerability_alert", "dependabot_alert") and repo:
-            with svc.db.tenant(tenant_id) as c:
-                pid = c.execute(text("SELECT id FROM projects WHERE repo=:r"), {"r": repo}).scalar()
+            proj = svc.project_by_repo(tenant_id, repo)
+            pid = proj["id"] if proj else None
             if pid:
                 # webhook jobs carry no person: allowed unmetered outside prod, refused (not crashed) in prod
                 try: jid, created = svc.submit(tenant_id, str(pid), f"webhook:{event}", f"webhook:{delivery}")

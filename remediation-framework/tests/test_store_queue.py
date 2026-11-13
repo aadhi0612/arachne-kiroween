@@ -599,7 +599,7 @@ def test_large_result_goes_to_the_blob_and_get_resolves_it(item_env):
     big = _big()
     assert q.complete(t, j, "w1", "verified", big) is True
     raw = _raw_job(store, t, j)
-    assert raw["status"] == "done" and raw["result_ref"] == f"s3://b/{t}/{j}.json"
+    assert raw["status"] == "done" and raw["result_ref"] == f"s3://b/{t}/{j}/1.json"   # per-attempt key
     stub = json.loads(raw["result_summary"])
     assert stub == {"outcome": "verified", "result_truncated": True, "result_bytes": len(json.dumps(big).encode())}
     assert json.loads(blobs.get(raw["result_ref"], tenant_id=t)) == big

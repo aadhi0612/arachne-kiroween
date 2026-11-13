@@ -309,13 +309,21 @@ QUEUE_RULES: dict[str, Rule] = {
 class PgLedger(Scoped):
     """UsageLedger over Ledger (scope rules as LEDGER_RULES). The settles also take the item backend's `email_key`
     (the key stored on the job, Ruling 23) and ignore it: the SQL functions find the reservation by job id, so they
-    never depended on the live profile. As the item ledger does, request_more / grant / decline write their own audit
+    never depended on the live profile. reserve / transfer take the item backend's `tenant_id` (the job's, which the
+    item reaper ConditionChecks; Ruling 25) and ignore it: usage_reap has no job check of its own, so on Postgres the
+    caller's `keep` (Service.reap_usage passes the queue's live_ids) is what protects jobs in flight. As the item ledger does, request_more / grant / decline write their own audit
     event (actions usage.request / usage.grant / usage.decline, detail account_id + granted_qty), so callers never
     audit them a second time (Ruling 26)."""
 
     def __init__(self, ledger: Ledger, scope: Scope, audit: Callable | None = None):
         super().__init__(ledger, scope, LEDGER_RULES)
         self._audit = audit or (lambda *a, **k: None)
+
+    def reserve(self, account_id, job_id, now=None, *, tenant_id=None) -> None:
+        return self.__getattr__("reserve")(account_id, job_id, now)
+
+    def transfer(self, account_id, old_job_id, new_job_id, reason, now=None, *, tenant_id=None) -> None:
+        return self.__getattr__("transfer")(account_id, old_job_id, new_job_id, reason, now)
 
     def consume(self, account_id, job_id, now=None, *, email_key=None) -> bool:
         return self.__getattr__("consume")(account_id, job_id, now)
@@ -832,13 +840,13 @@ class PgAuditSink:
 
 class PostgresStore:
     def __init__(self, db, salt: bytes, clock: Callable[[], dt.datetime] | None = None,
-                 session_ttl: int = DEFAULT_TTL_SECONDS):
+                 session_ttl: int = DEFAULT_TTL_SECONDS, backoff_base: int | None = None):
         self.db, self.salt, self.clock = db, salt, clock
         self.audit = PgAuditSink(db)
         self._accounts = AccountStore(db, salt, clock)
         self._sessions = SessionStore(db, session_ttl, clock=clock)
         self._ledger = Ledger(db, salt)
-        self._queue = Queue(db)
+        self._queue = Queue(db) if backoff_base is None else Queue(db, backoff_base=backoff_base)
         self._limiter = InProcessRateLimiter(clock)
 
     def bind(self, scope: Scope) -> Repos:

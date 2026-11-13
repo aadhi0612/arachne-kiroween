@@ -30,13 +30,15 @@ class ItemBackedStore:
     audit events (default here: a RecordingAudit, exposed as `.audit`; `open_store` passes the durable AuditSink).
     `blobs` (optional BlobStore) takes large job results; it is given to the job queue and the advisory repo
     (system-scope keys under `advisories/` only), not exposed as `Repos.blobs` (that port takes tenant_id per call,
-    unscoped). `session_ttl` is the browser session lifetime in seconds."""
+    unscoped). `session_ttl` is the browser session lifetime in seconds; `backoff_base` the job queue's retry backoff
+    base in seconds (default queue.BACKOFF_BASE_S)."""
 
     def __init__(self, items: ItemStore, salt: bytes, *, backend: str = "memory",
                  clock: Callable[[], dt.datetime] | None = None, audit=None, blobs=None,
-                 session_ttl: int | None = None):
+                 session_ttl: int | None = None, backoff_base: int | None = None):
         from remediation.accounts.sessions import DEFAULT_TTL_SECONDS
         self.items, self.salt, self.backend, self.blobs = items, salt, backend, blobs
+        self._queue_kw = {} if backoff_base is None else {"backoff_base": int(backoff_base)}
         self.session_ttl = DEFAULT_TTL_SECONDS if session_ttl is None else session_ttl
         self.clock = clock or (lambda: dt.datetime.now(dt.timezone.utc))
         self.audit = audit if audit is not None else RecordingAudit()
@@ -62,7 +64,7 @@ class ItemBackedStore:
                      sessions=ItemSessionRepo(self.items, scope, self.clock, self.session_ttl),
                      rate_limits=ItemRateLimiter(self.items, scope, self.clock),
                      ledger=ledger,
-                     jobs=ItemJobQueue(self.items, scope, self.clock, self.blobs, ledger=ledger),
+                     jobs=ItemJobQueue(self.items, scope, self.clock, self.blobs, ledger=ledger, **self._queue_kw),
                      approvals=ItemApprovalRepo(self.items, scope, self.clock),
                      plans=ItemPlanRepo(self.items, scope, self.clock),
                      billing=ItemBillingRepo(self.items, scope, self.clock),

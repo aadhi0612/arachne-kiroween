@@ -41,7 +41,7 @@ def main(argv=None) -> int:
     record = None
     if os.environ.get("RECORD_SYNC_IN_DB") == "1":
         from .bootstrap import build_service
-        svc, _ = build_service(); record = svc.record_sync_run
+        record = build_service().record_sync_run
     rep = run_sync([x for x in a.source.split(",")], data_dir=a.data_dir, kb=a.kb, secrets=secrets,
                    ecosystems=a.ecosystems.split(","), ghsa_mode=a.ghsa_mode, record=record)
     out = json.dumps(rep, indent=1, default=str)
@@ -56,8 +56,8 @@ if __name__ == "__main__":
 
 def _reap_usage() -> int:
     from . import bootstrap
-    svc, _ = bootstrap.build_service()
-    if svc.ledger is None:
+    svc = bootstrap.build_service()
+    if not svc.metered:
         print("metering is not configured", file=sys.stderr); return 2
     print(svc.reap_usage())
     return 0

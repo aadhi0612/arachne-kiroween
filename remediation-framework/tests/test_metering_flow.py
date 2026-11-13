@@ -4,9 +4,8 @@ Real Postgres (as rem_app), real dev IdP + browser sessions, real pipeline on th
 One use = one PR created: failed/unverifiable/no-fix/dead jobs release, a verified job holds its reservation while
 awaiting approval, open_pr consumes exactly once.
 
-Entitlements, the browser session/account side and the /v1/usage routes run on the storage ports (the Postgres
-backend here); Service, the worker and MCP still run on Database/Queue/Ledger until Task 39, so this flow is
-Postgres-only (the memory/DynamoDB parity of the wired parts is in test_ports_wiring_accounts.py).
+Everything runs on the storage ports (Task 39), the Postgres backend here; the probes (usage events, audit rows) are
+raw SQL. The same scenarios run on the item backends (memory, DynamoDB Local) in test_ports_wiring_service.py.
 """
 import datetime as dt
 import json
@@ -26,13 +25,14 @@ from remediation.api.auth_routes import BrowserAuth, OIDCClient, RateLimiter
 from remediation.auth import TokenValidator
 from remediation.mcp.server import TOOLS, create_app as create_mcp
 from remediation.metering.entitlements import Decision, Denied, Entitlements
+from remediation.accounts.pats import PatStore
 from remediation.metering.ledger import Ledger
-from remediation.queue import Queue
 from remediation.registry import MirrorMetaClient
 from remediation.scm.local import LocalSCM
 from remediation.secrets import FileSecretProvider
 from remediation.service import Service
 from remediation.store.factory import open_store
+from remediation.store.scopes import SystemScope
 from remediation.worker import Worker
 from conftest import KB, REPOS
 from test_sessions_api import CALLBACK, CLIENT, ISS, API, callback, start_login
@@ -58,17 +58,20 @@ def w(db, pg_urls, store, mirror, tmp_path, monkeypatch):
     monkeypatch.setenv("PROFILE", "test")
     idp = devidp.DevIdP(ISS)
     idp_http = TestClient(devidp.create_app(idp=idp, client_secret="dev-secret", code_clients={CLIENT: [CALLBACK]}), base_url=ISS)
-    acc, led, ports = AccountStore(db, SALT), Ledger(db, SALT), open_store("postgres", db=db, salt=SALT)
-    svc = Service(db, Queue(db, backoff_base=0), store, MirrorMetaClient(mirror.url), mirror.url, KB, MockLLM(),
-                  LocalSCM(tmp_path / "scm"), ledger=led, entitlements=Entitlements(ports))
+    acc, led = AccountStore(db, SALT), Ledger(db, SALT)
+    ports = open_store("postgres", db=db, salt=SALT, backoff_base=0)
+    svc = Service(ports, store, MirrorMetaClient(mirror.url), mirror.url, KB, MockLLM(), LocalSCM(tmp_path / "scm"),
+                  entitlements=Entitlements(ports))
     oidc = OIDCClient(issuer=ISS, client_id=CLIENT, authorize_url=ISS + "/authorize", token_url=ISS + "/token",
                       redirect_uri=CALLBACK, http=idp_http, jwks=idp.jwks())
     browser = BrowserAuth(oidc=oidc, store=ports, state_key=os.urandom(32), limiter=RateLimiter(rate=10_000),
                           metered=True)
     app = create_app(svc, TokenValidator(ISS, API, jwks=idp.jwks()), API, FileSecretProvider(tmp_path), browser_auth=browser,
-                     store=ports)
-    mcp = TestClient(create_mcp(svc, TokenValidator(ISS, MCPR, jwks=idp.jwks()), MCPR), raise_server_exceptions=False)
+                     store=ports, pats=PatStore(db))
+    mcp = TestClient(create_mcp(svc, TokenValidator(ISS, MCPR, jwks=idp.jwks()), MCPR, pats=PatStore(db)),
+                     raise_server_exceptions=False)
     yield SimpleNamespace(db=db, svc=svc, led=led, acc=acc, idp=idp, idp_http=idp_http, app=app, mcp=mcp,
+                          q=ports.bind(SystemScope("test")).jobs, ports=ports,
                           bearer=TestClient(app, base_url=API, raise_server_exceptions=False))
     _kill_unfinished_jobs(pg_urls[0])
 
@@ -103,7 +106,7 @@ def bearer(w, tenant, scopes, account_id=None, aud=API, sub="ops@example.com"):
 def drain(w, tenant, jid):
     wk = Worker(w.svc, "metering-worker", lease_seconds=60)
     for _ in range(20):
-        j = w.svc.q.get(tenant, jid)
+        j = w.svc.job(tenant, jid)
         if j["status"] in ("done", "dead"):
             return j
         wk.run_once()
@@ -222,7 +225,7 @@ def test_major_bump_reject_releases_and_approve_rerun_pr_is_one_use(w):
     new = r.json()["new_job"]
     assert new and new != jid
     assert events(w, a.aid, jid)[-1][:2] == ("release", "superseded")
-    assert w.svc.q.get(a.tenant, new)["account_id"] is not None
+    assert w.svc.job(a.tenant, new)["account_id"] is not None
     assert drain(w, a.tenant, new)["outcome"] == "verified"
     assert a.c.post(f"/api/approvals/{new}/open_pr", json={"approve": True}).status_code == 200
     assert a.c.post(f"/api/jobs/{new}/open-pr").status_code == 200
@@ -382,14 +385,14 @@ def test_reap_keeps_live_leases_and_cli_reaps(w, monkeypatch, capsys):
     orphan, live = str(uuid.uuid4()), str(uuid.uuid4())
     w.led.reserve(a.aid, orphan, old)
     w.led.reserve(a.aid, live, old)
-    w.svc.q.enqueue(a.tenant, pid, uuid.uuid4().hex, {}, job_id=live, account_id=a.aid)
-    claimed = w.svc.q.claim("reap-test", 300)
+    w.q.enqueue(a.tenant, pid, uuid.uuid4().hex, {}, job_id=live, account_id=a.aid)
+    claimed = w.q.claim("reap-test", 300)
     assert str(claimed["id"]) == live and str(claimed["account_id"]) == a.aid
     assert w.svc.reap_usage() >= 1
     assert events(w, a.aid, orphan)[-1][:2] == ("release", "reaped")
     assert [e[0] for e in events(w, a.aid, live)] == ["reserve"]
-    w.svc.q.complete(a.tenant, live, "reap-test", "failed", {"outcome": "failed"})
-    monkeypatch.setattr("remediation.bootstrap.build_service", lambda env=None: (w.svc, None))
+    w.q.complete(a.tenant, live, "reap-test", "failed", {"outcome": "failed"})
+    monkeypatch.setattr("remediation.bootstrap.build_service", lambda env=None: w.svc)
     assert cli.main(["reap-usage"]) == 0
     assert capsys.readouterr().out.strip().isdigit()
     assert events(w, a.aid, live)[-1][:2] == ("release", "reaped")
@@ -406,7 +409,7 @@ def test_reaper_keeps_a_still_queued_job_older_than_max_age(w):
     pid = project(a)
     jid = str(uuid.uuid4())
     w.led.reserve(a.aid, jid, dt.datetime.now(UTC) - dt.timedelta(hours=2))
-    w.svc.q.enqueue(a.tenant, pid, uuid.uuid4().hex, {}, job_id=jid, account_id=a.aid)
+    w.q.enqueue(a.tenant, pid, uuid.uuid4().hex, {}, job_id=jid, account_id=a.aid)
     w.svc.reap_usage()
     assert [e[0] for e in events(w, a.aid, jid)] == ["reserve"]
 
@@ -452,7 +455,7 @@ def test_approving_a_major_bump_at_the_limit_moves_the_use_to_the_rerun(w):
 def test_concurrent_submit_cannot_take_the_slot_freed_by_a_rerun(w):
     import threading
     a, jid = _major_at_limit(w)
-    pid = w.svc.q.get(a.tenant, jid)["project_id"]
+    pid = w.svc.job(a.tenant, jid)["project_id"]
     stop, won, errors = threading.Event(), [], []
 
     def hammer():

@@ -17,7 +17,6 @@ from remediation.agents.llm import MockLLM
 from remediation.api.app import create_app, SCOPES
 from remediation.api.auth_routes import BrowserAuth, CallbackError, OIDCClient, RateLimiter
 from remediation.auth import TokenValidator, ROLE_SCOPES
-from remediation.queue import Queue
 from remediation.registry import MirrorMetaClient
 from remediation.scm.local import LocalSCM
 from remediation.secrets import FileSecretProvider
@@ -48,7 +47,7 @@ def idp(monkeypatch):
 def _build(db, store, mirror, idp, tmp_path, *, secure=True, base=API, clock=None, ports=None):
     i, idp_http = idp
     ports = ports or open_store("postgres", db=db, salt=SALT)
-    svc = Service(db, Queue(db, backoff_base=0), store, MirrorMetaClient(mirror.url), mirror.url, KB, MockLLM(), LocalSCM(tmp_path / "scm"))
+    svc = Service(ports, store, MirrorMetaClient(mirror.url), mirror.url, KB, MockLLM(), LocalSCM(tmp_path / "scm"))
     oidc = OIDCClient(issuer=ISS, client_id=CLIENT, authorize_url=ISS + "/authorize", token_url=ISS + "/token",
                       redirect_uri=base + "/auth/callback", http=idp_http, jwks=i.jwks())
     clock = clock or Clock()
@@ -88,8 +87,6 @@ def env(request, db, pg_urls, store, mirror, idp, tmp_path):
                 hooks=hooks, expire_sessions=expire_sessions, create_tenant=create_tenant)
 
 
-# the cases that write through the data API (Service on Postgres until Task 39) run on the Postgres backend only
-postgres_only = pytest.mark.parametrize("env", ["postgres"], indirect=True)
 
 
 def _email(): return f"u-{uuid.uuid4().hex[:10]}@example.com"
@@ -203,7 +200,6 @@ def test_idp_error_on_callback_is_400(env):
 
 # ---------------- CSRF, logout, expiry
 
-@postgres_only
 def test_mutation_with_cookie_requires_csrf(env):
     _, csrf = login(env)
     body = {"name": "x", "repo": f"o/r-{uuid.uuid4().hex[:4]}"}
@@ -248,7 +244,6 @@ def test_deleted_account_session_is_401(env):
 
 # ---------------- tenancy and roles
 
-@postgres_only
 def test_x_tenant_id_and_role_scopes(env):
     owner_me, _ = login(env)
     oid = owner_me["account"]["id"]
@@ -289,7 +284,7 @@ def test_role_scope_mapping_defined_once():
 # ---------------- bearer unchanged
 
 def test_bearer_still_works_and_is_csrf_exempt(env):
-    t = env["db"].create_tenant("t-" + uuid.uuid4().hex[:6])
+    t = env["create_tenant"]("t-" + uuid.uuid4().hex[:6])
     tok = env["idp"].issue("svc", t, API, SCOPES)
     r = env["api"].post("/api/projects", headers={"Authorization": "Bearer " + tok}, json={"name": "x", "repo": "a/b"})
     assert r.status_code == 201
@@ -470,8 +465,9 @@ def test_bootstrap_browser_auth_only_when_configured(db):
 
     class Secrets:
         def get(self, name): return {"session_state_key": "k", "account_identity_salt": "s"}[name]
-    assert build_browser_auth(db, Secrets(), {}) is None
-    b = build_browser_auth(db, Secrets(), {"OIDC_CLIENT_ID": CLIENT, "OIDC_ISSUER": ISS, "OIDC_AUTHORIZE_URL": ISS + "/authorize",
+    ports = open_store("postgres", db=db, salt=SALT)
+    assert build_browser_auth(ports, Secrets(), {}) is None
+    b = build_browser_auth(ports, Secrets(), {"OIDC_CLIENT_ID": CLIENT, "OIDC_ISSUER": ISS, "OIDC_AUTHORIZE_URL": ISS + "/authorize",
                                            "OIDC_TOKEN_URL": ISS + "/token", "OIDC_JWKS_URI": ISS + "/jwks", "PUBLIC_URL": API + "/",
                                            "COOKIE_SECURE": "0"})
     assert b.oidc.redirect_uri == CALLBACK and b.cookie_secure is False and b.oidc.client_secret is None

@@ -2,6 +2,8 @@
 
 Every tenant-scoped transaction sets `app.tenant_id` (transaction-local); RLS enforces isolation in the DB,
 not just in application code.  No in-memory state: queue, approvals, audit, webhooks all live in Postgres.
+This is the Postgres backend's connection layer only: application code reaches it through the storage ports
+(store.postgres.PostgresStore); service.py, mcp/server.py and api/ never import it.
 """
 from __future__ import annotations
 import contextlib, uuid

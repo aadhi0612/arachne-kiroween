@@ -17,6 +17,7 @@ from remediation.billing import BadSignature, BillingEvent, NullProvider
 from remediation.billing.placeholder import PlaceholderProvider
 from remediation.billing.service import BillingService, CheckoutUrls
 from remediation.store.factory import open_store
+from remediation.store.scopes import SystemScope
 
 SECRET = b"svc-test-secret"
 T0 = datetime(2026, 11, 10, 12, 0, tzinfo=timezone.utc)
@@ -321,7 +322,8 @@ def test_paying_metered_plan_continues_past_allowance_and_reports_overage(db, po
     job = str(uuid.uuid4())
     meter.led.reserve(a, job, NOW)                        # the ledger now lets it through
     assert not meter.led.is_overage(a, job)               # a reservation is not yet a consumed use
-    fake = SimpleNamespace(job_account=Service.job_account, ledger=meter.led, billing=BillingService(ports, PlaceholderProvider(SECRET, db=db)))
+    fake = SimpleNamespace(job_account=Service.job_account, metered=True, _settler=lambda: ports.bind(SystemScope("settle")).ledger,
+                           billing=BillingService(ports, PlaceholderProvider(SECRET, db=db)))
     Service._consume(fake, {"id": job, "account_id": a})
     assert meter.led.is_overage(a, job)
     assert owner(f"SELECT count(*) FROM billing_usage_reports WHERE idempotency_key='job:{job}'") == 1

@@ -1,30 +1,73 @@
-"""Application service used by API, worker and MCP. All state in Postgres; every write is audited."""
+"""Application service used by API, worker and MCP. Every read and write goes through the storage ports
+(remediation.store): each method binds the narrowest scope itself, so the same code runs on the Postgres adapter and on
+the item backends (memory, DynamoDB). Every write is audited.
+
+Scopes:
+  - tenant data (projects, findings, jobs, approvals): `TenantScope(tenant, account_id)` of the caller; a person who
+    is not the caller never appears in it.
+  - usage settles (mark_awaiting, release, consume, is_overage): SystemScope, acting on the JOB's stored account and
+    allowance key (`email_key`, Ruling 23), never the caller's: the worker and a second member who approves or opens
+    the PR settle the submitter's use. The job itself was read under the caller's tenant scope first, so a caller can
+    only settle a job of its own tenant.
+  - reaper, sync bookkeeping, readiness, the shared advisory-explanation cache: SystemScope.
+"""
 from __future__ import annotations
-import json, logging, shutil, subprocess, tempfile, uuid
+import logging, shutil, subprocess, tempfile, uuid
 from pathlib import Path
-from sqlalchemy import text
 from . import ecosystems, evidence, resolver as R
 from .pipeline import Ctx, Strategy, run as run_pipeline, IGNORE
 from . import obs
+from .accounts.store import Forbidden
 from .metering import is_prod
 from .metering.entitlements import QUOTA_CODES, Decision, Denied, quota_decision
 from .metering.ledger import QuotaExhausted
+from .store.errors import ScopeViolation, Unsupported
+from .store.scopes import PersonScope, SystemScope, TenantScope
 
 log = logging.getLogger("remediation.service")
+EXPLAIN_MODEL = "template"        # advisory_explain's generator; the shared cache key is `<advisory>#<model>`
+APPROVAL_KINDS = ("major_bump", "open_pr")
 
 
 class NotApproved(PermissionError): pass
 class NotFound(KeyError): pass
 
 
+def _uuid(v) -> str:
+    """Job ids are uuids on every backend: anything else cannot exist (and must not reach SQL as a cast error)."""
+    try: return str(uuid.UUID(str(v)))
+    except ValueError: raise NotFound(v)
+
+
 class Service:
-    def __init__(self, db, queue, store, registry, registry_url, kb_root, llm, scm, secrets=None, workspace_root=None,
-                 ledger=None, entitlements=None):
-        self.db, self.q, self.store, self.registry = db, queue, store, registry
+    def __init__(self, store, vulns, registry, registry_url, kb_root, llm, scm, secrets=None, workspace_root=None,
+                 blobs=None, entitlements=None):
+        """`store` is the storage port Store (remediation.store.factory); `vulns` the in-process VulnStore (lookup,
+        enrich, feed) the pipeline and MCP read; `entitlements` None = unmetered (dev/test only)."""
+        self.storage, self.vulns, self.registry = store, vulns, registry
         self.registry_url, self.kb_root, self.llm, self.scm = registry_url, kb_root, llm, scm
-        self.workspace_root = workspace_root
-        self.ledger, self.entitlements = ledger, entitlements     # metering; both None = unmetered (dev/test only)
+        self.secrets, self.workspace_root, self.blobs = secrets, workspace_root, blobs
+        self.entitlements = entitlements
         self.billing = None                                       # BillingService, set by bootstrap
+
+    # ---- scopes
+    @property
+    def metered(self) -> bool:
+        return self.entitlements is not None
+
+    @property
+    def audit(self):
+        """The store's flat audit callable: (tenant_id, actor, action, resource, detail, *, account_id, chain)."""
+        return self.storage.audit
+
+    def _tenant(self, tenant, account_id=None):
+        return self.storage.bind(TenantScope(str(tenant), None if account_id is None else str(account_id)))
+
+    def _system(self, purpose):
+        return self.storage.bind(SystemScope(purpose))
+
+    def _settler(self):
+        return self._system("usage-settle").ledger
 
     # ---- metering (one use = one PR created; see metering/)
     def require(self, account_id, action, tenant):
@@ -43,50 +86,57 @@ class Service:
         a = job.get("account_id") or (job.get("params") or {}).get("account_id")
         return str(a) if a else None
 
+    def usage(self, account_id) -> dict | None:
+        """The person's own usage status (None when unmetered)."""
+        if not self.metered or account_id is None: return None
+        aid = str(account_id)
+        return self.storage.bind(PersonScope(aid)).ledger.status(aid).to_dict()
+
     def release_usage(self, job, reason):
-        """Give the job's reserved use back (idempotent; no-op when it was never reserved or already settled)."""
+        """Give the job's reserved use back (idempotent; no-op when it was never reserved or already settled). Uses the
+        allowance key stored on the job, so a deleted account's job still settles."""
         aid = self.job_account(job)
-        if aid and self.ledger: self.ledger.release(aid, str(job["id"]), reason)
+        if aid and self.metered:
+            self._settler().release(aid, str(job["id"]), reason, email_key=job.get("email_key"))
 
     def _settle(self, job, outcome):
         """After a run: verified (PR approval) and needs_approval (major-bump approval; the re-run takes the use over)
         wait on a human, so their use is held for the long hold age; every other outcome returns it. A ledger error is
         logged, not raised: the reaper is the backstop."""
         aid = self.job_account(job)
-        if not aid or not self.ledger: return
+        if not aid or not self.metered: return
+        led, jid, ek = self._settler(), str(job["id"]), job.get("email_key")
         try:
-            if outcome in ("verified", "needs_approval"): self.ledger.mark_awaiting(aid, str(job["id"]))
-            elif outcome != "needs_approval": self.ledger.release(aid, str(job["id"]), outcome)
+            if outcome in ("verified", "needs_approval"): led.mark_awaiting(aid, jid, email_key=ek)
+            else: led.release(aid, jid, outcome, email_key=ek)
         except Exception as e:
-            obs.log(log, logging.ERROR, "usage settlement failed", job=str(job["id"]), outcome=outcome, error=str(e))
+            obs.log(log, logging.ERROR, "usage settlement failed", job=jid, outcome=outcome, error=str(e))
 
     def reap_usage(self, now=None) -> int:
         """Release stale reservations, never one whose job is still queued or holds a live lease."""
         if self.billing is not None:                           # plan reversions after grace / period end
             try: self.billing.sweep()
             except Exception as e: obs.log(log, logging.ERROR, "billing sweep failed", error=str(e))
-        if not self.ledger: return 0
-        return self.ledger.reap(now=now, keep=self.q.live_ids())
+        if not self.metered: return 0
+        sysrepos = self._system("usage-reaper")
+        return sysrepos.ledger.reap(now=now, keep=sysrepos.jobs.live_ids())
 
-    # ---- upstream data sync bookkeeping + staleness
+    # ---- upstream data sync bookkeeping + staleness (system: syncs are global, not tenant data)
     def record_sync_run(self, source, status, stats, error):
-        import json as _j
-        with self.db.system() as c:
-            c.execute(text("INSERT INTO sync_runs(source,status,stats,error) VALUES (:s,:st,CAST(:x AS jsonb),:e)"),
-                      {"s": source, "st": status, "x": _j.dumps(stats, default=str), "e": error})
-        self.db.audit(None, "sync", f"sync.{status}", source, {"stats": stats, "error": error})
+        self._system("sync").sync_runs.record(source, status, stats, error)
+        self.audit(None, "sync", f"sync.{status}", source, {"stats": stats, "error": error})
 
     def db_last_sync(self):
-        with self.db.system() as c:
-            return c.execute(text("SELECT max(finished_at) FROM sync_runs")).scalar()
+        return self._system("sync").sync_runs.last()
 
     def data_status(self, max_hours: float = 48.0) -> dict:
         """Per-source freshness. Stale/failed sync NEVER blocks serving: last good data stays in use, and this reports it."""
-        from .sync.state import staleness
-        with self.db.system() as c:
-            rows = c.execute(text("SELECT source, max(finished_at) FILTER (WHERE status='ok'), max(finished_at) FILTER (WHERE status='failed') FROM sync_runs GROUP BY source")).all()
-        src = {r[0]: {**staleness(r[1].isoformat() if r[1] else None, max_hours), "last_failure": r[2].isoformat() if r[2] else None} for r in rows}
-        return {"configured": bool(src), "stale": (not src) or any(v["stale"] for v in src.values()), "sources": src, "max_age_hours": max_hours}
+        return self._system("sync").sync_runs.status(max_hours)
+
+    def ping(self) -> bool:
+        """Readiness: one cheap read through the store (raises when the backend is unreachable)."""
+        self._system("readyz").sync_runs.last()
+        return True
 
     # ---- repo materialisation (orchestrator side; credentials never enter the sandbox)
     def checkout(self, project: dict, dest: Path, token_provider=None) -> Path:
@@ -101,32 +151,90 @@ class Service:
         if r.returncode: raise RuntimeError("clone failed: " + r.stderr[-200:].replace(argv[2] if len(argv) > 2 else "", "[redacted]"))
         shutil.rmtree(dest / ".git", ignore_errors=True); return dest
 
+    # ---- projects
     def _project(self, tenant, project_id):
-        with self.db.tenant(tenant) as c:
-            r = c.execute(text("SELECT * FROM projects WHERE id=:i"), {"i": project_id}).first()
-        if not r: raise NotFound(project_id)
-        return dict(r._mapping)
+        try: p = self._tenant(tenant).projects.get(str(tenant), str(project_id))
+        except ScopeViolation: p = None
+        if not p: raise NotFound(project_id)
+        return p
+
+    def projects(self, tenant) -> list[dict]:
+        return self._tenant(tenant).projects.projects(str(tenant))
+
+    def check_add_project(self, account_id, tenant, repo):
+        """connect_repo for a new repo; re-saving an existing one is not a new connection, so its repo limit is waived
+        (membership and frozen-org checks still apply)."""
+        try: self.require(account_id, "connect_repo", tenant)
+        except Denied as e:
+            if e.decision.code != "repo_limit": raise
+            if self._tenant(tenant).projects.by_repo(str(tenant), repo) is None: raise
+
+    def add_project(self, tenant, actor, name, repo, local_path=None, params=None, account_id=None) -> str:
+        """Connect (or re-save) a repo; the scope names the person, whose repo-limit counter the item backend bumps."""
+        try: pid = str(self._tenant(tenant, account_id).projects.add_project(str(tenant), name, repo, local_path, params))
+        except NotFound: raise
+        except LookupError: raise NotFound(tenant)        # the item backend: no such tenant
+        self.audit(str(tenant), actor, "project.upsert", pid, {"repo": repo})
+        return pid
+
+    def project_by_repo(self, tenant, repo) -> dict | None:
+        return self._tenant(tenant).projects.by_repo(str(tenant), repo)
+
+    def webhook_first_seen(self, tenant, delivery_id) -> bool:
+        return self._tenant(tenant).webhook_deliveries.first_seen(str(tenant), delivery_id)
+
+    # ---- findings
+    def findings(self, tenant) -> list[dict]:
+        """All of the tenant's findings with their project's name, most urgent first (KEV, then EPSS, then newest)."""
+        repos, t = self._tenant(tenant), str(tenant)
+        names = {str(p["id"]): p["name"] for p in repos.projects.projects(t)}
+        out, cursor = [], None
+        while True:
+            page, cursor = repos.findings.list(t, limit=1000, cursor=cursor)
+            out += [{**f, "project_name": names.get(str(f["project_id"]))} for f in page]
+            if cursor is None: break
+        out.sort(key=lambda f: (bool(f["kev"]), float(f["epss"] or 0), str(f["created_at"])), reverse=True)
+        return out
+
+    def project_findings(self, tenant, project_id, advisories) -> list[dict]:
+        ids, repos, t, out, cursor = set(advisories), self._tenant(tenant), str(tenant), [], None
+        while True:
+            page, cursor = repos.findings.list(t, project_id=str(project_id), limit=1000, cursor=cursor)
+            out += [{k: f[k] for k in ("package", "version", "fix_state", "fixed_versions")} for f in page if f["advisory"] in ids]
+            if cursor is None: return out
 
     # ---- find_affected (driver scan from declarations; no install, no sandbox)
     def find_affected(self, tenant, project_id) -> list[dict]:
         proj = self._project(tenant, project_id)
+        deps, out = [], []
         with tempfile.TemporaryDirectory(dir=self.workspace_root) as t:
             repo = self.checkout(proj, Path(t) / "r")
             eco = ecosystems.detect(repo)
             if not eco: return []
-            out = []
             for d in eco.declared_deps(repo):
-                for m in self.store.lookup(d.ecosystem, d.name, d.version):
+                deps.append(d)
+                for m in self.vulns.lookup(d.ecosystem, d.name, d.version):
                     out.append({"package": d.name, "version": d.version, "direct": d.direct, "advisory": m.advisory.id,
                                 "summary": m.advisory.summary, "fix_state": m.fix_state.value, "fixed_versions": m.fixed_versions,
-                                **self.store.enrich(m), "source": m.advisory.source, "license": m.advisory.license})
-        with self.db.tenant(tenant) as c:
-            for f in out:
-                c.execute(text("INSERT INTO findings(tenant_id,project_id,package,version,advisory,fix_state,fixed_versions,kev,epss,summary) "
-                               "VALUES (:t,:p,:pk,:v,:a,:fs,CAST(:fv AS jsonb),:k,:e,:s) ON CONFLICT (project_id,package,version,advisory) DO UPDATE SET kev=EXCLUDED.kev, epss=EXCLUDED.epss"),
-                          {"t": str(tenant), "p": project_id, "pk": f["package"], "v": f["version"], "a": f["advisory"], "fs": f["fix_state"],
-                           "fv": json.dumps(f["fixed_versions"]), "k": f["kev"], "e": f["epss"], "s": f["summary"]})
+                                **self.vulns.enrich(m), "source": m.advisory.source, "license": m.advisory.license,
+                                "_severity": m.advisory.severity})
+        repos, tid, pid = self._tenant(tenant), str(tenant), str(project_id)
+        for f in out:
+            sev = f.pop("_severity")
+            try: repos.findings.upsert(tid, pid, {**f, "severity": sev})
+            except ScopeViolation:      # a value that cannot be a key part ('#'): reported, not stored
+                obs.log(log, logging.WARNING, "finding not stored", package=f["package"], advisory=f["advisory"])
+        self._record_inventory(repos, tid, pid, deps)
         return out
+
+    @staticmethod
+    def _record_inventory(repos, tid, pid, deps):
+        """The project's dependency inventory: the advisory fan-out index (item backends; Postgres has none)."""
+        for d in deps:
+            try: repos.findings.upsert_inventory(tid, pid, d.ecosystem, d.name, d.version)
+            except Unsupported: return
+            except (ScopeViolation, ValueError):
+                obs.log(log, logging.WARNING, "dependency not indexed", package=d.name)
 
     def propose_version(self, tenant, project_id, package) -> dict:
         proj = self._project(tenant, project_id); params = proj.get("params") or {}
@@ -135,81 +243,132 @@ class Service:
             repo = self.checkout(proj, Path(t) / "r"); eco = ecosystems.detect(repo)
             d = next((x for x in eco.declared_deps(repo) if x.name == package.lower()), None) if eco else None
             if not d: raise NotFound(package)
-            return R.resolve(self.store, eco.osv_name, d.name, d.version, self.registry.versions(eco.osv_name, d.name), pol).to_dict()
+            return R.resolve(self.vulns, eco.osv_name, d.name, d.version, self.registry.versions(eco.osv_name, d.name), pol).to_dict()
+
+    # ---- advisory explanations (the shared, advisory-only cache: system writes only, never tenant data; Ruling 30)
+    def cached_explanation(self, advisory_id, modified) -> dict | None:
+        """The shared explanation of this advisory version, or None (no cache on this backend, or none yet)."""
+        try: body = self._system("advisory-explain").advisories.get_explanation(f"{advisory_id}#{EXPLAIN_MODEL}")
+        except (Unsupported, ScopeViolation, ValueError): return None
+        return body if body and body.get("modified") == modified else None
+
+    def cache_explanation(self, advisory_id, body: dict) -> None:
+        """Store an advisory-only explanation for everyone. Written through a SystemScope repo, so no tenant scope can
+        ever write the shared cache (cache poisoning across tenants); callers must never put tenant data in `body`."""
+        try: self._system("advisory-explain").advisories.put_explanation(f"{advisory_id}#{EXPLAIN_MODEL}", body)
+        except (Unsupported, ScopeViolation, ValueError): pass
 
     # ---- jobs
+    def jobs(self, tenant, limit=100) -> list[dict]:
+        return self._tenant(tenant).jobs.list(str(tenant), limit)
+
+    def job(self, tenant, job_id) -> dict | None:
+        try: jid = _uuid(job_id)
+        except NotFound: return None
+        return self._tenant(tenant).jobs.get(str(tenant), jid)
+
+    def job_events(self, tenant, job_id) -> list[dict]:
+        return self._tenant(tenant).jobs.events(str(tenant), _uuid(job_id))
+
+    def job_approvals(self, tenant, job_id) -> dict:
+        repos, t, j = self._tenant(tenant), str(tenant), _uuid(job_id)
+        return {k: a["status"] for k in APPROVAL_KINDS if (a := repos.approvals.get(t, j, k)) is not None}
+
+    def _enqueue(self, repos, tenant, project_id, key, params, job_id=None, account_id=None):
+        """jobs.enqueue with the port's refusals in Service terms. Given a person, the port reserves their use itself
+        (in the enqueue transaction on items; reserve-then-insert on Postgres), so nothing else reserves."""
+        try:
+            return repos.jobs.enqueue(tenant, project_id, key, params, job_id=job_id, account_id=account_id)
+        except Forbidden:
+            raise Denied(Decision(False, "org_frozen", {"tenant_id": tenant}))
+        except NotFound:
+            raise
+        except LookupError:
+            raise NotFound(project_id)
+
+    def _quota_refusal(self, account_id, tenant, e: QuotaExhausted):
+        d = self.entitlements.can(account_id, "submit_job", tenant_id=tenant)
+        d = d if not d.allowed else quota_decision(e.resets_at)        # plan-specific code when known
+        obs.QUOTA_REFUSALS.labels(d.code).inc()
+        return Denied.of(d)
+
     def submit(self, tenant, project_id, actor, idempotency_key, strategy="resolver_agent", use_pack=True, approved_majors=(),
                account_id=None, supersedes=None):
-        """Enqueue a remediation job drawing on `account_id`'s allowance: entitlement check, then reserve a use against
-        a fresh job id, then enqueue under that id (released again if the enqueue fails or the key already exists).
-        `supersedes` (an approved major-bump re-run) moves that job's held use to the new job atomically instead of
-        reserving a fresh one. Without a person, only the dev/testbed/test profiles run the job unmetered."""
+        """Enqueue a remediation job drawing on `account_id`'s allowance: entitlement check, then ONE enqueue that
+        reserves the use against the new job id. `supersedes` (an approved major-bump re-run) first moves that job's
+        held use to the new job id in one ledger transaction (transfer), which the enqueue then finds already held.
+        Without a person, only the dev/testbed/test profiles run the job unmetered."""
+        tenant, project_id = str(tenant), str(project_id)
         params = {"strategy": strategy, "use_pack": use_pack, "approved_majors": list(approved_majors)}
         if account_id is None:
             if is_prod(): raise PermissionError("account required")
-            jid, created = self.q.enqueue(tenant, project_id, idempotency_key, params)
-        elif self.ledger is None:
+            self._project(tenant, project_id)
+            jid, created = self._enqueue(self._tenant(tenant), tenant, project_id, idempotency_key, params)
+        elif not self.metered:
             if is_prod(): raise RuntimeError("metering is not configured")
-            params["account_id"] = str(account_id)
-            jid, created = self.q.enqueue(tenant, project_id, idempotency_key, params, account_id=account_id)
+            params["account_id"] = str(account_id)               # recorded, never reserved: unmetered
+            self._project(tenant, project_id)
+            jid, created = self._enqueue(self._tenant(tenant, account_id), tenant, project_id, idempotency_key, params)
         else:
-            account_id = str(account_id); params["account_id"] = account_id
+            aid = str(account_id); params["account_id"] = aid
+            repos = self._tenant(tenant, aid)
             # Authorisation first: an idempotency hit must not reveal a key's existence to a caller who is not
             # allowed to submit here (non-member, frozen org). Only a quota refusal falls through to the
             # idempotent-retry lookup, since retrying an already-accepted job costs nothing.
-            try: self.require(account_id, "submit_job", tenant)
+            try: self.require(aid, "submit_job", tenant)
             except Denied as e:     # a re-run's quota is settled by the transfer; membership/frozen still refuse
                 if e.decision.code in QUOTA_CODES:
-                    existing = self.q.find(tenant, idempotency_key)
+                    existing = repos.jobs.find(tenant, idempotency_key)
                     if existing: return existing, False
                 if supersedes is None or e.decision.code not in QUOTA_CODES:
                     obs.QUOTA_REFUSALS.labels(e.decision.code).inc(); raise
-            existing = self.q.find(tenant, idempotency_key)
+            existing = repos.jobs.find(tenant, idempotency_key)
             if existing: return existing, False          # idempotent retry: no second reservation
+            self._project(tenant, project_id)            # not_found BEFORE any reservation
             new_id = str(uuid.uuid4())
+            if supersedes is not None:
+                try:   # tenant_id: the reaper checks the new job's liveness through it (Ruling 25/28)
+                    repos.ledger.transfer(aid, str(supersedes), new_id, "superseded", tenant_id=tenant)
+                except QuotaExhausted as e:     # the re-run's held use was already freed and the month is full
+                    raise self._quota_refusal(aid, tenant, e)
             try:
-                if supersedes is None: self.ledger.reserve(account_id, new_id)
-                else: self.ledger.transfer(account_id, supersedes, new_id, "superseded")
-            except QuotaExhausted as e:     # lost a race since the check, or a re-run whose held use was already freed
-                d = self.entitlements.can(account_id, "submit_job", tenant_id=str(tenant)) if self.entitlements else None
-                d = d if d is not None and not d.allowed else quota_decision(e.resets_at)   # plan-specific code when known
-                obs.QUOTA_REFUSALS.labels(d.code).inc()
-                raise Denied.of(d)
-            try: jid, created = self.q.enqueue(tenant, project_id, idempotency_key, params, job_id=new_id, account_id=account_id)
+                jid, created = self._enqueue(repos, tenant, project_id, idempotency_key, params, job_id=new_id, account_id=aid)
+            except QuotaExhausted as e:         # lost a race since the check
+                raise self._quota_refusal(aid, tenant, e)
             except Exception:
-                self.ledger.release(account_id, new_id, "enqueue_failed"); raise
-            if not created: self.ledger.release(account_id, new_id, "duplicate")
-        if created: self.db.audit(tenant, actor, "job.submit", jid, params)
+                if supersedes is not None: self._settler().release(aid, new_id, "enqueue_failed")
+                raise
+            if supersedes is not None and not created: self._settler().release(aid, new_id, "duplicate")
+        if created: self.audit(tenant, actor, "job.submit", jid, params)
         return jid, created
 
     def execute_job(self, job: dict) -> dict:
-        """Run the pipeline for a claimed job and persist results. Called by the worker."""
+        """Run the pipeline for a claimed job and persist results. Called by the worker (tenant scope of the job)."""
         tenant, jid = str(job["tenant_id"]), str(job["id"])
+        repos = self._tenant(tenant)
         proj = self._project(tenant, str(job["project_id"])); p = job["params"] or {}
         pol = R.Policy(**{k: v for k, v in (proj.get("params") or {}).get("policy", {}).items() if k in R.Policy.__dataclass_fields__})
-        ctx = Ctx(self.store, self.registry, self.registry_url, self.kb_root, self.llm, pol, self.workspace_root,
-                  set(p.get("approved_majors", [])), on_event=lambda s, m, **k: self.q.event(tenant, jid, s, m))
+        ctx = Ctx(self.vulns, self.registry, self.registry_url, self.kb_root, self.llm, pol, self.workspace_root,
+                  set(p.get("approved_majors", [])), on_event=lambda s, m, **k: repos.jobs.event(tenant, jid, s, m))
         with tempfile.TemporaryDirectory(dir=self.workspace_root) as t:
             repo = self.checkout(proj, Path(t) / "r")
             ev = run_pipeline(repo, ctx, Strategy(p.get("strategy", "resolver_agent"), p.get("use_pack", True)))
         for g in ev.get("gates", []): obs.GATES.labels(g["name"], g["status"]).inc()
         obs.JOBS.labels(ev["outcome"]).inc()
         kind = {"needs_approval": "major_bump", "verified": "open_pr"}.get(ev["outcome"])
-        if kind:
-            with self.db.tenant(tenant) as c:
-                c.execute(text("INSERT INTO approvals(tenant_id,job_id,kind,requested_by) VALUES (:t,:j,:k,'pipeline') ON CONFLICT (job_id,kind) DO NOTHING"),
-                          {"t": tenant, "j": jid, "k": kind})
+        if kind: repos.approvals.insert(tenant, jid, kind, "pipeline")
         self._settle(job, ev["outcome"])
         return ev
 
     # ---- approvals (human gate)
     def decide(self, tenant, job_id, kind, approve: bool, actor, note=""):
-        with self.db.tenant(tenant) as c:
-            n = c.execute(text("UPDATE approvals SET status=:s, decided_by=:a, decided_at=now(), note=:n WHERE job_id=:j AND kind=:k AND status='pending'"),
-                          {"s": "approved" if approve else "rejected", "a": actor, "n": note, "j": job_id, "k": kind}).rowcount
-        if not n: raise NotFound("no pending approval")
-        self.db.audit(tenant, actor, f"approval.{'approved' if approve else 'rejected'}", job_id, {"kind": kind, "note": note})
-        job = self.q.get(tenant, job_id)
+        tenant, job_id = str(tenant), _uuid(job_id)
+        repos = self._tenant(tenant)
+        try: ok = repos.approvals.decide(tenant, job_id, kind, "approved" if approve else "rejected", actor, note)
+        except ScopeViolation: ok = False
+        if not ok: raise NotFound("no pending approval")
+        self.audit(tenant, actor, f"approval.{'approved' if approve else 'rejected'}", job_id, {"kind": kind, "note": note})
+        job = repos.jobs.get(tenant, job_id)
         if not approve:
             if job: self.release_usage(job, f"rejected_{kind}")
         elif kind == "major_bump":
@@ -226,26 +385,24 @@ class Service:
         return None
 
     def _reopen_approval(self, tenant, job_id, kind, actor, error):
-        with self.db.tenant(tenant) as c:
-            c.execute(text("UPDATE approvals SET status='pending', decided_by=NULL, decided_at=NULL WHERE job_id=:j AND kind=:k AND status='approved'"),
-                      {"j": job_id, "k": kind})
-        self.db.audit(tenant, actor, "approval.reopened", job_id,
-                      {"kind": kind, "reason": error.decision.code if isinstance(error, Denied) else type(error).__name__})
+        self._tenant(tenant).approvals.reopen(str(tenant), job_id, kind)
+        self.audit(tenant, actor, "approval.reopened", job_id,
+                   {"kind": kind, "reason": error.decision.code if isinstance(error, Denied) else type(error).__name__})
 
     def approvals(self, tenant, status="pending"):
-        with self.db.tenant(tenant) as c:
-            return [dict(r._mapping) for r in c.execute(text("SELECT * FROM approvals WHERE status=:s ORDER BY created_at DESC"), {"s": status})]
+        return self._tenant(tenant).approvals.list(str(tenant), status)
 
     # ---- open_pr: only the orchestrator pushes, only the reviewed diff, only after approval
     def open_pr(self, tenant, job_id, actor, account_id=None):
         self.require(account_id, "open_pr", tenant)
-        job = self.q.get(tenant, job_id)
+        tenant = str(tenant)
+        job = self.job(tenant, job_id)
         if not job or job["status"] != "done": raise NotFound(job_id)
+        job_id = str(job["id"])
         ev = job["result"] or {}
         if ev.get("outcome") != "verified": raise NotApproved(f"job outcome is {ev.get('outcome')}; only verified fixes can open a PR")
-        with self.db.tenant(tenant) as c:
-            st = c.execute(text("SELECT status FROM approvals WHERE job_id=:j AND kind='open_pr'"), {"j": job_id}).scalar()
-        if st != "approved": raise NotApproved("open_pr requires an approved human decision")
+        appr = self._tenant(tenant).approvals.get(tenant, job_id, "open_pr")
+        if (appr or {}).get("status") != "approved": raise NotApproved("open_pr requires an approved human decision")
         if is_prod() and self.job_account(job) is None:     # a PR is a use: prod never opens one nobody is billed for
             raise PermissionError("job has no account to bill; resubmit it with an account")
         proj = self._project(tenant, str(job["project_id"]))
@@ -256,27 +413,20 @@ class Service:
         self.scm.push_branch(proj["repo"], branch, ev["changed_files"], sha, f"Remediate vulnerable dependencies (job {job_id[:8]})")
         bundle = evidence.bundle(ev, job_id)
         pr = self.scm.open_pull_request(proj["repo"], branch, base, f"[remediation] fix {', '.join(ev['versions'])}", bundle["markdown"])
-        self.db.audit(tenant, actor, "pr.open", job_id, {"url": pr.url, "created": pr.created})
+        self.audit(tenant, actor, "pr.open", job_id, {"url": pr.url, "created": pr.created})
         self._consume(job)
         return pr
 
-    def check_add_project(self, account_id, tenant, repo):
-        """connect_repo for a new repo; re-saving an existing one is not a new connection, so its repo limit is waived
-        (membership and frozen-org checks still apply)."""
-        try: self.require(account_id, "connect_repo", tenant)
-        except Denied as e:
-            if e.decision.code != "repo_limit": raise
-            with self.db.tenant(tenant) as c:
-                if c.execute(text("SELECT 1 FROM projects WHERE repo=:r"), {"r": repo}).first() is None: raise
-
     def _consume(self, job):
-        """The PR exists: count the use (idempotent; a second open_pr counts nothing). A released reservation is
-        logged and counted by the ledger (usage_lost_consume_total); a failure here never hides the PR."""
+        """The PR exists: count the use (idempotent; a second open_pr counts nothing) against the job's stored account
+        and allowance key. A released reservation is logged and counted by the ledger (usage_lost_consume_total); a
+        failure here never hides the PR."""
         aid = self.job_account(job)
-        if not aid or not self.ledger: return
+        if not aid or not self.metered: return
+        led, jid, ek = self._settler(), str(job["id"]), job.get("email_key")
         try:
-            if self.ledger.consume(aid, str(job["id"])) and self.billing is not None and self.ledger.is_overage(aid, str(job["id"])):
-                self.billing.report_overage(aid, str(job["id"]))
+            if led.consume(aid, jid, email_key=ek) and self.billing is not None and led.is_overage(aid, jid, email_key=ek):
+                self.billing.report_overage(aid, jid)
         except Exception as e:
             obs.USAGE_LOST_CONSUME.inc()
-            obs.log(log, logging.WARNING, "usage consume failed after PR", job=str(job["id"]), error=str(e))
+            obs.log(log, logging.WARNING, "usage consume failed after PR", job=jid, error=str(e))
