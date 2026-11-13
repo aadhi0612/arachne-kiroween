@@ -12,6 +12,7 @@ from collections.abc import Callable
 
 from sqlalchemy import text
 
+from remediation.accounts.pats import NotAMember, PatStore, TokenRef
 from remediation.accounts.sessions import DEFAULT_TTL_SECONDS, Session, SessionStore
 from remediation.accounts.store import Account, AccountError, AccountStore, Forbidden
 from remediation.auth import Principal
@@ -43,6 +44,7 @@ from remediation.store.scopes import (
     check_billing_call,
     check_plan_call,
     check_rate_limit_call,
+    check_pat_call,
     check_session_call,
     check_sync_call,
     check_tenant_call,
@@ -198,6 +200,44 @@ class PgSessionRepo:
     def principal(self, account_id: str, tenant_header: str | None) -> Principal:
         check_session_call(self.scope, "principal", account_id)
         return self._s.principal(account_id, tenant_header)
+
+
+class PgPatRepo:
+    """PatRepo over PatStore (migration 0009), scope-checked with the item backend's rules (store.scopes.check_pat_call).
+    Lookup stays the SECURITY DEFINER `mcp_token_lookup` (equality on the hash); the rest runs under the person's own
+    RLS scope. An organisation's tokens go with its tenant row (FK ON DELETE CASCADE), so `delete_for_tenant` is not
+    a call here."""
+
+    def __init__(self, pats: PatStore, scope: Scope):
+        self._p, self.scope = pats, scope
+
+    def create(self, account_id: str, tenant_id: str, label: str) -> tuple[str, dict]:
+        check_pat_call(self.scope, "create", account_id, tenant_id)
+        try:
+            tenant_id = str(uuid.UUID(str(tenant_id)))
+        except ValueError:
+            raise NotAMember(tenant_id) from None
+        return self._p.create(account_id, tenant_id, label)
+
+    def list(self, account_id: str) -> list[dict]:
+        check_pat_call(self.scope, "list", account_id)
+        return self._p.list(account_id)
+
+    def revoke(self, account_id: str, token_id: str) -> dict | None:
+        check_pat_call(self.scope, "revoke", account_id)
+        return self._p.revoke(account_id, str(token_id))
+
+    def lookup(self, raw: str) -> TokenRef | None:
+        check_pat_call(self.scope, "lookup")
+        return self._p.lookup(raw) if isinstance(raw, str) else None
+
+    def touch(self, ref: TokenRef) -> None:
+        check_pat_call(self.scope, "touch", ref.account_id)
+        self._p.touch(ref)
+
+    def delete_for_tenant(self, tenant_id: str) -> int:
+        check_pat_call(self.scope, "delete_for_tenant", tenant_id)
+        raise Unsupported("on Postgres an organisation's tokens are removed by the tenant row's FK cascade")
 
 
 class InProcessRateLimiter:
@@ -848,6 +888,7 @@ class PostgresStore:
         self._ledger = Ledger(db, salt)
         self._queue = Queue(db) if backoff_base is None else Queue(db, backoff_base=backoff_base)
         self._limiter = InProcessRateLimiter(clock)
+        self._pats = PatStore(db)
 
     def bind(self, scope: Scope) -> Repos:
         return Repos(
@@ -867,4 +908,5 @@ class PostgresStore:
             findings=PgFindingRepo(self.db, scope),
             sync_runs=PgSyncRunRepo(self.db, scope, self.clock),
             webhook_deliveries=PgWebhookDeliveryRepo(self.db, scope),
+            pats=PgPatRepo(self._pats, scope),
         )

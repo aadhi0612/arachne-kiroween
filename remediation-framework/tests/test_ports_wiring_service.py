@@ -174,7 +174,8 @@ def test_bootstrap_selects_one_shared_store_from_the_setting(tmp_path):
     assert svc.metered and svc.storage.bind(PreAuthScope()).backend == "memory"
     assert svc.entitlements.store is svc.storage and svc.billing.store is svc.storage
     assert svc.storage.bind(PreAuthScope()).sessions.ttl_seconds == 120
-    assert bootstrap.build_pats(svc.storage) is None                       # PATs exist on Postgres only
+    pats = bootstrap.build_pats(svc.storage)                                # PATs on the same store, any backend
+    assert pats is not None and pats.store is svc.storage
     with pytest.raises(ValueError, match="REMEDIATION_STORE"):
         bootstrap.build_service({**env, "REMEDIATION_STORE": "sqlite"})
     with pytest.raises(ValueError, match="ARACHNE_ENV"):

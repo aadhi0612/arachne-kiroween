@@ -17,7 +17,7 @@ from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 
-from ..accounts.pats import NotAMember, PatStore, TokenLimit
+from ..accounts.pats import NotAMember, PatAccess, TokenLimit
 from ..auth import AuthError, Principal
 from .auth_routes import BrowserAuth
 
@@ -33,8 +33,9 @@ def _clean_label(s: str) -> str:
     return s
 
 
-def token_router(audit, browser: BrowserAuth, store: PatStore) -> APIRouter:
-    """`audit` is the store's flat audit callable (tenant_id, actor, action, resource, detail); `store` the PatStore."""
+def token_router(audit, browser: BrowserAuth, store: PatAccess) -> APIRouter:
+    """`audit` is the store's flat audit callable (tenant_id, actor, action, resource, detail); `store` the PatAccess
+    over the storage port (any backend)."""
     r = APIRouter(prefix="/v1/mcp-tokens")
 
     def session_person(request: Request) -> Principal:

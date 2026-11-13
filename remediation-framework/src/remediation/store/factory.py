@@ -33,7 +33,8 @@ class UnsupportedRepo:
 
 
 PORTS = ("accounts", "sessions", "tenants", "projects", "connections", "findings", "jobs", "approvals", "ledger", "plans",
-         "billing", "audit", "advisories", "sync_runs", "webhook_deliveries", "rate_limits", "notifications", "blobs")
+         "billing", "audit", "advisories", "sync_runs", "webhook_deliveries", "rate_limits", "notifications", "blobs",
+         "pats")
 
 
 @dataclass(frozen=True)
@@ -60,6 +61,7 @@ class Repos:
     rate_limits: Any = field(default=None)
     notifications: Any = field(default=None)
     blobs: Any = field(default=None)
+    pats: Any = field(default=None)
 
     def __post_init__(self):
         for port in PORTS:

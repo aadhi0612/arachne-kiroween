@@ -46,8 +46,8 @@ def create_app(svc: Service, validator: TokenValidator, resource: str, secrets, 
                browser_auth: BrowserAuth | None = None, store=None, pats=None) -> FastAPI:
     """`store` is the storage port Store (remediation.store) the accounts, usage and billing routes bind per request
     (`app.state.store`); None means metering is not configured. The data routes go through `svc` (Service binds the
-    caller's tenant scope itself). `pats` (accounts.pats.PatStore) enables the MCP token routes; it exists on the
-    Postgres backend only, so on the item backends those routes are absent."""
+    caller's tenant scope itself). `pats` (accounts.pats.PatAccess over the storage port, any backend) enables the
+    MCP token routes."""
     app = FastAPI(title="Remediation Workbench", docs_url=None, redoc_url=None, openapi_url=None)
     app.state.store = store
 

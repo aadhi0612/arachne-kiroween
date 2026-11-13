@@ -52,6 +52,7 @@ class ItemBackedStore:
         from remediation.store.item.findings import ItemFindingRepo
         from remediation.store.item.jobs import ItemJobQueue
         from remediation.store.item.ledger import ItemLedger
+        from remediation.store.item.pats import ItemPatRepo
         from remediation.store.item.projects import ItemProjectRepo
         from remediation.store.item.ratelimit import ItemRateLimiter
         from remediation.store.item.sessions import ItemSessionRepo
@@ -74,4 +75,5 @@ class ItemBackedStore:
                      findings=ItemFindingRepo(self.items, scope, self.clock),
                      sync_runs=ItemSyncRunRepo(self.items, scope, self.clock),
                      advisories=ItemAdvisoryRepo(self.items, scope, self.clock, blobs=self.blobs),
-                     webhook_deliveries=ItemWebhookDeliveryRepo(self.items, scope, self.clock))
+                     webhook_deliveries=ItemWebhookDeliveryRepo(self.items, scope, self.clock),
+                     pats=ItemPatRepo(self.items, scope, self.clock))
