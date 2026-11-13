@@ -7,6 +7,11 @@ docs/mcp-client-setup.md. Every request is authenticated, there is no anonymous 
   `aud` = this MCP resource are checked (a Workbench token does not work here; no token passthrough).
 - The token must name a person (`account_id` claim) who is a live member of the token's tenant (`tenant_id` claim).
   The tenant is the only organisation the call can see: every query runs under that tenant's RLS scope.
+- A verified token from the configured issuer that carries NEITHER claim (a plain OIDC token, e.g. Cognito: `sub` +
+  `email`) is resolved like a web login: `AccountStore.sign_in(issuer, sub, email, email_verified, name)` (same
+  provider name, so the same identity row; first call self-signs-up, an existing verified email links), then the
+  person's personal organisation, exactly as a browser session defaults it (`SessionStore.principal(account, None)`).
+  A token with only one of the two claims is refused as before. Signature/issuer/audience/expiry are checked first.
 - A tool needs its MCP scope in the token AND the person's org role must allow the underlying action (a viewer's token
   with `mcp:fix.submit` is still refused), the same `ROLE_SCOPES` the web UI uses.
 - Action tools (`fix_submit`, `pr_open`) go through the same `Service.submit` / `Service.open_pr` as the web API, so
@@ -24,13 +29,15 @@ docs/mcp-client-setup.md. Every request is authenticated, there is no anonymous 
 """
 from __future__ import annotations
 import base64, json, logging, os, uuid
+from dataclasses import replace
 from fastapi import FastAPI, Request
 from starlette.concurrency import run_in_threadpool
 from fastapi.responses import JSONResponse, Response
 from sqlalchemy import text
 from .. import obs
 from ..accounts.sessions import SessionStore
-from ..api.auth_routes import RateLimiter, _client_ip
+from ..accounts.store import AccountError, AccountStore
+from ..api.auth_routes import RateLimiter, _client_ip, email_verified
 from ..auth import AuthError, Principal, TokenValidator, bearer_from_header, protected_resource_metadata
 from ..metering.entitlements import Denied, refusal_body
 from ..service import Service, NotApproved, NotFound
@@ -85,7 +92,10 @@ class ToolError(Exception):
 
 def create_app(svc: Service, validator: TokenValidator, resource: str, *,
                limiter: RateLimiter | None = None, action_limiter: RateLimiter | None = None,
-               ip_limiter: RateLimiter | None = None, max_body: int = MAX_BODY_BYTES) -> FastAPI:
+               ip_limiter: RateLimiter | None = None, max_body: int = MAX_BODY_BYTES,
+               accounts: AccountStore | None = None) -> FastAPI:
+    """`accounts` enables resolving claim-less OIDC tokens to an account (the web login's AccountStore); without it
+    such tokens are refused. The validator must then be built with require_tenant=False."""
     app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
     limiter = limiter or RateLimiter(rate=60, per=60.0)               # every request, per person
     action_limiter = action_limiter or RateLimiter(rate=10, per=3600.0)  # fix_submit + pr_open, per person
@@ -108,10 +118,25 @@ def create_app(svc: Service, validator: TokenValidator, resource: str, *,
 
     def authenticate(authorization: str | None) -> tuple[Principal, frozenset]:
         """Token -> person -> live membership of the token's tenant. Returns the principal and the person's role scopes."""
-        p = validator.validate(bearer_from_header(authorization))
+        p = validator.validate(bearer_from_header(authorization))   # signature, issuer, audience, expiry FIRST
+        if p.account_id is None and not p.tenant and accounts is not None:
+            return resolve_oidc_person(p)
         if p.account_id is None: raise AuthError("token is not tied to an account (no account claim)")
+        if not p.tenant: raise AuthError("token has no tenant claim", 403, "insufficient_scope")
         role_scopes = members.principal(p.account_id, p.tenant).scopes      # AuthError 403 unless a member
         return p, role_scopes
+
+    def resolve_oidc_person(p: Principal) -> tuple[Principal, frozenset]:
+        """A verified token from our issuer with sub+email but no account/tenant claims: the web login's sign-in
+        (same provider name => same identity; self-signup or verified-email linking), then the personal org."""
+        c = p.raw_claims
+        if not c.get("email"): raise AuthError("token is not tied to an account (no account claim or email)")
+        try:
+            acct = accounts.sign_in(validator.issuer, str(c["sub"]), str(c["email"]), email_verified(c), c.get("name"))
+        except AccountError as e:
+            raise AuthError(f"sign-in refused: {e}")
+        sp = members.principal(acct.id, None)          # personal organisation, as a browser session defaults it
+        return replace(p, tenant=sp.tenant, account_id=acct.id), sp.scopes
 
     def allowed(t, p, role_scopes): return t["scope"] in p.scopes and t["role"] in role_scopes
 

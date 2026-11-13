@@ -108,9 +108,12 @@ def mcp_app():
     from .obs import setup_logging
     setup_logging(os.environ.get("LOG_LEVEL", "INFO"))
     svc, _ = build_service()
+    # The web login's AccountStore (same identity salt): plain OIDC tokens (sub+email, no account/tenant claims) resolve
+    # to the same account as a browser sign-in. Unmetered dev (no salt) leaves it off: such tokens are refused.
+    accounts = svc.entitlements.store if svc.entitlements is not None else None
     v = TokenValidator(os.environ["OIDC_ISSUER"], os.environ["MCP_AUDIENCE"], jwks_uri=os.environ["OIDC_JWKS_URI"],
-                       account_claim=os.environ.get("OIDC_ACCOUNT_CLAIM", "account_id"))
-    return create_app(svc, v, os.environ["MCP_PUBLIC_URL"])
+                       account_claim=os.environ.get("OIDC_ACCOUNT_CLAIM", "account_id"), require_tenant=accounts is None)
+    return create_app(svc, v, os.environ["MCP_PUBLIC_URL"], accounts=accounts)
 
 
 def worker_main():
