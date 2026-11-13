@@ -543,6 +543,57 @@ def test_mcp_tools_on_the_ports_are_metered_isolated_and_audited_on_the_person_c
         assert not [e for e in log.entries(f"T#{a.tenant}", limit=1000) if e["action"].startswith("mcp.")]
 
 
+def mcp_rpc(c, h, method, params=None):
+    return c.post("/mcp", headers=h, json={"jsonrpc": "2.0", "id": 1, "method": method, "params": params or {}})
+
+
+def test_mcp_auth_on_the_ports_members_roles_deleted_accounts(W):
+    """Membership and the LIVE role are read through the person-bound session repo on every backend: another
+    organisation and a deleted account are 403 (never a 500), a viewer cannot act and reserves nothing, and the refusal
+    is audited on the viewer's own chain."""
+    c, v, scopes = mcp_for(W)
+    org, owner, viewer = org_with_member(W, "viewer")
+    other = person(W)
+    pid = project(W, org, owner.aid)
+    hv = v.issue(Principal(f"account:{viewer.aid}", org, scopes, {}, viewer.aid, "bearer"))
+    tools = {t["name"] for t in mcp_rpc(c, hv, "tools/list").json()["result"]["tools"]}
+    assert "fix_submit" not in tools and "job_status" in tools
+    r = mcp_rpc(c, hv, "tools/call", {"name": "fix_submit", "arguments": {"project_id": pid, "idempotency_key": uuid.uuid4().hex}})
+    assert r.status_code == 403 and usage(W, viewer.aid).reserved == 0 and usage(W, owner.aid).reserved == 0
+    if W.items is not None:
+        log = W.ports.bind(SystemScope("probe")).audit
+        assert [e["action"] for e in log.entries(f"A#{viewer.aid}", limit=100) if e["action"].startswith("mcp.")] == ["mcp.denied"]
+    foreign = v.issue(Principal(f"account:{other.aid}", org, scopes, {}, other.aid, "bearer"))     # not a member
+    assert mcp_rpc(c, foreign, "tools/list").status_code == 403
+    nowhere = v.issue(Principal(f"account:{other.aid}", str(uuid.uuid4()), scopes, {}, other.aid, "bearer"))
+    assert mcp_rpc(c, nowhere, "tools/list").status_code == 403
+    gone = person(W)
+    hg = v.issue(Principal(f"account:{gone.aid}", gone.tenant, scopes, {}, gone.aid, "bearer"))
+    assert mcp_rpc(c, hg, "tools/list").status_code == 200
+    W.acc.delete_account(gone.aid)
+    assert mcp_rpc(c, hg, "tools/list").status_code == 403
+
+
+def test_mcp_claimless_token_signs_in_through_the_preauth_account_repo(W):
+    """A verified token with sub + email but no account/tenant claims resolves through the pre-auth-bound AccountRepo
+    (as bootstrap wires it): first call signs up, later calls are the same person in their personal organisation."""
+    from remediation.mcp.server import TOOLS, create_app
+    v = Validator()
+    c = TestClient(create_app(W.svc, v, "https://mcp.test", accounts=W.ports.bind(PreAuthScope()).accounts),
+                   raise_server_exceptions=False)
+    scopes = frozenset(t["scope"] for t in TOOLS.values())
+    sub, email = uuid.uuid4().hex[:12], f"mcp-{uuid.uuid4().hex[:8]}@example.com"
+    p = Principal(sub, "", scopes, {"sub": sub, "email": email, "email_verified": True}, None, "bearer")
+    h1, h2 = v.issue(p), v.issue(p)
+    assert mcp_call(c, h1, "advisories_latest", limit=1)[0] is False
+    acct = W.ports.bind(PreAuthScope()).accounts.account_by_email(email)
+    assert acct is not None
+    tenant = W.ports.bind(PersonScope(acct.id)).sessions.principal(acct.id, None).tenant
+    pid = project(W, tenant, acct.id)
+    err, out = mcp_call(c, h2, "fix_submit", project_id=pid, idempotency_key=uuid.uuid4().hex)
+    assert not err and out["created"] and usage(W, acct.id).reserved == 1
+
+
 def test_advisory_explain_cache_is_system_written_and_never_holds_tenant_data(W):
     a = person(W)
     pid = project(W, a.tenant, a.aid)
@@ -562,6 +613,9 @@ def test_advisory_explain_cache_is_system_written_and_never_holds_tenant_data(W)
     assert "project" not in stored and pid not in json.dumps(stored) and a.tenant not in json.dumps(stored)
     with pytest.raises(ScopeViolation):          # a tenant scope can never write the shared cache
         W.ports.bind(TenantScope(a.tenant, a.aid)).advisories.put_explanation(f"{adv.id}#template", {"x": 1})
+    W.svc.cache_explanation("NOSTAMP-1", {"version": None, "summary": "old"})    # no version: never a hit
+    assert W.svc.cached_explanation("NOSTAMP-1", None) is None
+    assert W.svc.cached_explanation(adv.id, "h:another-version") is None           # a changed advisory: regenerated
 
 
 # ---- results that cannot be stored, per-attempt blobs ---------------------------------------------------------------
