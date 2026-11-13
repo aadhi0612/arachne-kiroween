@@ -26,6 +26,7 @@ import json
 import random
 import time
 from collections.abc import Callable
+from decimal import Decimal
 
 from remediation.store import keys
 from remediation.store.errors import Busy, IdempotentParameterMismatch, ScopeViolation, StoreError, TransactionConflict
@@ -91,8 +92,15 @@ def check_append_args(chain: str, tenant_id) -> None:
         raise ValueError("a tenant chain only holds that tenant's events")
 
 
+def _jsonable(v):
+    """Item values read back from the store are Decimal: integral ones hash as ints, others as their exact string."""
+    if isinstance(v, Decimal):
+        return int(v) if v == v.to_integral_value() else str(v)
+    raise TypeError(f"not JSON serialisable in an audit detail: {type(v).__name__}")
+
+
 def canonical_json(v) -> str:
-    return json.dumps(v if v is not None else {}, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
+    return json.dumps(v if v is not None else {}, sort_keys=True, separators=(",", ":"), default=_jsonable)
 
 
 def audit_hash(prev: str, tenant_id, actor, action, resource, detail: dict | None, ts: str) -> str:

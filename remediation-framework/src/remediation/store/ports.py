@@ -139,7 +139,15 @@ class BillingRepo(Protocol):
 
 
 class AuditLog(Protocol):
-    """Task 35."""
+    """Hash-chained audit, one chain per tenant (`T#t`), person (`A#a`) or `SYS` (spec 2.7; store.item.audit).
+    Scope rules: store.item.audit.check_chain_call; `chains()` system only."""
+
+    def append(self, chain: str, tenant_id: str | None, actor: str, action: str, resource: str | None = None,
+               detail: dict | None = None) -> int: ...
+    def verify(self, chain: str) -> int: ...  # 0, or the first broken seq
+    def chains(self) -> list[str]: ...
+    def entries(self, chain: str, *, after: int = 0, limit: int = 100) -> list[dict]: ...
+    def head(self, chain: str) -> tuple[int, str]: ...
 
 
 class AdvisoryRepo(Protocol):

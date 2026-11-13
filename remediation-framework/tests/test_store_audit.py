@@ -6,6 +6,7 @@ import datetime as dt
 import json
 import threading
 import uuid
+from decimal import Decimal
 
 import pytest
 
@@ -90,7 +91,9 @@ def test_audit_hash_is_canonical_and_covers_every_field():
         changed[i] = other
         assert audit_hash(*changed) != h, i
     assert audit_hash(base[0], None, "a", "b", None, None, base[6]) == audit_hash(base[0], "", "a", "b", "", {}, base[6])
-    assert canonical_json({"b": 1, "a": "é"}) == '{"a":"é","b":1}'
+    assert canonical_json({"b": 1, "a": "é"}) == '{"a":"\\u00e9","b":1}'
+    audit_hash(base[0], "t", "a", "b", None, {"args": "\ud800"}, base[6])
+    assert canonical_json({"q": Decimal("3"), "r": Decimal("1.5")}) == '{"q":3,"r":"1.5"}'  # a lone surrogate (user input) hashes
 
 
 # append ---------------------------------------------------------------------------------------------------------------
@@ -384,5 +387,13 @@ def test_postgres_wrapper_appends_to_the_global_chain(db):
     second = log.append(chain_for(None, "x"), None, "sync", "sync.ok", "osv")
     assert second > first > 0
     assert log.verify("SYS") == 0 and log.chains() == ["SYS"]
+    t = db.create_tenant(f"audit-{uuid.uuid4().hex[:6]}")
+    mine = open_store("postgres", db=db, salt=SALT).bind(TenantScope(t, None)).audit
+    a1 = mine.append(f"T#{t}", t, "x", "one", "r", {"n": 1})
+    a2 = mine.append(f"T#{t}", t, "x", "two")
+    assert [(r["seq"], r["action"], r["detail"]) for r in mine.entries(f"T#{t}")] == [(a1, "one", {"n": 1}), (a2, "two", {})]
+    assert [r["seq"] for r in mine.entries(f"T#{t}", after=a1)] == [a2]
+    with pytest.raises(ScopeViolation):
+        mine.entries(f"T#{uuid.uuid4()}")
     with pytest.raises(ScopeViolation):
         open_store("postgres", db=db, salt=SALT).bind(PreAuthScope()).audit.append("SYS", None, "x", "y")
