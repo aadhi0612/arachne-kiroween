@@ -39,6 +39,7 @@ class ItemBackedStore:
     def bind(self, scope: Scope) -> Repos:
         from remediation.store.item.accounts import ItemAccountRepo
         from remediation.store.item.approvals import ItemApprovalRepo
+        from remediation.store.item.audit import ItemAuditLog
         from remediation.store.item.billing import ItemBillingRepo, ItemPlanRepo
         from remediation.store.item.jobs import ItemJobQueue
         from remediation.store.item.ledger import ItemLedger
@@ -53,4 +54,5 @@ class ItemBackedStore:
                      jobs=ItemJobQueue(self.items, scope, self.clock, self.blobs, ledger=ledger),
                      approvals=ItemApprovalRepo(self.items, scope, self.clock),
                      plans=ItemPlanRepo(self.items, scope, self.clock),
-                     billing=ItemBillingRepo(self.items, scope, self.clock))
+                     billing=ItemBillingRepo(self.items, scope, self.clock),
+                     audit=ItemAuditLog(self.items, scope, self.clock))
