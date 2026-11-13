@@ -419,3 +419,34 @@ def test_rate_limited_writes_counts_items(item_backend):
         w.put(_adv(i, aliases=["CVE-2026-0001"]), NOW, None)  # each put writes several items
     assert items.written >= 30
     assert t[0] == pytest.approx((items.written - 10) / 10, abs=0.2)  # first burst of 10 free, then 10/s
+
+
+def test_feed_holds_a_day_through_its_grace_and_never_enters_the_future(env):
+    store, clock, _ = env
+    w, r = store.bind(SYS).advisories, store.bind(TenantScope("t1")).advisories
+    d13 = dt.datetime(2026, 11, 13, 23, 0, tzinfo=UTC)
+    clock.now = dt.datetime(2026, 11, 14, 0, 5, tzinfo=UTC)  # the 13th is still inside its grace window
+    w.put(_adv(1), d13, None)
+    w.put(_adv(2), dt.datetime(2026, 11, 14, 0, 1, tzinfo=UTC), None)
+    cur = encode_cursor({"day": "2026-11-13", "last": {}})
+    items, cur = r.feed(cur, 50)
+    assert [x["id"] for x in items] == ["GHSA-test-0001"]  # stays on the 13th
+    w.put(_adv(3), d13 + dt.timedelta(minutes=59), None)  # a late write into the 13th
+    items, cur = r.feed(cur, 50)
+    assert [x["id"] for x in items] == ["GHSA-test-0003"]
+    clock.now = dt.datetime(2026, 11, 14, 0, 20, tzinfo=UTC)
+    items, cur = r.feed(cur, 50)
+    assert [x["id"] for x in items] == ["GHSA-test-0002"]
+    w.put(_adv(4), dt.datetime(2026, 11, 20, tzinfo=UTC), None)  # clock-skewed future day
+    clock.now = dt.datetime(2026, 11, 15, 1, tzinfo=UTC)
+    items, cur = r.feed(cur, 50)
+    assert items == [] and decode_cursor(cur)["day"] <= "2026-11-15"
+
+
+def test_delete_removes_aliases_so_a_shared_alias_falls_through(env):
+    store, _, _ = env
+    w = store.bind(SYS).advisories
+    w.put(_adv(3, aliases=["CVE-2026-7777"]), NOW, None)
+    w.put(_adv(7, aliases=["CVE-2026-7777"]), NOW, None)
+    w.delete("GHSA-test-0003")
+    assert w.get("CVE-2026-7777").id == "GHSA-test-0007"
