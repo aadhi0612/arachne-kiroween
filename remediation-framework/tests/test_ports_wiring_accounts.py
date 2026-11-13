@@ -398,3 +398,53 @@ def test_bootstrap_refuses_an_item_store_until_service_is_wired(db):
     store = build_store(db, b"salt", {"SESSION_TTL_SECONDS": "120"})
     assert store.bind(PreAuthScope()).backend == "postgres"
     assert store.bind(PreAuthScope()).sessions.ttl_seconds == 120
+
+
+# ---- fix round 1: unmetered billing, unstorable webhook ids, non-uuid ids on Postgres -------------------------------
+def test_unmetered_billing_is_off_quietly(caplog):
+    """No identity salt (unmetered dev) means no store: billing is off whatever the provider. The worker's sweep is a
+    silent no-op and the webhook is 404, never an AttributeError / 500."""
+    from fastapi import FastAPI
+    from remediation.api.billing_routes import billing_router
+    from remediation.billing import NullProvider
+    from remediation.service import Service
+    for provider in (NullProvider(), PlaceholderProvider(SECRET)):
+        svc = BillingService(None, provider)
+        assert svc.enabled is False and svc.sweep() == 0
+        fake = SimpleNamespace(billing=svc, ledger=None)
+        with caplog.at_level("ERROR"):
+            assert Service.reap_usage(fake) == 0
+        assert "billing sweep failed" not in caplog.text
+        app = FastAPI(); app.include_router(billing_router(svc, lambda r: None, API))
+        h, b = PlaceholderProvider(SECRET).simulate("checkout.completed", str(uuid.uuid4()), "weaver")
+        r = TestClient(app, raise_server_exceptions=False).post(f"/webhooks/billing/{provider.name}", content=b,
+                                                                 headers=h)
+        assert r.status_code == 404
+
+
+def test_webhook_event_id_that_cannot_be_stored_is_400_not_500(wired):
+    from fastapi import FastAPI
+    from remediation.api.billing_routes import billing_router
+    svc, prov, clock = billing_for(wired)
+    a = signup(wired).id
+    app = FastAPI(); app.include_router(billing_router(svc, lambda r: None, API))
+    c = TestClient(app, raise_server_exceptions=False)
+    for eid in ("evt#1", "x" * 256):
+        h, b = prov.simulate("checkout.completed", a, "weaver", now=clock.t, event_id=eid)
+        r = c.post("/webhooks/billing/placeholder", content=b, headers=h)
+        assert (r.status_code, r.json()) == (400, {"error": "invalid_event"})
+    assert plan_of(wired, a) == "hatchling"
+    # an event id that is not a uuid (but has no `#`) is an ordinary provider id: stored and applied
+    h, b = prov.simulate("checkout.completed", a, "weaver", now=clock.t, event_id=f"evt_plain_{a[:8]}")
+    assert c.post("/webhooks/billing/placeholder", content=b, headers=h).status_code == 200
+    assert plan_of(wired, a) == "weaver"
+
+
+def test_unknown_or_non_uuid_account_is_404_on_every_backend(wired):
+    """An account id that is not a uuid (Postgres keys are uuids: refused before any SQL cast) or a uuid the store
+    does not have (a deleted account's bearer token) is 404 not_found on every backend, never a 500."""
+    client, v = app_for(wired.store)
+    for aid in ("not-a-uuid", str(uuid.uuid4())):
+        h = v.issue(person_p(aid))
+        for r in (client.get("/v1/usage", headers=h), client.post("/v1/usage/requests", headers=h, json={"message": "m"})):
+            assert (r.status_code, r.json()) == (404, {"error": "not_found"}), (aid, r.status_code, r.text)

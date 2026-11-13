@@ -57,17 +57,24 @@ def usage_router(authenticate: Callable[[Request], Principal]) -> APIRouter:
     def mine(request: Request, p: Principal):
         return store(request).bind(PersonScope(str(p.account_id))).ledger
 
+    def no_such_person():
+        # a credential naming an account the store does not have (deleted, or never existed): not_found, as an
+        # out-of-scope id is, never a 500
+        return JSONResponse({"error": "not_found"}, 404)
+
     def system(request: Request):
         return store(request).bind(SystemScope("usage-admin")).ledger
 
     @r.get("/usage")
     def usage(request: Request, p: Principal = Depends(person)):
-        return mine(request, p).status(p.account_id).to_dict()
+        try: return mine(request, p).status(p.account_id).to_dict()
+        except LookupError: return no_such_person()
 
     @r.post("/usage/requests", status_code=201)
     def request_more(request: Request, body: UsageRequestIn, p: Principal = Depends(person)):
         try: rid = mine(request, p).request_more(p.account_id, body.message)
         except RequestPending: return JSONResponse({"error": "request_pending"}, 409)
+        except LookupError: return no_such_person()
         return {"id": rid, "status": "pending"}
 
     @r.get("/admin/usage/requests")

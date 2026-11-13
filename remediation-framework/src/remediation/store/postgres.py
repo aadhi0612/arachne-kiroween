@@ -279,9 +279,15 @@ def _ledger(method: str) -> Rule:
     """store.scopes.check_ledger_call, as the item ledger applies it (ids that could reach another key are refused)."""
     if method in LEDGER_SYSTEM_METHODS:
         return lambda scope, a: check_ledger_call(scope, method)
-    return lambda scope, a: check_ledger_call(scope, method, *(as_id(a[k]) for k in
-                                                                ("account_id", "job_id", "old_job_id", "new_job_id")
-                                                                if k in a))
+    def rule(scope, a):
+        ids = [as_id(a[k]) for k in ("account_id", "job_id", "old_job_id", "new_job_id") if k in a]
+        check_ledger_call(scope, method, *ids)
+        for i in ids:  # Postgres keys are uuids: any other id cannot be this person's (404, never a SQL cast error)
+            try:
+                uuid.UUID(i)
+            except ValueError:
+                raise ScopeViolation("outside the bound scope") from None
+    return rule
 
 
 LEDGER_RULES: dict[str, Rule] = {m: _ledger(m) for m in (*LEDGER_PERSON_METHODS, *LEDGER_SYSTEM_METHODS)
