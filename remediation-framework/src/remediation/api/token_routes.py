@@ -33,9 +33,9 @@ def _clean_label(s: str) -> str:
     return s
 
 
-def token_router(db, browser: BrowserAuth, store: PatStore | None = None) -> APIRouter:
+def token_router(audit, browser: BrowserAuth, store: PatStore) -> APIRouter:
+    """`audit` is the store's flat audit callable (tenant_id, actor, action, resource, detail); `store` the PatStore."""
     r = APIRouter(prefix="/v1/mcp-tokens")
-    store = store or PatStore(db)
 
     def session_person(request: Request) -> Principal:
         if request.headers.get("authorization") or not browser.has_session_cookie(request):
@@ -51,7 +51,7 @@ def token_router(db, browser: BrowserAuth, store: PatStore | None = None) -> API
             return JSONResponse({"error": "token_limit", "detail": f"at most {e.args[0]} active tokens"}, 409)
         except NotAMember:
             raise AuthError("not a member of that tenant", 403, "insufficient_scope")
-        db.audit(p.tenant, p.sub, "mcp_token.create", rec["id"], {"label": label, "account_id": p.account_id})
+        audit(p.tenant, p.sub, "mcp_token.create", rec["id"], {"label": label, "account_id": p.account_id})
         return {**rec, "token": raw}
 
     @r.get("")
@@ -63,7 +63,7 @@ def token_router(db, browser: BrowserAuth, store: PatStore | None = None) -> API
         rec = store.revoke(p.account_id, token_id)
         if rec is None:
             raise HTTPException(404, "no such token")
-        db.audit(rec["tenant_id"], p.sub, "mcp_token.revoke", rec["id"], {"label": rec["label"], "account_id": p.account_id})
+        audit(rec["tenant_id"], p.sub, "mcp_token.revoke", rec["id"], {"label": rec["label"], "account_id": p.account_id})
         return Response(status_code=204)
 
     return r

@@ -1,14 +1,18 @@
-"""Worker loop: reap expired leases, claim with per-tenant cap, run, complete or fail-with-retry."""
+"""Worker loop: reap expired leases, claim with per-tenant cap, run, complete or fail-with-retry. The queue is the
+store's JobQueue bound to SystemScope (claim and reap span every tenant); the job's own calls (heartbeat, complete,
+fail) are checked against its tenant by the port."""
 from __future__ import annotations
 import logging, socket, os, threading, time
 from . import obs
+from .store.item.jobs import OversizedResult
+from .store.scopes import SystemScope
 
 log = logging.getLogger("remediation.worker")
 
 
 class Worker:
     def __init__(self, service, worker_id=None, lease_seconds=300, poll=2.0, usage_reap_every=60.0, max_poll=None):
-        self.svc, self.q = service, service.q
+        self.svc, self.q = service, service.storage.bind(SystemScope("worker")).jobs
         self.id = worker_id or f"{socket.gethostname()}-{os.getpid()}"
         self.lease, self.poll = lease_seconds, poll
         # idle backoff: poll, 2*poll, 4*poll ... up to max_poll; back to poll as soon as a job is claimed
@@ -42,23 +46,36 @@ class Worker:
         except Exception as e:     # infrastructure failure => retry w/ backoff; domain failures are outcomes, not exceptions
             r = self.q.fail(tenant, jid, self.id, f"{type(e).__name__}: {e}")
             obs.log(log, logging.ERROR, "job crashed", job=jid, action=r, error=str(e))
-            if r == "dead":                # retries exhausted: the use goes back
+            # retries exhausted, or the result could not be stored (complete() dead-lettered the job after its
+            # settle had already held the use for a human): the use goes back
+            if r == "dead" or isinstance(e, OversizedResult):
                 try: self.svc.release_usage(job, "dead")
                 except Exception as e2: obs.log(log, logging.ERROR, "usage release failed", job=jid, error=str(e2))
         finally:
             stop.set()
         return True
 
+    def _db(self):
+        """The Postgres Database under the store (None on the item backends)."""
+        return getattr(self.svc.storage, "db", None)
+
+    def _sync_if_due(self, interval_hours: float, run=None) -> bool:
+        last = self.svc.db_last_sync()
+        if last is not None and (__import__("datetime").datetime.now(last.tzinfo) - last).total_seconds() < interval_hours * 3600: return False
+        (run or self._default_sync)()
+        return True
+
     def maybe_sync(self, interval_hours: float, run=None) -> bool:
-        """Run the upstream sync at most once per interval across all workers (Postgres advisory lock)."""
+        """Run the upstream sync at most once per interval across all workers (Postgres advisory lock). The item
+        backends have no such lock: there the scheduled sync is a single-concurrency function (Task 48), and a worker
+        that is configured to sync anyway only checks the last run."""
+        db = self._db()
+        if db is None: return self._sync_if_due(interval_hours, run)
         from sqlalchemy import text
-        with self.svc.db.engine.connect() as c:
+        with db.engine.connect() as c:
             if not c.execute(text("SELECT pg_try_advisory_lock(727003)")).scalar(): return False
             try:
-                last = self.svc.db_last_sync()
-                if last is not None and (__import__("datetime").datetime.now(last.tzinfo) - last).total_seconds() < interval_hours * 3600: return False
-                (run or self._default_sync)()
-                return True
+                return self._sync_if_due(interval_hours, run)
             finally:
                 c.execute(text("SELECT pg_advisory_unlock(727003)")); c.commit()
 
@@ -85,7 +102,9 @@ class Worker:
             if delay >= self.max_poll:
                 # fully idle: drop pooled connections so the DB sees none between polls (Aurora can only auto-pause
                 # with zero connections, and only if max_poll exceeds its pause delay and nothing else is connected)
-                try: self.svc.db.engine.dispose()
+                try:
+                    db = self._db()
+                    if db is not None: db.engine.dispose()
                 except Exception as e: obs.log(log, logging.WARNING, "pool dispose failed", error=str(e))
             time.sleep(delay)
             delay = self.next_delay(delay)

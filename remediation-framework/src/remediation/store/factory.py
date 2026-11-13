@@ -76,7 +76,8 @@ def open_store(backend: str | None = None, **cfg) -> Store:
       postgres: db (remediation.db.Database) or url; salt (bytes); clock (optional)
       memory:   salt; clock; items (optional MemoryItemStore); audit (optional event sink); blobs (optional BlobStore)
       dynamodb: salt; env; client (a boto3 DynamoDB client) or endpoint_url / region; clock; audit; blobs
-    Every backend also takes `session_ttl` (seconds, default accounts.sessions.DEFAULT_TTL_SECONDS). The store's
+    Every backend also takes `session_ttl` (seconds, default accounts.sessions.DEFAULT_TTL_SECONDS) and `backoff_base`
+    (the job queue's retry backoff base in seconds, default queue.BACKOFF_BASE_S). The store's
     `.audit` is the flat audit callable of the legacy `db.audit` shape (plus `account_id=` / `chain=`): on the item
     backends it defaults to the durable per-chain AuditSink over the same ItemStore, never an in-process recorder.
     """
@@ -91,7 +92,7 @@ def open_store(backend: str | None = None, **cfg) -> Store:
         if db is None:
             from remediation.db import Database
             db = Database(cfg["url"])
-        return PostgresStore(db, cfg["salt"], clock=cfg.get("clock"), **_ttl(cfg))
+        return PostgresStore(db, cfg["salt"], clock=cfg.get("clock"), **_ttl(cfg), **_backoff(cfg))
     from remediation.store.item import ItemBackedStore
     if backend == "memory":
         from remediation.store.memory_items import MemoryItemStore
@@ -104,11 +105,52 @@ def open_store(backend: str | None = None, **cfg) -> Store:
         from remediation.store.item.audit import AuditSink
         audit = AuditSink(items, cfg.get("clock"))
     return ItemBackedStore(items, cfg["salt"], backend=backend, clock=cfg.get("clock"), audit=audit,
-                           blobs=cfg.get("blobs"), **_ttl(cfg))
+                           blobs=cfg.get("blobs"), **_ttl(cfg), **_backoff(cfg))
 
 
 def _ttl(cfg: dict) -> dict:
     return {"session_ttl": int(cfg["session_ttl"])} if cfg.get("session_ttl") is not None else {}
+
+
+def _backoff(cfg: dict) -> dict:
+    return {"backoff_base": int(cfg["backoff_base"])} if cfg.get("backoff_base") is not None else {}
+
+
+def open_store_from_env(env, *, salt: bytes, database_url=None, clock=None) -> Store:
+    """The running service's Store, chosen by `REMEDIATION_STORE` (default postgres), so that every caller (Service,
+    worker, API, MCP, Entitlements, billing) shares ONE backend: there is no split between the ledger the routes read
+    and the one Service charges. Settings by backend:
+      postgres: `database_url()` (a callable: the URL comes from the secret store, and only this backend needs it).
+      memory:   nothing (one process; for local runs and tests).
+      dynamodb: ARACHNE_ENV (tables `arachne-<env>-*`), AWS_REGION, optional DYNAMO_ENDPOINT_URL (DynamoDB Local);
+                optional BLOB_BUCKET + BLOB_KMS_KEY_ID for large job results and advisory raw records (S3, SSE-KMS).
+    All take SESSION_TTL_SECONDS."""
+    backend = env.get("REMEDIATION_STORE") or "postgres"
+    if backend not in BACKENDS:
+        raise ValueError(f"unknown REMEDIATION_STORE {backend!r}; one of {BACKENDS}")
+    cfg: dict = {"salt": salt, "clock": clock}
+    if env.get("SESSION_TTL_SECONDS"):
+        cfg["session_ttl"] = int(env["SESSION_TTL_SECONDS"])
+    if backend == "postgres":
+        if database_url is None:
+            raise ValueError("the postgres store needs database_url")
+        return open_store(backend, url=database_url(), **cfg)
+    if backend == "memory":
+        return open_store(backend, **cfg)
+    if not env.get("ARACHNE_ENV"):
+        raise ValueError(f"REMEDIATION_STORE={backend} needs ARACHNE_ENV (the table prefix arachne-<env>-*)")
+    blobs = None
+    if env.get("BLOB_BUCKET"):
+        import boto3
+        from botocore.config import Config
+
+        from remediation.store.blobs import S3BlobStore
+        if not env.get("BLOB_KMS_KEY_ID"):
+            raise ValueError("BLOB_BUCKET needs BLOB_KMS_KEY_ID (blobs are written with SSE-KMS)")
+        s3 = boto3.client("s3", region_name=env.get("AWS_REGION"), config=Config(signature_version="s3v4"))
+        blobs = S3BlobStore(s3, env["BLOB_BUCKET"], env["BLOB_KMS_KEY_ID"])
+    return open_store(backend, env=env["ARACHNE_ENV"], region=env.get("AWS_REGION"),
+                      endpoint_url=env.get("DYNAMO_ENDPOINT_URL") or None, blobs=blobs, **cfg)
 
 
 def open_dynamo_items(env: str, *, client=None, region: str | None = None, endpoint_url: str | None = None):

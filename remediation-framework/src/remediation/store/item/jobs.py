@@ -39,7 +39,9 @@ import time
 import uuid
 from collections.abc import Callable
 
+from remediation import obs
 from remediation.accounts.store import Forbidden
+from remediation.metering.ledger import QuotaExhausted
 from remediation.queue import BACKOFF_BASE_S, backoff
 from remediation.store import keys
 from remediation.store.blobs import evidence_key
@@ -193,6 +195,7 @@ class ItemJobQueue:
             raise ValueError("idempotency_key must be a non-empty string")
         sentinel = keys.job_idempotency_key(t, idempotency_key)
         params_text = json.dumps(params or {}, default=str)
+        reserved = [False]  # did the landed transaction make a new reservation (not one already held: a transfer's)?
 
         def attempt(n: int) -> tuple[str, bool]:
             existing = self.items.get(sentinel)
@@ -214,6 +217,7 @@ class ItemJobQueue:
                 ek, ik = self._ledger.keys_for(aid)
                 job.update(account_id=aid, email_key=ek, identity_key=ik)
                 reserve = self._ledger.reserve_ops(aid, jid, _parse(now), tenant_id=t)
+            reserved[0] = any(isinstance(op, Put) for op in reserve)
             ops = [Put(sentinel, {"type": "job_idempotency", "job_id": jid}, NotExists("PK")),
                    Put(keys.job_key(t, jid), job, NotExists("PK")),
                    Check(keys.tenant_meta_key(t), Gt("owner_count", 0)),
@@ -231,7 +235,14 @@ class ItemJobQueue:
                 raise  # the key was taken meanwhile, or a counter moved: re-read and decide again
             return jid, True
 
-        return self._retrying(attempt)
+        try:
+            out = self._retrying(attempt)
+        except QuotaExhausted:
+            obs.USAGE_RESERVATIONS.labels("exhausted").inc()
+            raise
+        if out[1] and reserved[0]:  # the same metric the ledger's own reserve counts (reserve_ops does not)
+            obs.USAGE_RESERVATIONS.labels("ok").inc()
+        return out
 
     def find(self, tenant_id, idempotency_key):
         t = str(tenant_id)
@@ -331,7 +342,7 @@ class ItemJobQueue:
     def complete(self, tenant_id, job_id, worker_id, outcome, result):
         """running -> done by the lease holder; False when the lease was lost (another worker owns the job).
         A result of at most MAX_RESULT_BYTES (JSON) is kept whole on the item. A larger one goes to the blob store at
-        evidence_key(t, j) (only after checking this worker still holds the job, so a stale worker does not overwrite
+        evidence_key(t, j, attempts), one object per attempt (only after checking this worker still holds the job, so a stale worker does not overwrite
         the holder's blob); the item keeps `result_ref` and a stub `{outcome, result_truncated, result_bytes}`. With
         no blob store, or when the blob write raises, it cannot be kept: the job goes to the terminal `dead` state
         instead (never re-claimed or retried, as a re-run could open a second PR) and OversizedResult is raised."""
@@ -343,10 +354,11 @@ class ItemJobQueue:
         if size > MAX_RESULT_BYTES:
             summary = json.dumps({"outcome": outcome, "result_truncated": True, "result_bytes": size})
             if self.blobs is not None:
-                if self._held(t, j, w) is None:
+                held = self._held(t, j, w)
+                if held is None:
                     return False
-                try:
-                    ref = self.blobs.put(evidence_key(t, j), data, tenant_id=t)
+                try:  # per-attempt key: a stale worker of another attempt writes a different object
+                    ref = self.blobs.put(evidence_key(t, j, int(held["attempts"])), data, tenant_id=t)
                 except Exception as e:  # any failure: dead-letter below rather than leave the job to be retried
                     blob_error = f"; blob write failed: {type(e).__name__}"
         terminal = size > MAX_RESULT_BYTES and ref is None

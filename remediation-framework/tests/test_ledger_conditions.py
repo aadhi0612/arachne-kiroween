@@ -791,7 +791,7 @@ def test_overage_is_flagged_on_reservation_and_events_and_reported_once_consumed
     led.reserve(aid, over, LNOW)
     assert h.reservation(aid, over)["item"]["overage"] is True and h.reservation(aid, inside)["item"]["overage"] is False
     reported = []
-    fake = SimpleNamespace(job_account=Service.job_account, ledger=led,
+    fake = SimpleNamespace(job_account=Service.job_account, metered=True, _settler=lambda: led,
                            billing=SimpleNamespace(report_overage=lambda a, j: reported.append((a, j))))
     Service._consume(fake, {"id": inside, "account_id": aid})
     Service._consume(fake, {"id": over, "account_id": aid})

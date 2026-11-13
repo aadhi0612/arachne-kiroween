@@ -1,4 +1,6 @@
-"""Postgres job queue: idempotent enqueue, SKIP LOCKED claims, leases, exponential backoff retries, dead-letter."""
+"""Postgres job queue: idempotent enqueue, SKIP LOCKED claims, leases, exponential backoff retries, dead-letter.
+The Postgres implementation of the JobQueue port only (wrapped by store.postgres.PgJobQueue); callers use
+`store.bind(scope).jobs`. `backoff` / BACKOFF_BASE_S are shared with the item queue."""
 from __future__ import annotations
 import json
 from sqlalchemy import text

@@ -47,7 +47,7 @@ def ok(w, h, name, **args):
 
 
 def a_known_advisory(w):
-    return w.svc.store.by_package("PyPI", "acme-yamlish")[0]
+    return w.svc.vulns.by_package("PyPI", "acme-yamlish")[0]
 
 
 # ---------------------------------------------------------------- auth: no anonymous access
@@ -133,7 +133,7 @@ def test_advisories_latest_pages_with_a_cursor(w):
     it = first["items"][0]
     assert {"id", "aliases", "summary", "severity", "ecosystems", "packages", "modified", "kev", "epss"} <= set(it)
     assert ok(w, h, "advisories_latest", since_cursor=first["next_cursor"])["items"] == []   # nothing newer yet
-    feed = w.svc.store.feed()
+    feed = w.svc.vulns.feed()
     older = ok(w, h, "advisories_latest", since_cursor=_cursor(feed[0]), limit=100)
     assert [i["id"] for i in older["items"]] == [x.id for x in feed[1:101]]
     py = ok(w, h, "advisories_latest", ecosystem="pypi", limit=100)["items"]

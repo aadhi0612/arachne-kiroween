@@ -1,11 +1,15 @@
-"""Workbench API, webhooks and full end-to-end flow against real Postgres + seeded repos + mock LLM."""
+"""Workbench API, webhooks and full end-to-end flow + seeded repos + mock LLM, on every storage backend `env` is
+parametrised over: the Postgres adapter (real Postgres as rem_app) and the in-memory item engine (Task 39: Service, the
+worker and the API run on the storage ports). Tenants are organisations made through the accounts layer (sign-in +
+create_org), never bare tenant rows: an organisation without an owner is frozen and refuses jobs (Ruling 29)."""
 import json, time, uuid, shutil, pytest, jwt
 from fastapi.testclient import TestClient
 from remediation.devidp import DevIdP
 from remediation.auth import TokenValidator
 from remediation.api.app import create_app, SCOPES
 from remediation.service import Service
-from remediation.queue import Queue
+from remediation.store.factory import open_store
+from remediation.store.scopes import PreAuthScope, PersonScope, SystemScope
 from remediation.worker import Worker
 from remediation.scm.local import LocalSCM
 from remediation.secrets import FileSecretProvider, tenant_secret_name
@@ -22,15 +26,44 @@ ALL = SCOPES
 def idp(): return DevIdP(ISS)
 
 
-@pytest.fixture()
-def env(db, store, mirror, idp, tmp_path):
+SALT = b"e2e-salt"
+
+
+def org(ports):
+    """An organisation as people make them: a signed-up owner's create_org (owner_count 1, so it is not frozen)."""
+    a = ports.bind(PreAuthScope()).accounts.sign_in("github", uuid.uuid4().hex[:12], f"o-{uuid.uuid4().hex[:8]}@example.com", True, "O")
+    return ports.bind(PersonScope(a.id)).accounts.create_org(a.id, "t-" + uuid.uuid4().hex[:5])
+
+
+def audit_verified(ports) -> bool:
+    """Every audit chain of the store verifies (Postgres: its one global chain)."""
+    if hasattr(ports, "db"): return ports.db.audit_verify() == 0
+    log = ports.bind(SystemScope("probe")).audit
+    return all(log.verify(c) == 0 for c in log.chains())
+
+
+def audit_actions(ports) -> list[str]:
+    if hasattr(ports, "db"):
+        from sqlalchemy import text
+        with ports.db.system() as c:
+            return [r[0] for r in c.execute(text("select action from audit_log"))]
+    log = ports.bind(SystemScope("probe")).audit
+    return [e["action"] for c in log.chains() for e in log.entries(c, limit=1000)]
+
+
+@pytest.fixture(params=["postgres", "memory"])
+def env(request, store, mirror, idp, tmp_path):
+    if request.param == "postgres":
+        ports = open_store("postgres", db=request.getfixturevalue("db"), salt=SALT, backoff_base=0)
+    else:
+        ports = open_store("memory", salt=SALT, backoff_base=0)
     scm = LocalSCM(tmp_path / "scm")
-    svc = Service(db, Queue(db, backoff_base=0), store, MirrorMetaClient(mirror.url), mirror.url, KB, MockLLM(), scm)
+    svc = Service(ports, store, MirrorMetaClient(mirror.url), mirror.url, KB, MockLLM(), scm)
     sec = tmp_path / "sec"; sec.mkdir()
     secrets = FileSecretProvider(sec)
     api = TestClient(create_app(svc, TokenValidator(ISS, API, jwks=idp.jwks()), API, secrets), raise_server_exceptions=False)
-    t1, t2 = db.create_tenant("t-" + uuid.uuid4().hex[:5], 4), db.create_tenant("t-" + uuid.uuid4().hex[:5], 4)
-    return dict(svc=svc, api=api, idp=idp, t1=t1, t2=t2, sec=sec, scm=scm, db=db)
+    t1, t2 = org(ports), org(ports)
+    return dict(svc=svc, api=api, idp=idp, t1=t1, t2=t2, sec=sec, scm=scm, ports=ports)
 
 
 def H(env, tenant, scopes=ALL, aud=API, sub="fde@example.com"):
@@ -87,7 +120,7 @@ def test_ui_is_served_and_has_no_innerhtml(env):
 def test_webhook_signature_replay_and_enqueue(env):
     t = env["t1"]
     (env["sec"] / tenant_secret_name(t, "github_webhook").replace("/", "__")).write_text("s3cr3t")
-    repo = f"org/hook-{uuid.uuid4().hex[:4]}"; env["svc"].db.add_project(t, "hook", repo, str(REPOS / "py-yamlish"))
+    repo = f"org/hook-{uuid.uuid4().hex[:4]}"; env["svc"].add_project(t, "test", "hook", repo, str(REPOS / "py-yamlish"))
     body = json.dumps({"repository": {"full_name": repo}}).encode()
     good = {"X-Hub-Signature-256": webhooks.sign(b"s3cr3t", body), "X-GitHub-Event": "push", "X-GitHub-Delivery": "d-1"}
     c = env["api"]
@@ -110,7 +143,7 @@ def drain(env, n=5):
 
 def wait_job(env, tenant, jid):
     for _ in range(20):
-        j = env["svc"].q.get(tenant, jid)
+        j = env["svc"].job(tenant, jid)
         if j["status"] in ("done", "dead"): return j
         drain(env, 1)
     raise AssertionError("job did not finish")
@@ -132,7 +165,7 @@ def test_e2e_verified_fix_requires_approval_then_opens_idempotent_pr(env):
     assert pr["created"] is True and pr2["created"] is False and pr["url"] == pr2["url"]
     body = json.loads(open(pr["url"].replace("file://", "")).read())["body"]
     for needle in ("Gate results", "Independent rescan", "Test delta", "Confidence", "acme-yamlish"): assert needle in body
-    assert env["db"].audit_verify() == 0
+    assert audit_verified(env["ports"])
 
 
 def test_e2e_major_bump_gate_then_low_confidence_pr_candidate(env):
@@ -175,10 +208,8 @@ def test_sync_runs_recorded_audited_and_staleness_reported_in_readyz(env, monkey
     svc.record_sync_run("kev", "ok", {}, None)
     d = api.get("/readyz").json()["data"]
     assert d["stale"] is False and d["sources"]["osv:PyPI"]["last_failure"] and d["sources"]["kev"]["stale"] is False
-    assert env["db"].audit_verify() == 0
-    with env["db"].system() as c:
-        from sqlalchemy import text
-        assert c.execute(text("select count(*) from audit_log where action in ('sync.ok','sync.failed')")).scalar() >= 3
+    assert audit_verified(env["ports"])
+    assert sum(a in ("sync.ok", "sync.failed") for a in audit_actions(env["ports"])) >= 3
 
 
 def test_scheduled_sync_runs_once_per_interval(env):

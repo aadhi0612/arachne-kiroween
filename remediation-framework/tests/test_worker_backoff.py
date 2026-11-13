@@ -9,11 +9,19 @@ class _Engine:
     def dispose(self): self.disposed += 1
 
 
-class _Svc:
+class _Store:
     def __init__(self):
-        self.q = object()
         self.db = type("DB", (), {})()
         self.db.engine = _Engine()
+
+    def bind(self, scope):
+        return type("Repos", (), {"jobs": object()})()
+
+
+class _Svc:
+    def __init__(self):
+        self.storage = _Store()
+        self.db = self.storage.db
 
 
 class _Stop(Exception):
