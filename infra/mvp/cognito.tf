@@ -4,8 +4,9 @@
 # "openid email profile", confidential client (token endpoint called with HTTP Basic client_id:secret), ID token with
 #   iss = https://cognito-idp.<region>.amazonaws.com/<pool id>, aud = client id, nonce echoed, email,
 #   email_verified (boolean; sign-in is refused unless true -> emails are verified by code before first sign-in).
-# Only the ID token is used; Cognito ACCESS tokens (no `aud`, no tenant_id/account_id) do not satisfy the API bearer
-# path or the MCP server's TokenValidator. See infra-report.md "Concerns".
+# The web app uses only the ID token. MCP clients use an ACCESS token from the separate public "mcp" client below:
+# it has no `aud` and no `email`, so the MCP server admits it by the resource-server scope (MCP_RESOURCE_SCOPE) and
+# fetches the email from UserInfo (OIDC_USERINFO_URL). The API bearer path still does not accept Cognito tokens.
 resource "aws_cognito_user_pool" "this" {
   name                     = local.p
   user_pool_tier           = "LITE" # free under 10k MAU; enough for email/password + classic hosted UI
@@ -82,7 +83,48 @@ resource "aws_cognito_user_pool_client" "web" {
   }
 }
 
+# The MCP API as an OAuth resource server. identifier = MCP_AUDIENCE, so the full scope is "<MCP_AUDIENCE>/invoke".
+resource "aws_cognito_resource_server" "mcp" {
+  identifier   = "${local.public_url}/mcp"
+  name         = "${local.p}-mcp"
+  user_pool_id = aws_cognito_user_pool.this.id
+
+  scope {
+    scope_name        = "invoke"
+    scope_description = "Call the Arachne MCP server"
+  }
+}
+
+# Public (no secret) authorization-code + PKCE client for native / CLI MCP clients. Separate from the confidential web
+# client so the web client's config and token audience are untouched. openid + email are needed for UserInfo.
+resource "aws_cognito_user_pool_client" "mcp" {
+  name            = "${local.p}-mcp"
+  user_pool_id    = aws_cognito_user_pool.this.id
+  generate_secret = false
+
+  allowed_oauth_flows_user_pool_client = true
+  allowed_oauth_flows                  = ["code"]
+  allowed_oauth_scopes                 = ["openid", "email", local.mcp_resource_scope]
+  callback_urls                        = var.mcp_client_callback_urls
+  supported_identity_providers         = ["COGNITO"]
+
+  explicit_auth_flows           = ["ALLOW_REFRESH_TOKEN_AUTH"]
+  prevent_user_existence_errors = "ENABLED"
+  enable_token_revocation       = true
+
+  id_token_validity      = 60
+  access_token_validity  = 60
+  refresh_token_validity = 7
+  token_validity_units {
+    id_token      = "minutes"
+    access_token  = "minutes"
+    refresh_token = "days"
+  }
+}
+
 locals {
+  mcp_resource_scope = one(aws_cognito_resource_server.mcp.scope_identifiers) # "<identifier>/invoke"
+  oidc_userinfo_url  = "${local.cognito_base_url}/oauth2/userInfo"
   oidc_issuer        = "https://${aws_cognito_user_pool.this.endpoint}"
   oidc_jwks_uri      = "${local.oidc_issuer}/.well-known/jwks.json"
   cognito_base_url   = "https://${aws_cognito_user_pool_domain.this.domain}.auth.${var.region}.amazoncognito.com"

@@ -12,6 +12,10 @@ docs/mcp-client-setup.md. Every request is authenticated, there is no anonymous 
   provider name, so the same identity row; first call self-signs-up, an existing verified email links), then the
   person's personal organisation, exactly as a browser session defaults it (`SessionStore.principal(account, None)`).
   A token with only one of the two claims is refused as before. Signature/issuer/audience/expiry are checked first.
+- A Cognito ACCESS token (no `aud`, no `email`; admitted by the validator via the MCP resource-server scope) has its
+  email fetched from the issuer's OIDC UserInfo endpoint with the same bearer (`userinfo` fetcher, injectable). The
+  UserInfo `sub` must equal the token's; any failure (network, non-200, malformed, missing/unverified email) is a 401.
+  The bearer and the fetched email are used for this request's resolution only; nothing is stored or cached.
 - A tool needs its MCP scope in the token AND the person's org role must allow the underlying action (a viewer's token
   with `mcp:fix.submit` is still refused), the same `ROLE_SCOPES` the web UI uses.
 - Action tools (`fix_submit`, `pr_open`) go through the same `Service.submit` / `Service.open_pr` as the web API, so
@@ -30,6 +34,8 @@ docs/mcp-client-setup.md. Every request is authenticated, there is no anonymous 
 from __future__ import annotations
 import base64, json, logging, os, uuid
 from dataclasses import replace
+from typing import Callable
+import httpx
 from fastapi import FastAPI, Request
 from starlette.concurrency import run_in_threadpool
 from fastapi.responses import JSONResponse, Response
@@ -85,6 +91,19 @@ TOOLS = {
 }
 
 
+UserInfoFetcher = Callable[[str], dict]   # bearer access token -> UserInfo claims; raise on any failure
+
+
+def http_userinfo(url: str, timeout: float = 5.0) -> UserInfoFetcher:
+    """Default UserInfo fetcher: `GET url` with the caller's bearer. No redirects; non-200 / non-JSON raise."""
+    def fetch(token: str) -> dict:
+        r = httpx.get(url, headers={"Authorization": f"Bearer {token}", "Accept": "application/json"},
+                      timeout=timeout, follow_redirects=False)
+        r.raise_for_status()
+        return r.json()
+    return fetch
+
+
 class ToolError(Exception):
     def __init__(self, code: str, **detail):
         super().__init__(code); self.body = {"error": code, **detail}
@@ -93,9 +112,10 @@ class ToolError(Exception):
 def create_app(svc: Service, validator: TokenValidator, resource: str, *,
                limiter: RateLimiter | None = None, action_limiter: RateLimiter | None = None,
                ip_limiter: RateLimiter | None = None, max_body: int = MAX_BODY_BYTES,
-               accounts: AccountStore | None = None) -> FastAPI:
+               accounts: AccountStore | None = None, userinfo: UserInfoFetcher | None = None) -> FastAPI:
     """`accounts` enables resolving claim-less OIDC tokens to an account (the web login's AccountStore); without it
-    such tokens are refused. The validator must then be built with require_tenant=False."""
+    such tokens are refused. The validator must then be built with require_tenant=False. `userinfo` fetches the email
+    for tokens that carry `sub` but no `email` (Cognito access tokens); without it such tokens are refused."""
     app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
     limiter = limiter or RateLimiter(rate=60, per=60.0)               # every request, per person
     action_limiter = action_limiter or RateLimiter(rate=10, per=3600.0)  # fix_submit + pr_open, per person
@@ -118,19 +138,34 @@ def create_app(svc: Service, validator: TokenValidator, resource: str, *,
 
     def authenticate(authorization: str | None) -> tuple[Principal, frozenset]:
         """Token -> person -> live membership of the token's tenant. Returns the principal and the person's role scopes."""
-        p = validator.validate(bearer_from_header(authorization))   # signature, issuer, audience, expiry FIRST
+        token = bearer_from_header(authorization)
+        p = validator.validate(token)   # signature, issuer, audience, expiry FIRST
         if p.account_id is None and not p.tenant and accounts is not None:
-            return resolve_oidc_person(p)
+            return resolve_oidc_person(p, token)
         if p.account_id is None: raise AuthError("token is not tied to an account (no account claim)")
         if not p.tenant: raise AuthError("token has no tenant claim", 403, "insufficient_scope")
         role_scopes = members.principal(p.account_id, p.tenant).scopes      # AuthError 403 unless a member
         return p, role_scopes
 
-    def resolve_oidc_person(p: Principal) -> tuple[Principal, frozenset]:
+    def identity_claims(p: Principal, token: str) -> dict:
+        """sub/email/email_verified/name: from the token, or (no `email` in it) from the issuer's UserInfo endpoint.
+        Fails closed: any fetch error or malformed answer is a 401. Nothing is stored."""
+        c = p.raw_claims
+        if c.get("email"): return c
+        if userinfo is None: raise AuthError("token is not tied to an account (no account claim or email)")
+        try: u = userinfo(token)
+        except Exception as e:
+            log.warning("userinfo fetch failed: %s", type(e).__name__)
+            raise AuthError("could not resolve the token's identity (userinfo failed)")
+        if not isinstance(u, dict) or not isinstance(u.get("email"), str) or not u["email"]:
+            raise AuthError("could not resolve the token's identity (userinfo has no email)")
+        if str(u.get("sub")) != str(c["sub"]): raise AuthError("userinfo subject does not match the token")
+        return {"sub": c["sub"], "email": u["email"], "email_verified": u.get("email_verified"), "name": u["name"] if isinstance(u.get("name"), str) else None}
+
+    def resolve_oidc_person(p: Principal, token: str) -> tuple[Principal, frozenset]:
         """A verified token from our issuer with sub+email but no account/tenant claims: the web login's sign-in
         (same provider name => same identity; self-signup or verified-email linking), then the personal org."""
-        c = p.raw_claims
-        if not c.get("email"): raise AuthError("token is not tied to an account (no account claim or email)")
+        c = identity_claims(p, token)
         try:
             acct = accounts.sign_in(validator.issuer, str(c["sub"]), str(c["email"]), email_verified(c), c.get("name"))
         except AccountError as e:

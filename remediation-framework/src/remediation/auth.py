@@ -6,6 +6,11 @@
 - Scopes come from `scope`; tenant from a configurable claim. Both are required, except that a validator built with
   `require_tenant=False` (the MCP server only) accepts a token with no tenant claim: the caller must then resolve the
   person and organisation itself (see mcp/server.py `authenticate`).
+- MCP only (`audience_scope` set): an access token with NO `aud` claim (Cognito access tokens carry `client_id` +
+  `scope` instead) is accepted when its `scope` contains `audience_scope` (the resource server's scope, e.g.
+  `https://host/mcp/invoke`); it is then granted `audience_scope_grants` (the MCP tool scopes; org role still gates).
+  A token that HAS `aud` must match literally; a wrong `aud` never falls through to the scope path. Signature,
+  issuer, expiry and the alg allowlist are checked first, exactly as before.
 - The person (for metering) comes from an optional, configurable account claim (a UUID).
 - `usage:admin` is an operator scope: it is only ever taken from bearer tokens, never mapped from an org role.
 """
@@ -44,9 +49,11 @@ class Principal:
 
 class TokenValidator:
     def __init__(self, issuer: str, audience: str, jwks_uri: str | None = None, jwks: dict | None = None,
-                 tenant_claim="tenant_id", leeway=10, jwks_ttl=300, account_claim="account_id", require_tenant=True):
+                 tenant_claim="tenant_id", leeway=10, jwks_ttl=300, account_claim="account_id", require_tenant=True,
+                 audience_scope: str | None = None, audience_scope_grants=frozenset()):
         self.issuer, self.audience, self.tenant_claim, self.leeway = issuer, audience, tenant_claim, leeway
         self.account_claim, self.require_tenant = account_claim, require_tenant
+        self.audience_scope, self.audience_scope_grants = audience_scope or None, frozenset(audience_scope_grants)
         self._static = PyJWKSet.from_dict(jwks) if jwks else None
         self._client = PyJWKClient(jwks_uri, cache_keys=True, lifespan=jwks_ttl) if jwks_uri and not jwks else None
 
@@ -65,14 +72,28 @@ class TokenValidator:
 
     def validate(self, token: str) -> Principal:
         try:
-            claims = jwt.decode(token, self._key(token), algorithms=ALGS, audience=self.audience, issuer=self.issuer,
-                                leeway=self.leeway, options={"require": ["exp", "iss", "aud", "sub"]})
+            if self.audience_scope is None:
+                claims = jwt.decode(token, self._key(token), algorithms=ALGS, audience=self.audience, issuer=self.issuer,
+                                    leeway=self.leeway, options={"require": ["exp", "iss", "aud", "sub"]})
+            else:
+                # signature, alg, iss, exp, sub enforced here; `aud` is checked just below (literal match if present)
+                claims = jwt.decode(token, self._key(token), algorithms=ALGS, issuer=self.issuer, leeway=self.leeway,
+                                    options={"require": ["exp", "iss", "sub"], "verify_aud": False})
         except AuthError: raise
         except jwt.InvalidAudienceError: raise AuthError("token audience does not match this resource")
         except jwt.PyJWTError as e: raise AuthError(f"invalid token: {type(e).__name__}")
+        scopes = frozenset((claims.get("scope") or "").split())
+        if self.audience_scope is not None:
+            if "aud" in claims:
+                aud = claims["aud"]
+                auds = aud if isinstance(aud, list) else [aud]
+                if self.audience not in auds: raise AuthError("token audience does not match this resource")
+            elif self.audience_scope in scopes:
+                scopes = scopes | self.audience_scope_grants
+            else:
+                raise AuthError("token has no audience and lacks the resource scope")
         tenant = claims.get(self.tenant_claim)
         if not tenant and self.require_tenant: raise AuthError("token has no tenant claim", 403, "insufficient_scope")
-        scopes = frozenset((claims.get("scope") or "").split())
         account = claims.get(self.account_claim)
         if account is not None:
             try: account = str(uuid.UUID(str(account)))
