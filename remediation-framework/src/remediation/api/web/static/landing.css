@@ -247,3 +247,6 @@ html[data-scheme="dark"] .lbl{border-color:rgba(70,201,191,.25)}
 html[data-scheme="dark"] .plan.feature{box-shadow:0 22px 60px -30px rgba(255,90,60,.6)}
 html[data-scheme="dark"] .hero-copy .kicker{color:var(--aqua)}
 html[data-scheme="dark"] .fb-eye{filter:drop-shadow(0 0 4px rgba(255,90,60,.9))}
+/* active toggles / play control in dark: themed glow pills instead of stark light ones */
+html[data-scheme="dark"] .ctl.tog.on,html[data-scheme="dark"] .ctl.play{background:var(--tint2,rgba(70,201,191,.1));color:var(--aqua);
+  box-shadow:inset 0 0 0 1px rgba(70,201,191,.45),0 0 14px -6px rgba(70,201,191,.55)}

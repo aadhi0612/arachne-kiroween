@@ -31,6 +31,14 @@ APPROVAL_KINDS = ("major_bump", "open_pr")
 
 class NotApproved(PermissionError): pass
 class NotFound(KeyError): pass
+class PrivateRepoUnsupported(RuntimeError):
+    """Scans and fix jobs clone anonymously (credentials never enter the fix-job build, Ruling 31): a repository
+    connected as private cannot be scanned or fixed yet. The API answers 409 with this message."""
+    def __init__(self):
+        super().__init__("This repository is private. Scanning and automatic fix jobs currently support public "
+                         "repositories only; the token you added is used only to open pull requests.")
+class PrUnavailable(RuntimeError):
+    """A verified fix cannot become a pull request here (no token, Any Git, or the provider refused): download the patch."""
 class SandboxRequired(RuntimeError):
     """execute_job was asked to run a fix job in prod without an explicit sandbox (it would fall back to
     LocalProcessSandbox: no egress control, same uid as the orchestrator)."""
@@ -56,6 +64,11 @@ class Service:
         # run only in the CodeBuild fix-job entrypoint (remediation.codebuild_job), which sets a DockerSandbox factory.
         self.sandbox_factory = None
         self.forbid_local_path = False                            # set by the CodeBuild fix-job entrypoint
+        # repository connections (scm/registry.py): network side (DNS check, visibility probe, hardened git) and the
+        # write side of the secret store for connection tokens; both injectable for tests
+        self.scm_net = None                                       # scm.probe.ScmNet, created on first use
+        self.secret_store = None                                  # secrets.SecretWriter; None = token storage off
+        self.scm_http = None                                      # httpx.Client for connection adapters (tests)
 
     # ---- scopes
     @property
@@ -147,11 +160,47 @@ class Service:
         return True
 
     # ---- repo materialisation (orchestrator side; credentials never enter the sandbox)
+    def net(self):
+        if self.scm_net is None:
+            from .scm.probe import ScmNet
+            self.scm_net = ScmNet()
+        return self.scm_net
+
+    @staticmethod
+    def scm_block(project: dict) -> dict | None:
+        """The server-owned connection block (`params["scm"]`), written only by the /v1/scm/connections routes."""
+        b = (project.get("params") or {}).get("scm")
+        return b if isinstance(b, dict) and b.get("provider") else None
+
+    @staticmethod
+    def require_public(project: dict):
+        b = Service.scm_block(project)
+        if b and b.get("visibility") == "private": raise PrivateRepoUnsupported()
+
+    def _clone_connection(self, block: dict, dest: Path) -> Path:
+        """Anonymous, hardened clone of a connected repository: the clone URL is derived again from the stored
+        provider/host/path (never taken from storage), the host is DNS-checked again and pinned, https only, no
+        redirects, no credential prompt. No token is ever used here (scans and fix jobs are public-only)."""
+        from .scm.probe import git_argv, git_env
+        from .scm.registry import from_params
+        ref = from_params(block)
+        addrs = self.net().check(ref)
+        argv = git_argv(ref.host, addrs[0]) + ["clone", "--depth", "1", "--", ref.clone_url, str(dest)]
+        r = self.net().run(argv, capture_output=True, text=True, timeout=300, env=git_env())
+        if r.returncode: raise RuntimeError("clone failed: " + (r.stderr or "")[-200:])
+        shutil.rmtree(dest / ".git", ignore_errors=True)
+        strip_escaping_symlinks(dest)
+        return dest
+
     def checkout(self, project: dict, dest: Path, token_provider=None) -> Path:
         if project.get("local_path"):
             if self.forbid_local_path:   # CodeBuild fix job: a tenant-set path would copy build-container files into the sandbox
                 raise PermissionError("local_path projects cannot run in the fix-job build")
             safe_copytree(project["local_path"], dest); return dest
+        block = Service.scm_block(project)          # static: tests drive checkout with a stand-in `self`
+        if block:
+            Service.require_public(project)
+            return self._clone_connection(block, dest)
         argv = ["git"]
         implicit = token_provider is None
         if implicit:   # private repos: the SCM adapter hands out its token for its own allowlisted repo only
@@ -188,9 +237,20 @@ class Service:
             if e.decision.code != "repo_limit": raise
             if self._tenant(tenant).projects.by_repo(str(tenant), repo) is None: raise
 
-    def add_project(self, tenant, actor, name, repo, local_path=None, params=None, account_id=None) -> str:
-        """Connect (or re-save) a repo; the scope names the person, whose repo-limit counter the item backend bumps."""
-        try: pid = str(self._tenant(tenant, account_id).projects.add_project(str(tenant), name, repo, local_path, params))
+    def add_project(self, tenant, actor, name, repo, local_path=None, params=None, account_id=None, scm_block=None,
+                    provider="github") -> str:
+        """Connect (or re-save) a repo; the scope names the person, whose repo-limit counter the item backend bumps.
+        `params["scm"]` is server-owned: a caller's own `scm` key is dropped, and a re-save without `scm_block` keeps
+        the stored one (a projects:write caller cannot flip private -> public or plant a clone URL)."""
+        params = {k: v for k, v in (params or {}).items() if k != "scm"}
+        if scm_block is not None:
+            params["scm"] = scm_block
+        else:
+            existing = self._tenant(tenant).projects.by_repo(str(tenant), repo)
+            if existing and self.scm_block(existing):
+                params["scm"], provider = existing["params"]["scm"], existing["params"]["scm"]["provider"]
+        try: pid = str(self._tenant(tenant, account_id).projects.add_project(str(tenant), name, repo, local_path, params,
+                                                                             provider))
         except NotFound: raise
         except LookupError: raise NotFound(tenant)        # the item backend: no such tenant
         self.audit(str(tenant), actor, "project.upsert", pid, {"repo": repo})
@@ -210,7 +270,8 @@ class Service:
         out, cursor = [], None
         while True:
             page, cursor = repos.findings.list(t, limit=1000, cursor=cursor)
-            out += [{**f, "project_name": names.get(str(f["project_id"]))} for f in page]
+            # a disconnected repository's findings stay stored (history) but are no longer listed
+            out += [{**f, "project_name": names[str(f["project_id"])]} for f in page if str(f["project_id"]) in names]
             if cursor is None: break
         out.sort(key=lambda f: (bool(f["kev"]), float(f["epss"] or 0), str(f["created_at"])), reverse=True)
         return out
@@ -225,6 +286,7 @@ class Service:
     # ---- find_affected (driver scan from declarations; no install, no sandbox)
     def find_affected(self, tenant, project_id) -> list[dict]:
         proj = self._project(tenant, project_id)
+        self.require_public(proj)
         deps, out = [], []
         with tempfile.TemporaryDirectory(dir=self.workspace_root) as t:
             repo = self.checkout(proj, Path(t) / "r")
@@ -323,12 +385,12 @@ class Service:
         params = {"strategy": strategy, "use_pack": use_pack, "approved_majors": list(approved_majors)}
         if account_id is None:
             if is_prod(): raise PermissionError("account required")
-            self._project(tenant, project_id)
+            self.require_public(self._project(tenant, project_id))
             jid, created = self._enqueue(self._tenant(tenant), tenant, project_id, idempotency_key, params)
         elif not self.metered:
             if is_prod(): raise RuntimeError("metering is not configured")
             params["account_id"] = str(account_id)               # recorded, never reserved: unmetered
-            self._project(tenant, project_id)
+            self.require_public(self._project(tenant, project_id))
             jid, created = self._enqueue(self._tenant(tenant, account_id), tenant, project_id, idempotency_key, params)
         else:
             aid = str(account_id); params["account_id"] = aid
@@ -345,7 +407,7 @@ class Service:
                     obs.QUOTA_REFUSALS.labels(e.decision.code).inc(); raise
             existing = repos.jobs.find(tenant, idempotency_key)
             if existing: return existing, False          # idempotent retry: no second reservation
-            self._project(tenant, project_id)            # not_found BEFORE any reservation
+            self.require_public(self._project(tenant, project_id))   # not_found / private BEFORE any reservation
             new_id = str(uuid.uuid4())
             if supersedes is not None:
                 try:   # tenant_id: the reaper checks the new job's liveness through it (Ruling 25/28)
@@ -434,16 +496,62 @@ class Service:
         if is_prod() and self.job_account(job) is None:     # a PR is a use: prod never opens one nobody is billed for
             raise PermissionError("job has no account to bill; resubmit it with an account")
         proj = self._project(tenant, str(job["project_id"]))
-        base, sha = self.scm.default_branch_sha(proj["repo"])
+        scm, repo, connection = self._pr_adapter(tenant, proj)
         import re as _re
         slug = _re.sub(r"[^a-z0-9._-]+", "-", proj["name"].lower()).strip("-.")[:50] or "fix"
         branch = f"remediation/{job_id[:8]}-{slug}"
-        self.scm.push_branch(proj["repo"], branch, ev["changed_files"], sha, f"Remediate vulnerable dependencies (job {job_id[:8]})")
-        bundle = evidence.bundle(ev, job_id)
-        pr = self.scm.open_pull_request(proj["repo"], branch, base, f"[remediation] fix {', '.join(ev['versions'])}", bundle["markdown"])
+        try:
+            base, sha = scm.default_branch_sha(repo)
+            if connection and hasattr(scm.guard, "base_branch"): scm.guard.base_branch = base   # the PR may target only it
+            scm.push_branch(repo, branch, ev["changed_files"], sha, f"Remediate vulnerable dependencies (job {job_id[:8]})")
+            bundle = evidence.bundle(ev, job_id)
+            pr = scm.open_pull_request(repo, branch, base, f"[remediation] fix {', '.join(ev['versions'])}", bundle["markdown"])
+        except PrUnavailable:
+            raise
+        except Exception as e:
+            if not connection: raise
+            from .scm.registry import LABELS
+            obs.log(log, logging.WARNING, "connection PR failed", job=job_id, error=type(e).__name__)
+            raise PrUnavailable(f"{LABELS.get(connection, 'The provider')} refused the pull request "
+                                f"({str(e)[:160]}). The verified fix is available as a patch.") from None
         self.audit(tenant, actor, "pr.open", job_id, {"url": pr.url, "created": pr.created})
         self._consume(job)
         return pr
+
+    def _pr_adapter(self, tenant, proj):
+        """(adapter, repo argument, provider or None). A connected repository uses its own adapter and its own token
+        (Secrets Manager, read here at use time, for that one repository); anything else uses the operator SCM."""
+        block = self.scm_block(proj)
+        if not block:
+            return self.scm, proj["repo"], None
+        from .scm.registry import PR_CAPABLE, build_adapter, from_params
+        from .secrets import scm_secret_name
+        ref = from_params(block)
+        if ref.provider not in PR_CAPABLE:
+            raise PrUnavailable("Any Git connections have no pull request API. Download the patch and apply it.")
+        if not block.get("token") or self.secret_store is None:
+            raise PrUnavailable("This connection has no token, so Arachne cannot open a pull request. Add a token "
+                                "on the Connect page, or download the patch.")
+        name, store = scm_secret_name(str(tenant), str(proj["id"])), self.secret_store
+        return build_adapter(ref, lambda: store.get(name), client=self.scm_http), ref.repo_id, ref.provider
+
+    def job_patch(self, tenant, job_id) -> tuple[str, str]:
+        """(filename, text) of a verified job's unified diff with `git apply` instructions: the export that keeps a
+        verified fix usable when no pull request can be opened."""
+        job = self.job(tenant, job_id)
+        if not job or job["status"] != "done": raise NotFound(job_id)
+        ev = job["result"] or {}
+        if ev.get("outcome") != "verified" or not ev.get("diff"):
+            raise NotApproved("only verified fixes can be exported")
+        jid = str(job["id"]); fname = f"arachne-{jid[:8]}.patch"
+        try: repo = self._project(tenant, str(job["project_id"]))["repo"]
+        except NotFound: repo = "(disconnected repository)"
+        head = (f"Arachne verified fix - job {jid}\nRepository: {repo}\nUpgrades: {', '.join(ev.get('versions') or [])}\n\n"
+                f"Apply from the repository root on a new branch:\n"
+                f"  git switch -c remediation/{jid[:8]}\n  git apply --check {fname} && git apply {fname}\n"
+                f"  git commit -am \"Remediate vulnerable dependencies (Arachne job {jid[:8]})\"\n"
+                f"then push and open a pull/merge request as usual.\n\n")
+        return fname, head + ev["diff"]
 
     def _consume(self, job):
         """The PR exists: count the use (idempotent; a second open_pr counts nothing) against the job's stored account

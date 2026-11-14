@@ -16,9 +16,26 @@ read access, so every role can use them; <code>fix_submit</code> needs the submi
 permission. See <a href="/docs/mcp/tools/">Tools reference</a>.</p>
 
 <h2 id="projects">Projects</h2>
-<p>A <strong>project</strong> is one connected repository (<code>owner/name</code>) plus its settings. Connecting is cheap and
-read-only; it counts towards your plan's repository limit (3 on Hatchling). Re-saving an already connected repository
-is not a new connection.</p>
+<p>A <strong>project</strong> is one connected repository plus its settings. Connecting is cheap and read-only; it counts
+towards your plan's repository limit (3 on Hatchling). Re-saving an already connected repository is not a new
+connection.</p>
+
+<h2 id="connecting-repositories">Connecting repositories</h2>
+<p>A project comes from any source control: <strong>GitHub</strong>, <strong>GitLab</strong> (gitlab.com or a self-hosted host your
+operator allows), <strong>Bitbucket Cloud</strong>, <strong>Azure DevOps</strong>, or <strong>Any Git</strong> (a public HTTPS clone URL).
+Each connection records its provider, the normalised repository, whether it is <em>public</em> or <em>private</em> (detected
+anonymously when you connect) and whether a token is stored.</p>
+<ul>
+<li><strong>Public repositories</strong> are scanned and fixed with no token. Verified fixes download as a <code>.patch</code> file.</li>
+<li><strong>A token</strong> (owners and admins only) lets Arachne open pull/merge requests on that one repository: GitHub fine-grained
+token with Contents + Pull requests read and write; GitLab project token with <code>api</code>; Bitbucket repository access token
+with <code>repository:write</code> + <code>pullrequest:write</code>; Azure DevOps PAT with Code (Read &amp; write). GitLab, Bitbucket and
+Azure DevOps pull requests are <em>beta</em>: verified against the documented APIs, not yet against a live account.</li>
+<li><strong>Private repositories</strong>: connect with a token to open PRs; scanning and automatic fix jobs currently support public
+repositories only (the fix-job build never receives credentials), and Arachne answers a private scan or fix with a
+clear refusal.</li>
+</ul>
+<p>Step by step, with the token scopes per provider: <a href="/docs/quickstart/#connecting-repositories">Quickstart, Connecting repositories</a>.</p>
 
 <h2 id="findings">Findings</h2>
 <p>A <strong>finding</strong> is one vulnerable dependency in one project: package, version, whether it is declared

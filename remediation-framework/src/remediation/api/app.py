@@ -7,10 +7,11 @@ from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
 from pydantic import BaseModel
 from .. import obs, webhooks, evidence
 from ..auth import AuthError, TokenValidator, bearer_from_header, protected_resource_metadata, Principal, SCOPES
-from ..service import Service, NotApproved, NotFound
+from ..service import Service, NotApproved, NotFound, PrivateRepoUnsupported, PrUnavailable
 from . import web_assets
 from .auth_routes import BrowserAuth, auth_router
 from .billing_routes import billing_router
+from .scm_routes import scm_router
 from .token_routes import token_router
 from .usage_routes import denied_response, usage_router
 from ..metering.entitlements import Denied
@@ -89,6 +90,14 @@ def create_app(svc: Service, validator: TokenValidator, resource: str, secrets, 
     async def out_of_scope(request, e: ScopeViolation):
         return JSONResponse({"error": "not_found"}, 404)      # never says whether the id exists elsewhere
 
+    @app.exception_handler(PrivateRepoUnsupported)
+    async def private_repo(request, e: PrivateRepoUnsupported):
+        return JSONResponse({"error": "private_repo_unsupported", "detail": str(e)}, 409)
+
+    @app.exception_handler(PrUnavailable)
+    async def pr_unavailable(request, e: PrUnavailable):
+        return JSONResponse({"error": "pr_unavailable", "detail": str(e), "patch": True}, 409)
+
     @app.exception_handler(Busy)
     async def busy(request, e: Busy):
         return JSONResponse({"error": "busy"}, 503, headers={"Retry-After": str(max(int(e.retry_after_s), 1))})
@@ -111,6 +120,7 @@ def create_app(svc: Service, validator: TokenValidator, resource: str, secrets, 
         app.include_router(auth_router(browser_auth))
         if pats is not None:
             app.include_router(token_router(svc.audit, browser_auth, pats))
+        app.include_router(scm_router(svc, browser_auth))
     app.include_router(usage_router(authenticate))
     from ..billing import NullProvider
     from ..billing.service import BillingService
@@ -194,6 +204,9 @@ def create_app(svc: Service, validator: TokenValidator, resource: str, secrets, 
 
     @app.post("/api/projects", status_code=201)
     def add_project(body: ProjectIn, p: Principal = need("projects:write")):
+        from ..metering import is_prod
+        if body.local_path and is_prod():          # a server path is a dev/test fixture only, never a tenant input
+            return JSONResponse({"error": "local_path_refused", "detail": "local_path is only available in development"}, 422)
         svc.check_add_project(p.account_id, p.tenant, body.repo)
         try: pid = svc.add_project(p.tenant, p.sub, body.name, body.repo, body.local_path, body.params, account_id=p.account_id)
         except NotFound: raise HTTPException(404, "organisation not found")
@@ -246,6 +259,16 @@ def create_app(svc: Service, validator: TokenValidator, resource: str, secrets, 
         o["markdown"] = evidence.render_markdown(j["result"], jid) if j["result"] and "outcome" in j["result"] else None
         return o
 
+    @app.get("/api/jobs/{jid}/patch")
+    def job_patch(jid: str, p: Principal = need("jobs:read")):
+        """A verified fix as a .patch file (unified diff + `git apply` instructions): the export used whenever a pull
+        request cannot be opened (no token, Any Git, provider error)."""
+        try: fname, text = svc.job_patch(p.tenant, jid)
+        except NotFound: raise HTTPException(404, "job not found")
+        except NotApproved as e: raise HTTPException(409, str(e))
+        return Response(text, media_type="text/x-diff; charset=utf-8",
+                        headers={"content-disposition": f'attachment; filename="{fname}"'})
+
     @app.get("/api/approvals")
     def approvals(p: Principal = need("jobs:read")):
         return [{k: str(v) for k, v in a.items()} for a in svc.approvals(p.tenant)]
@@ -288,6 +311,8 @@ def create_app(svc: Service, validator: TokenValidator, resource: str, secrets, 
                 try: jid, created = svc.submit(tenant_id, str(pid), f"webhook:{event}", f"webhook:{delivery}")
                 except PermissionError as e:
                     return {"status": "refused", "reason": e.decision.code if isinstance(e, Denied) else "account_required"}
+                except PrivateRepoUnsupported:
+                    return {"status": "refused", "reason": "private_repo_unsupported"}
                 return {"status": "queued", "job_id": jid}
         return {"status": "ignored", "event": event}
 

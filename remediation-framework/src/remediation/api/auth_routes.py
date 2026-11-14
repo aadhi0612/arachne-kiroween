@@ -36,12 +36,13 @@ from urllib.parse import urlencode
 import jwt
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
-from fastapi.responses import JSONResponse, RedirectResponse
+from fastapi.responses import RedirectResponse
 
 from ..accounts.sessions import Session
 from ..accounts.store import AccountError, SignInRefused
 from ..auth import ALGS, AuthError, Principal, TokenValidator
 from ..store.scopes import PersonScope, PreAuthScope
+from .login_error import login_failure
 
 SESSION_COOKIE = "__Host-sid"
 STATE_COOKIE = "__Host-oidc"
@@ -178,6 +179,7 @@ class BrowserAuth:
     provider: str | None = None       # identity provider name for sign-in; defaults to the issuer
     after_login: str = "/app"
     metered: bool = False             # metering configured: fills /auth/me "usage"
+    verify_url: str | None = None     # where an unverified person enters / resends the email code (OIDC_VERIFY_URL)
 
     def __post_init__(self):
         if len(self.state_key) != 32:
@@ -250,8 +252,9 @@ def auth_router(b: BrowserAuth) -> APIRouter:
                         max_age=STATE_TTL, **b._cookie_kw())
         return resp
 
-    def _fail(status: int, detail: str) -> JSONResponse:
-        resp = JSONResponse({"error": "login_failed", "detail": detail}, status)
+    def _fail(request: Request, status: int, detail: str):
+        """The callback's refusal: same status; JSON for API clients, a branded explanation page for browsers."""
+        resp = login_failure(request, status, detail, b.verify_url)
         resp.delete_cookie(STATE_COOKIE, **b._cookie_kw())
         return resp
 
@@ -259,7 +262,7 @@ def auth_router(b: BrowserAuth) -> APIRouter:
     def callback(request: Request, code: str | None = None, state: str | None = None, error: str | None = None):
         ip = _client_ip(request)
         if b.limiter.locked(ip):
-            return _fail(429, "too many failed logins, try again later")
+            return _fail(request, 429, "too many failed logins, try again later")
         try:
             st = b.unseal(request.cookies.get(STATE_COOKIE))
             if st is None or not state or not _ct_equal(state, str(st.get("s", ""))):
@@ -269,12 +272,12 @@ def auth_router(b: BrowserAuth) -> APIRouter:
             claims = b.oidc.verify_id_token(b.oidc.exchange(code, str(st["v"])), str(st["n"]))
         except CallbackError as e:
             b.limiter.record_failure(ip)
-            return _fail(400, str(e))
+            return _fail(request, 400, str(e))
         try:
             acct = b.preauth().accounts.sign_in(b.provider or b.oidc.issuer, str(claims["sub"]),
                                                 str(claims.get("email") or ""), email_verified(claims), claims.get("name"))
         except SignInRefused as e:
-            return _fail(403, str(e))
+            return _fail(request, 403, str(e))
         raw, _ = b.mine(acct.id).sessions.create(acct.id)
         resp = RedirectResponse(b.after_login, 303)
         resp.delete_cookie(STATE_COOKIE, **b._cookie_kw())

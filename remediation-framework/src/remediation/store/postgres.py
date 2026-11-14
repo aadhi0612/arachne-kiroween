@@ -757,6 +757,18 @@ class PgProjectRepo:
         check_tenant_data_call(self.scope, as_id(tenant_id), repo)
         return self._one(tenant_id, "repo = :r", r=repo)
 
+    def delete(self, tenant_id, project_id) -> bool:
+        """Disconnect. jobs reference projects by foreign key (no cascade), so a project with job history cannot be
+        removed on Postgres: that raises Unsupported (the item backends keep job history and delete)."""
+        check_tenant_data_call(self.scope, as_id(tenant_id), as_id(project_id))
+        if self.get(tenant_id, project_id) is None:
+            return False
+        with self._db.tenant(tenant_id) as c:
+            if c.execute(text("SELECT 1 FROM jobs WHERE project_id = CAST(:i AS uuid) LIMIT 1"), {"i": str(project_id)}).first():
+                raise Unsupported("this repository has fix jobs; Postgres keeps them, so it cannot be disconnected")
+            c.execute(text("DELETE FROM findings WHERE project_id = CAST(:i AS uuid)"), {"i": str(project_id)})
+            return c.execute(text("DELETE FROM projects WHERE id = CAST(:i AS uuid)"), {"i": str(project_id)}).rowcount > 0
+
     def update_settings(self, tenant_id, project_id, mode: str, generate_tests: bool) -> None:
         check_tenant_data_call(self.scope, as_id(tenant_id), as_id(project_id))
         validate_settings(mode, generate_tests)

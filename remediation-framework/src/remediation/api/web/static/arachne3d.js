@@ -414,11 +414,14 @@ function start() {
     light: { env: 0.45, exposure: 1.0, key: 2.3, keyC: 0xffffff, fill: 1.0, hemiS: 0xffffff, hemiG: 0xcfe7e4, hemi: 0.55, rim: 0,
       web: 0x8dbab6, webA: 0.55, ring: 0x9cc8c3, ringA: 0.75, add: false, nodeOff: 0xc9dfdd, cell: 0xa7dbd4, silk: 0x2f6f6b, drop: 0x5e9b97,
       shadow: 0x0e3a3d, shadowA: 0.16, glass: 0xe9f6f5, glassE: 0x000000, ceramic: 0xf4f9f8,
-      aquaE: 0.35, coralE: 0.18, tealE: 0.55, core: 1.0, nodeE: 0x000000 },
+      aquaE: 0.35, coralE: 0.18, tealE: 0.55, core: 1.0, nodeE: 0x000000,
+      shellC: 0x1b4245, shellE: 0x000000, collarE: 0x000000 },
     dark: { env: 0.3, exposure: 1.12, key: 1.7, keyC: 0xe6f4f3, fill: 2.4, hemiS: 0x9fd6cf, hemiG: 0x050c0d, hemi: 0.3, rim: 2.2,
       web: 0x46c9bf, webA: 0.26, ring: 0x46c9bf, ringA: 0.42, add: true, nodeOff: 0x1c3a3c, cell: 0x1f5a56, silk: 0x7fe3d8, drop: 0x46c9bf,
       shadow: 0x000000, shadowA: 0.45, glass: 0x8fd9d0, glassE: 0x0d4a45, ceramic: 0xe6f1f0,
-      aquaE: 1.25, coralE: 0.75, tealE: 1.1, core: 1.7, nodeE: 0x0a2a28 },
+      aquaE: 1.25, coralE: 0.75, tealE: 1.1, core: 1.7, nodeE: 0x0a2a28,
+      // the dark shell would vanish into the dark ground: a lifted base tone + faint aqua self-light so it reads
+      shellC: 0x2c6266, shellE: 0x0b3436, collarE: 0x0f4f4a },
   };
   let coreGlow = 1;
   function applyTheme(dark) {
@@ -433,6 +436,7 @@ function start() {
     silk.material.color.setHex(T.silk); dropMat.color.setHex(T.drop);
     floor.material.color.setHex(T.shadow); floor.material.opacity = T.shadowA;
     M.glass.color.setHex(T.glass); M.glass.emissive.setHex(T.glassE); M.ceramic.color.setHex(T.ceramic);
+    M.shell.color.setHex(T.shellC); M.shell.emissive.setHex(T.shellE); M.collar.emissive.setHex(T.collarE);
     M.aqua.emissiveIntensity = T.aquaE; M.coral.emissiveIntensity = T.coralE; M.teal.emissiveIntensity = T.tealE; coreGlow = T.core;
     blob.material.blending = T.add ? THREE.AdditiveBlending : THREE.NormalBlending; blob.material.needsUpdate = true;
     drawBlob(dark);
