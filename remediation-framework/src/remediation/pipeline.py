@@ -4,7 +4,7 @@ Each stage is a small, separately testable function; the run is deterministic ex
 fixer. Failures degrade to labelled outcomes; run() does not raise for repo-level problems.
 """
 from __future__ import annotations
-import difflib, shutil, tempfile, time, logging
+import difflib, os, shutil, tempfile, time, logging
 from dataclasses import dataclass, field
 from pathlib import Path
 from . import ecosystems, gates as G, resolver as R
@@ -41,20 +41,59 @@ class Ctx:
 SKIP_PARTS = {".cargo-home", ".composer-home", ".nuget-packages", ".rvenv", ".venv", "node_modules", "__pycache__", ".pytest_cache", ".gomodcache", ".m2-clean", ".bundle-clean", ".trx", "target", "vendor", ".cargo", "bin", "obj"}
 
 
+def inside(root, p) -> bool:
+    """True when p, with every symlink resolved, is root itself or below it. The repo root is the trust boundary: a
+    symlink planted by the repo (or by a sandboxed install script, which has the work tree read-write) must never make
+    the orchestrator read a host file (/proc/self/environ, the docker config, the app source) into the work tree, the
+    diff or the stored result."""
+    r = os.path.realpath(root)
+    try: t = os.path.realpath(p)
+    except (OSError, ValueError): return False
+    return t == r or t.startswith(r + os.sep)
+
+
+def strip_escaping_symlinks(root) -> list[str]:
+    """Remove every symlink under root whose resolved target leaves root. Returns the removed paths (relative)."""
+    bad = []      # decide for every link first, then unlink: a link to an escaping link must not survive by order
+    for d, dirs, files in os.walk(root):           # followlinks=False: a symlinked dir is listed, never entered
+        for n in dirs + files:
+            p = os.path.join(d, n)
+            if os.path.islink(p) and not inside(root, p):
+                bad.append(p)
+    for p in bad: os.unlink(p)
+    return [os.path.relpath(p, root) for p in bad]
+
+
+def safe_copytree(src, dst, ignore=IGNORE) -> list[str]:
+    """copytree that keeps symlinks AS symlinks (never dereferences them into regular files with host content), then
+    removes every symlink whose resolved target leaves dst. Returns the removed paths (relative to dst)."""
+    shutil.copytree(src, dst, ignore=ignore, symlinks=True)
+    return strip_escaping_symlinks(dst)
+
+
+def _regular(root: Path, p: Path) -> bool:
+    """A regular file that is not a symlink and lies inside root (no symlinked parent leading out either)."""
+    return p.is_file() and not p.is_symlink() and inside(root, p)
+
+
 def _files(root: Path) -> set[str]:
-    return {str(p.relative_to(root)) for p in root.rglob("*") if p.is_file() and not (set(p.relative_to(root).parts[:-1]) & SKIP_PARTS)
+    return {str(p.relative_to(root)) for p in root.rglob("*") if _regular(root, p) and not (set(p.relative_to(root).parts[:-1]) & SKIP_PARTS)
             and not p.name.startswith((".junit", ".mvn-settings", ".deps.txt"))}
+
+
+def _read(root: Path, p: Path) -> bytes | None:
+    return p.read_bytes() if _regular(root, p) else None
 
 
 def _diff(a: Path, b: Path) -> str:
     out = []
     for n in sorted(_files(a) | _files(b)):
-        pa, pb = a / n, b / n
+        ba, bb = _read(a, a / n), _read(b, b / n)
         try:
-            ta = pa.read_text().splitlines(True) if pa.exists() else []
-            tb = pb.read_text().splitlines(True) if pb.exists() else []
+            ta = ba.decode().splitlines(True) if ba is not None else []
+            tb = bb.decode().splitlines(True) if bb is not None else []
         except UnicodeDecodeError:
-            if (pa.read_bytes() if pa.exists() else b"") != (pb.read_bytes() if pb.exists() else b""): out.append(f"Binary files a/{n} and b/{n} differ\n")
+            if (ba or b"") != (bb or b""): out.append(f"Binary files a/{n} and b/{n} differ\n")
             continue
         if ta != tb: out += list(difflib.unified_diff(ta, tb, f"a/{n}", f"b/{n}"))
     return "".join(out)
@@ -89,7 +128,8 @@ def _make_sandbox(ctx, home, eco_name):
 def _run(repo_src, ctx, strategy, ev, stage):
     base = Path(tempfile.mkdtemp(prefix="rem-", dir=ctx.work_root))
     orig, work = base / "orig", base / "work"
-    shutil.copytree(repo_src, orig, ignore=IGNORE); shutil.copytree(repo_src, work, ignore=IGNORE)
+    dropped = safe_copytree(repo_src, orig); safe_copytree(repo_src, work)
+    if dropped: ev.setdefault("caveats", []).append(f"{len(dropped)} symlink(s) pointing outside the repo were removed")
     eco = ecosystems.detect(work)
     if eco is None:
         ev["outcome"] = "failed"; ev["tier3_detected"] = ecosystems.detect_only(work)
@@ -244,7 +284,7 @@ def _run(repo_src, ctx, strategy, ev, stage):
         ev["confidence"] = (ev["confidence"] or "") + f" | PARTIAL: major bumps for {ev['deferred_majors']} deferred, need human approval"
     if ev.get("caveats") and ev["outcome"] == "verified": ev["confidence"] = "low: " + "; ".join(ev["caveats"])
     ev["diff"] = _diff(orig, work); ev["first_party_files_changed"] = first_party
-    ev["changed_files"] = {f: (work / f).read_text() for f in _changed_files(orig, work) if (work / f).is_file()}
+    ev["changed_files"] = {f: _read(work, work / f).decode(errors="replace") for f in _changed_files(orig, work) if _regular(work, work / f)}
     stage("validator", f"outcome={ev['outcome']}")
     shutil.rmtree(base, ignore_errors=True)
     return ev

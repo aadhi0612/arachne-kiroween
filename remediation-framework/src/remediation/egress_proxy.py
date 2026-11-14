@@ -8,8 +8,14 @@ log = logging.getLogger("egress")
 
 
 def host_allowed(host: str, allow: list[str]) -> bool:
+    """EXACT host match (case-insensitive, trailing dot ignored): `github.com` admits github.com only, not
+    gist.github.com or uploads.github.com; `nuget.org` does not admit www.nuget.org. Every subdomain a registry needs
+    is listed explicitly (scripts/sandbox_net.sh ALLOW).
+    Accepted residual risk (codebuild-review.md Finding 2): this is NOT exfiltration-proof. A CONNECT proxy sees only
+    host:port, so an install script holding its own token can still push or publish the work tree through any allowed
+    host (git push to github.com, npm publish, crates/rubygems/NuGet push). Closing that needs TLS inspection."""
     host = host.lower().rstrip(".")
-    return any(host == a or host.endswith("." + a) for a in (x.lower().lstrip(".") for x in allow))
+    return any(host == a for a in (x.lower().rstrip(".") for x in allow))
 
 
 def blocked_address(ip: str) -> bool:

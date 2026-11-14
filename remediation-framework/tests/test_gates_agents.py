@@ -136,9 +136,11 @@ def test_docker_sandbox_argv_is_locked_down(tmp_path):
 
 def test_egress_proxy_allowlist_logic():
     from remediation.egress_proxy import host_allowed
-    allow = ["repo1.maven.org", "crates.io"]
+    allow = ["repo1.maven.org", "crates.io", "static.crates.io", "github.com"]
     assert host_allowed("repo1.maven.org", allow) and host_allowed("static.crates.io", allow) and host_allowed("REPO1.MAVEN.ORG.", allow)
-    for bad in ("evil.com", "repo1.maven.org.evil.com", "notcrates.io", "169.254.169.254", "localhost"): assert not host_allowed(bad, allow)
+    for bad in ("evil.com", "repo1.maven.org.evil.com", "notcrates.io", "169.254.169.254", "localhost",
+                "index.crates.io", "gist.github.com", "uploads.github.com"):   # exact hosts only: no subdomain wildcard
+        assert not host_allowed(bad, allow)
 
 
 def test_sandbox_timeout(tmp_path):

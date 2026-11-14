@@ -21,6 +21,11 @@ TOOLCHAINS = {
     "go": "go", "maven": "maven", "cargo": "rust", "composer": "php", "bundler": "ruby", "nuget": "dotnet",
     "meteor": "meteor",
 }
+# The only values the fix-job runner accepts from its environment (codebuild-review.md Finding 3): whoever can call
+# StartBuild can override build env vars, and SANDBOX_NETWORK=bridge would give gate containers a direct route out
+# (including to the credentials endpoint). The network/proxy are created by scripts/sandbox_net.sh with these names.
+ALLOWED_NETWORKS = frozenset({"remediation-sandbox"})
+ALLOWED_PROXY_URLS = frozenset({"http://egress-proxy:3128"})
 SANDBOX_UID = 10001       # the toolchain images' `runner` user; the job runner process runs as this uid too
 
 
@@ -61,10 +66,15 @@ def strict_docker_factory(image_repo: str, tag: str, proxy_url: str, network: st
 
 def factory_from_env(env=None):
     """The job runner's sandbox factory. JOB_SANDBOX must say `docker` explicitly: there is no default and no local
-    fallback."""
+    fallback. SANDBOX_NETWORK / SANDBOX_PROXY_URL are pinned to the allowlists above in every profile (the runner
+    exists only for the CodeBuild fix job, so there is no non-prod variant to loosen it for)."""
     env = os.environ if env is None else env
     mode = env.get("JOB_SANDBOX", "")
     if mode != "docker":
         raise SandboxConfigError(f"JOB_SANDBOX must be 'docker' for the fix-job runner (got {mode!r})")
-    return strict_docker_factory(env.get("TOOLCHAIN_IMAGE_REPO", ""), env.get("TOOLCHAIN_TAG", ""),
-                                 env.get("SANDBOX_PROXY_URL", ""), env.get("SANDBOX_NETWORK", "remediation-sandbox"))
+    network, proxy = env.get("SANDBOX_NETWORK", "remediation-sandbox"), env.get("SANDBOX_PROXY_URL", "")
+    if network not in ALLOWED_NETWORKS:
+        raise SandboxConfigError(f"SANDBOX_NETWORK {network!r} is not an allowed sandbox network")
+    if proxy and proxy not in ALLOWED_PROXY_URLS:
+        raise SandboxConfigError(f"SANDBOX_PROXY_URL {proxy!r} is not the allowed egress proxy")
+    return strict_docker_factory(env.get("TOOLCHAIN_IMAGE_REPO", ""), env.get("TOOLCHAIN_TAG", ""), proxy, network)

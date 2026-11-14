@@ -15,7 +15,7 @@ from __future__ import annotations
 import logging, shutil, subprocess, tempfile, uuid
 from pathlib import Path
 from . import ecosystems, evidence, resolver as R
-from .pipeline import Ctx, Strategy, run as run_pipeline, IGNORE
+from .pipeline import Ctx, Strategy, run as run_pipeline, safe_copytree, strip_escaping_symlinks
 from . import obs
 from .accounts.store import Forbidden
 from .metering import is_prod
@@ -150,7 +150,7 @@ class Service:
         if project.get("local_path"):
             if self.forbid_local_path:   # CodeBuild fix job: a tenant-set path would copy build-container files into the sandbox
                 raise PermissionError("local_path projects cannot run in the fix-job build")
-            shutil.copytree(project["local_path"], dest, ignore=IGNORE); return dest
+            safe_copytree(project["local_path"], dest); return dest
         argv = ["git"]
         if token_provider:   # header only exists in this subprocess's argv, not in the repo config or the sandbox
             import base64
@@ -158,7 +158,9 @@ class Service:
         argv += ["clone", "--depth", "1", self.scm.clone_url(project["repo"]), str(dest)]
         r = subprocess.run(argv, capture_output=True, text=True, timeout=300)
         if r.returncode: raise RuntimeError("clone failed: " + r.stderr[-200:].replace(argv[2] if len(argv) > 2 else "", "[redacted]"))
-        shutil.rmtree(dest / ".git", ignore_errors=True); return dest
+        shutil.rmtree(dest / ".git", ignore_errors=True)
+        strip_escaping_symlinks(dest)   # git keeps symlinks: none may lead out of the checkout (find_affected reads it)
+        return dest
 
     # ---- projects
     def _project(self, tenant, project_id):

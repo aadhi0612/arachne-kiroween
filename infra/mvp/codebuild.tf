@@ -83,21 +83,46 @@ locals {
 }
 
 data "aws_iam_policy_document" "fix_job" {
-  # The job's own storage-port calls: job get/heartbeat/complete/fail/event, project read, approvals insert, usage
-  # settle (ledger), all through store/dynamo_items.py's GetItem/Query/Put/Update/Delete + transactions. Same table
-  # set and actions as the API role (one shared table design; tenant isolation is the app's scopes, see report).
+  # INTERIM NARROWING (codebuild-review.md Finding 1 stop-gap; Ruling 31): still ONE role for every tenant's jobs, so
+  # it is not tenant isolation, and real multi-tenant launch is blocked on the per-job tenant-scoped credential task.
+  # Granted = exactly what the build's job path calls, traced on every outcome by tests/test_codebuild_dispatch.py
+  # (test_build_store_calls_fit_the_fix_job_policy): job get/heartbeat/complete/fail/events, project read, approvals
+  # insert, tenant `running` counter (all main `T#<tenant>`), and the usage settle / release (ledger `U#E#` email,
+  # `U#I#` identity and `U#P#` pair partitions). No audit, billing or advisories table (VulnStore is loaded from the KB
+  # on disk), no index and no Query (every read is a base-key Get), no DeleteItem, no Scan/Batch.
+  # LeadingKeys excludes A#, EMAIL#, IDENT#, SESS#, TOMB#, INVTOK#, PAT#: no sessions, identities or account items.
+  # dynamodb:LeadingKeys with StringLike wildcards is UNVERIFIED (spec 3.2): run the IAM policy simulator before relying on it.
+  # FIX_JOB_TABLE_ACTIONS_BEGIN
   statement {
-    sid = "AppTables"
+    sid = "JobTenantItems"
     actions = [
       "dynamodb:GetItem",
-      "dynamodb:Query",
       "dynamodb:PutItem",
       "dynamodb:UpdateItem",
-      "dynamodb:DeleteItem",
       "dynamodb:ConditionCheckItem",
     ]
-    resources = concat(local.table_arns, [for a in local.table_arns : "${a}/index/*"])
+    resources = [aws_dynamodb_table.app["main"].arn]
+    condition {
+      test     = "ForAllValues:StringLike"
+      variable = "dynamodb:LeadingKeys"
+      values   = ["T#*"]
+    }
   }
+  statement {
+    sid = "JobUsageLedger"
+    actions = [
+      "dynamodb:GetItem",
+      "dynamodb:PutItem",
+      "dynamodb:UpdateItem",
+    ]
+    resources = [aws_dynamodb_table.app["ledger"].arn]
+    condition {
+      test     = "ForAllValues:StringLike"
+      variable = "dynamodb:LeadingKeys"
+      values   = ["U#E#*", "U#I#*", "U#P#*"]
+    }
+  }
+  # FIX_JOB_TABLE_ACTIONS_END
   statement {
     sid       = "AppSecrets"
     actions   = ["secretsmanager:GetSecretValue"]
