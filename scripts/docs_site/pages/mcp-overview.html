@@ -1,0 +1,69 @@
+<!-- {"title": "MCP server overview", "description": "Connect your own AI assistant to Arachne over the Model Context Protocol: advisory data, repository scans and metered fix actions, with your model doing the reasoning."} -->
+<h2 id="what-it-is">What the Arachne MCP server is</h2>
+<p>The <a href="https://modelcontextprotocol.io/docs/getting-started/intro">Model Context Protocol</a> (MCP) is an open
+standard that lets an AI application call tools on external servers. Arachne runs an MCP server, so the assistant you
+already use (Claude Code, Claude Desktop, Cursor, VS Code, or anything that speaks MCP) can ask Arachne questions and take
+a small number of well-guarded actions on your behalf.</p>
+<table>
+  <thead><tr><th>Endpoint</th><th>Transport</th><th>Protocol</th></tr></thead>
+  <tbody><tr><td><code>https://arachne.withaadhi.com/mcp</code></td><td>Streamable HTTP, <code>POST</code> only</td><td>JSON-RPC 2.0, MCP <code>2025-06-18</code></td></tr></tbody>
+</table>
+<p>Every request needs <code>Authorization: Bearer &lt;token&gt;</code>; there is no anonymous access. The usual token is a
+personal access token that starts with <code>arpat_</code>. See <a href="/docs/mcp/authentication/">Authentication</a>.</p>
+
+<h2 id="bring-your-own-llm">Bring your own LLM</h2>
+<p>Arachne does not put a model in the loop of your conversation. <strong>Your client's model does the reasoning</strong>:
+it reads your question, decides which tools to call, interprets the JSON that comes back, and explains it to you.
+<strong>Arachne supplies data and actions</strong>: the advisory database, scans of your connected repositories,
+deterministic version proposals, and the metered fix and PR actions with all their checks.</p>
+<ul>
+  <li>You choose the model, and its costs and data terms are between you and your model provider.</li>
+  <li>Arachne's answers are deterministic data (advisory records, findings, gate results), never generated prose, so they are the same whichever model asks.</li>
+  <li>Actions that cost a use or touch GitHub (<code>fix_submit</code>, <code>pr_open</code>) go through exactly the same checks as the web app, and a PR still needs a person's approval in the web app.</li>
+</ul>
+
+<div class="diagram wide"><pre class="mermaid">
+flowchart TB
+  subgraph YOURS["Your machine or AI app"]
+    ME["You"] <--> LLM["Your model"]
+    LLM <--> CL["MCP client: Claude Code, Cursor, VS Code ..."]
+  end
+  CL -- "JSON-RPC over HTTPS, Bearer arpat_..." --> S
+  S -- "JSON results" --> CL
+  subgraph ARACHNE["Arachne"]
+    S["MCP server /mcp"] --> CHK["token, rate limits, scope + role, argument checks"]
+    CHK --> T1["read tools: advisories, repos_affected, propose_version, job_status"]
+    CHK --> T2["metered tools: fix_submit, pr_open"]
+    T1 --> D[("advisory DB and your projects")]
+    T2 --> Q["fix job queue; PR only after approval"]
+  end
+</pre></div>
+<p class="caption">The model never talks to Arachne directly; the client sends tool calls on its behalf with your token.</p>
+
+<h2 id="what-you-can-do">What you can do with it</h2>
+<div class="cards">
+  <div class="card"><b>Watch new advisories</b><span><code>advisories_latest</code> pages through the newest records; <code>advisories_search</code> looks up a CVE/GHSA or a package and version.</span></div>
+  <div class="card"><b>Check your repos</b><span><code>repos_affected</code> scans your organisation's connected projects; <code>advisory_explain</code> adds impact, fix guidance and your findings.</span></div>
+  <div class="card"><b>Plan a fix</b><span><code>propose_version</code> gives the lowest safe version with every rejected candidate and why.</span></div>
+  <div class="card"><b>Fix and ship</b><span><code>fix_submit</code> queues a sandboxed fix, <code>job_status</code> shows the gates, <code>pr_open</code> opens the approved PR.</span></div>
+</div>
+
+<h2 id="protocol-support">Protocol support</h2>
+<p>The server implements the parts of MCP a tools server needs:</p>
+<table>
+  <thead><tr><th>Method</th><th>Supported</th></tr></thead>
+  <tbody>
+    <tr><td><code>initialize</code></td><td>yes; returns <code>protocolVersion</code> <code>2025-06-18</code>, <code>capabilities.tools</code>, <code>serverInfo</code></td></tr>
+    <tr><td><code>ping</code></td><td>yes</td></tr>
+    <tr><td><code>tools/list</code></td><td>yes; lists only the tools your token and role allow</td></tr>
+    <tr><td><code>tools/call</code></td><td>yes</td></tr>
+    <tr><td><code>notifications/*</code></td><td>accepted with HTTP 202 and ignored</td></tr>
+    <tr><td>resources, prompts, sampling, SSE streams (<code>GET /mcp</code>), JSON-RPC batches</td><td>no</td></tr>
+  </tbody>
+</table>
+<p>Tool results are JSON documents in <code>result.content[0].text</code>. Tool-level failures (not found, quota, rate limit)
+come back as a normal result with <code>isError: true</code> so your model can read and explain them; see
+<a href="/docs/mcp/tools/#errors">Errors</a>.</p>
+
+<div class="callout tip"><p class="callout-title">Next</p>
+<p>Create a token and connect your client: <a href="/docs/mcp/install/">Install &amp; connect</a>.</p></div>
