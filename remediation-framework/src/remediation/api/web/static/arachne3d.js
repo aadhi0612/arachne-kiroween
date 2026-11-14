@@ -2,6 +2,9 @@
 // or model files) and every animated property is a pure function of ONE playhead t in [0, 25) seconds, so the scrub
 // rail works in both directions. The page's static SVG hero stays in place unless WebGL works and reduced motion is
 // not requested; any failure here leaves that fallback untouched.
+// The scene follows the page theme (html[data-theme], toggled by the shared <head> script): on the dark ground the
+// lights drop, the web and stage rings turn to faint additive aqua, the floor shadow becomes an aqua glow and the
+// coral/aqua parts are pushed to emissive, all switched live on the 'arachne-themechange' event (no scene rebuild).
 import * as THREE from 'three';
 import { RoomEnvironment } from 'three/addons/RoomEnvironment.js';
 import { mergeGeometries } from 'three/addons/BufferGeometryUtils.js';
@@ -90,7 +93,8 @@ function start() {
   key.shadow.bias = -0.0004; key.shadow.normalBias = 0.02;
   scene.add(key);
   const fill = new THREE.DirectionalLight(COL.aqua, 1.0); fill.position.set(-7, 3, -4); scene.add(fill);
-  scene.add(new THREE.HemisphereLight(0xffffff, 0xcfe7e4, 0.55));
+  const hemi = new THREE.HemisphereLight(0xffffff, 0xcfe7e4, 0.55); scene.add(hemi);
+  const rimLight = new THREE.DirectionalLight(COL.coral, 0); rimLight.position.set(6, 2.5, -7); scene.add(rimLight);
 
   // ---------------------------------------------------------------- materials
   const M = {
@@ -350,6 +354,8 @@ function start() {
 
   // (6) silk web behind the machine + floor stage rings and repo node ring
   const web = new THREE.Group(); web.position.set(0, 3.6, -8.5); scene.add(web);
+  const webMat = new THREE.LineBasicMaterial({ color: 0x8dbab6, transparent: true, opacity: 0.55 });
+  const ringMat = new THREE.MeshBasicMaterial({ color: 0x9cc8c3, transparent: true, opacity: 0.75 });
   { const pts = [], R = 7.2, NR = 16, rad = [];
     for (let i = 0; i < NR; i++) rad.push((i / NR) * TAU + Math.sin(i * 2.3) * 0.06);
     for (const a of rad) pts.push(0, 0, 0, Math.cos(a) * R, Math.sin(a) * R, 0);
@@ -364,7 +370,7 @@ function start() {
     }
     pts.push(-R * 0.9, R * 0.5, 0, -16, 14, -2, R * 0.95, R * 0.4, 0, 16, 14, -2, 0, -R, 0, 0, -3.6, 4);
     const g = new THREE.BufferGeometry(); g.setAttribute('position', new THREE.Float32BufferAttribute(pts, 3));
-    web.add(new THREE.LineSegments(g, new THREE.LineBasicMaterial({ color: 0x8dbab6, transparent: true, opacity: 0.55 }))); }
+    web.add(new THREE.LineSegments(g, webMat)); }
 
   const stage = new THREE.Group(); scene.add(stage);
   { const parts = [];
@@ -374,10 +380,11 @@ function start() {
       parts.push(new THREE.PlaneGeometry(0.012, long ? 0.3 : 0.14).rotateX(-Math.PI / 2).translate(0, 0, 5.0 + (long ? 0.15 : 0.07)).rotateY(a));
     }
     const g = mergeGeometries(parts.map((p) => p.toNonIndexed()));
-    const m = new THREE.Mesh(g, new THREE.MeshBasicMaterial({ color: 0x9cc8c3, transparent: true, opacity: 0.75 }));
+    const m = new THREE.Mesh(g, ringMat);
     m.position.y = 0.003; stage.add(m); }
   const NODES = 12;
-  const nodes = new THREE.InstancedMesh(new THREE.CylinderGeometry(0.11, 0.11, 0.05, 16), new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.4 }), NODES);
+  const nodeMat = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.4 });
+  const nodes = new THREE.InstancedMesh(new THREE.CylinderGeometry(0.11, 0.11, 0.05, 16), nodeMat, NODES);
   { const m4 = new THREE.Matrix4(), c = new THREE.Color(0xc9dfdd);
     for (let i = 0; i < NODES; i++) { const a = (i / NODES) * TAU + 0.26; m4.makeTranslation(Math.sin(a) * 3.7, 0.03, Math.cos(a) * 3.7); nodes.setMatrixAt(i, m4); nodes.setColorAt(i, c); } }
   stage.add(nodes);
@@ -392,12 +399,46 @@ function start() {
   const floor = new THREE.Mesh(new THREE.PlaneGeometry(40, 40).rotateX(-Math.PI / 2), new THREE.ShadowMaterial({ color: 0x0e3a3d, opacity: 0.16 }));
   floor.receiveShadow = true; scene.add(floor);
   const blobCanvas = document.createElement('canvas'); blobCanvas.width = blobCanvas.height = 128;
-  { const g = blobCanvas.getContext('2d'), gr = g.createRadialGradient(64, 64, 4, 64, 64, 62);
-    gr.addColorStop(0, 'rgba(14,58,61,0.42)'); gr.addColorStop(0.55, 'rgba(14,58,61,0.12)'); gr.addColorStop(1, 'rgba(14,58,61,0)');
-    g.fillStyle = gr; g.fillRect(0, 0, 128, 128); }
   const blobTex = new THREE.CanvasTexture(blobCanvas);
+  function drawBlob(dark) {     // light: a soft ink contact shadow; dark: an aqua pool of light under the machine
+    const g = blobCanvas.getContext('2d'), gr = g.createRadialGradient(64, 64, 4, 64, 64, 62);
+    const rgb = dark ? '70,201,191' : '14,58,61', a = dark ? [0.34, 0.1] : [0.42, 0.12];
+    gr.addColorStop(0, 'rgba(' + rgb + ',' + a[0] + ')'); gr.addColorStop(0.55, 'rgba(' + rgb + ',' + a[1] + ')'); gr.addColorStop(1, 'rgba(' + rgb + ',0)');
+    g.clearRect(0, 0, 128, 128); g.fillStyle = gr; g.fillRect(0, 0, 128, 128); blobTex.needsUpdate = true;
+  }
   const blob = new THREE.Mesh(new THREE.PlaneGeometry(1, 1).rotateX(-Math.PI / 2), new THREE.MeshBasicMaterial({ map: blobTex, transparent: true, depthWrite: false }));
-  blob.position.y = 0.004; scene.add(blob);
+  blob.position.y = 0.004; blob.renderOrder = -1; scene.add(blob);
+
+  // ---------------------------------------------------------------- theme (light paper / dark ground), switched live
+  const THEME = {
+    light: { env: 0.45, exposure: 1.0, key: 2.3, keyC: 0xffffff, fill: 1.0, hemiS: 0xffffff, hemiG: 0xcfe7e4, hemi: 0.55, rim: 0,
+      web: 0x8dbab6, webA: 0.55, ring: 0x9cc8c3, ringA: 0.75, add: false, nodeOff: 0xc9dfdd, cell: 0xa7dbd4, silk: 0x2f6f6b, drop: 0x5e9b97,
+      shadow: 0x0e3a3d, shadowA: 0.16, glass: 0xe9f6f5, glassE: 0x000000, ceramic: 0xf4f9f8,
+      aquaE: 0.35, coralE: 0.18, tealE: 0.55, core: 1.0, nodeE: 0x000000 },
+    dark: { env: 0.3, exposure: 1.12, key: 1.7, keyC: 0xe6f4f3, fill: 2.4, hemiS: 0x9fd6cf, hemiG: 0x050c0d, hemi: 0.3, rim: 2.2,
+      web: 0x46c9bf, webA: 0.26, ring: 0x46c9bf, ringA: 0.42, add: true, nodeOff: 0x1c3a3c, cell: 0x1f5a56, silk: 0x7fe3d8, drop: 0x46c9bf,
+      shadow: 0x000000, shadowA: 0.45, glass: 0x8fd9d0, glassE: 0x0d4a45, ceramic: 0xe6f1f0,
+      aquaE: 1.25, coralE: 0.75, tealE: 1.1, core: 1.7, nodeE: 0x0a2a28 },
+  };
+  let coreGlow = 1;
+  function applyTheme(dark) {
+    const T = dark ? THEME.dark : THEME.light;
+    scene.environmentIntensity = T.env; renderer.toneMappingExposure = T.exposure;
+    key.intensity = T.key; key.color.setHex(T.keyC); fill.intensity = T.fill;
+    hemi.color.setHex(T.hemiS); hemi.groundColor.setHex(T.hemiG); hemi.intensity = T.hemi; rimLight.intensity = T.rim;
+    for (const [m, c, a] of [[webMat, T.web, T.webA], [ringMat, T.ring, T.ringA]]) {
+      m.color.setHex(c); m.opacity = a; m.blending = T.add ? THREE.AdditiveBlending : THREE.NormalBlending; m.needsUpdate = true;
+    }
+    C_OFF.setHex(T.nodeOff); C_BASE.setHex(T.cell); nodeMat.emissive.setHex(T.nodeE);
+    silk.material.color.setHex(T.silk); dropMat.color.setHex(T.drop);
+    floor.material.color.setHex(T.shadow); floor.material.opacity = T.shadowA;
+    M.glass.color.setHex(T.glass); M.glass.emissive.setHex(T.glassE); M.ceramic.color.setHex(T.ceramic);
+    M.aqua.emissiveIntensity = T.aquaE; M.coral.emissiveIntensity = T.coralE; M.teal.emissiveIntensity = T.tealE; coreGlow = T.core;
+    blob.material.blending = T.add ? THREE.AdditiveBlending : THREE.NormalBlending; blob.material.needsUpdate = true;
+    drawBlob(dark);
+  }
+  const pageDark = () => (window.arachneTheme ? window.arachneTheme.isDark()
+    : document.documentElement.getAttribute('data-scheme') === 'dark');
 
   // ---------------------------------------------------------------- HUD wiring
   const $ = (id) => document.getElementById(id);
@@ -496,6 +537,8 @@ function start() {
   const C_BASE = new THREE.Color(0xa7dbd4), C_SCAN = new THREE.Color(0x46c9bf), C_FLAG = new THREE.Color(0xff5a3c), C_FIX = new THREE.Color(0x0f9d8a);
   const C_OFF = new THREE.Color(0xc9dfdd), C_ON = new THREE.Color(0x0f9d8a);
   const _m4 = new THREE.Matrix4();
+  applyTheme(pageDark());     // C_BASE / C_OFF above are read every frame, so the theme can retint them in place
+  window.addEventListener('arachne-themechange', () => { applyTheme(pageDark()); prev = 0; schedule(); });
 
   function pose(t, idle) {
     const e = Math.max(ev(TR.expl, t), explodeT);
@@ -538,7 +581,7 @@ function start() {
     core.position.set(CEPH_C.x, lift * 2.1 + e * 2.6, CEPH_C.z);
     coreSpin.rotation.y = t * 1.6 + lift * t * 1.4;
     for (let k = 0; k < 4; k++) pistons[k].position.y = Math.sin(t * 7 + k * 1.57) * 0.07 * (0.3 + lift);
-    M.core.emissiveIntensity = 1.0 + lift * 0.7 + Math.sin(t * 6) * 0.15;
+    M.core.emissiveIntensity = (1.0 + lift * 0.7 + Math.sin(t * 6) * 0.15) * coreGlow;
 
     // legs
     poseLegs(t, gait, curl, e, ev(TR.legx, t), true);

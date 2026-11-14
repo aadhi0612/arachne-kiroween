@@ -1,4 +1,4 @@
-/* Arachne docs: pale aqua-white instrument style (light) with a deep-teal dark mode. No external fonts or assets. */
+/* Arachne docs: pale aqua-white instrument style (light) with a deep-teal dark mode (same palette as landing + app). No external fonts or assets. */
 :root{
   --bg:#f4fbfb;--panel:#ffffff;--ink:#0e3a3d;--mid:#5d8284;--line:#d3e8e7;--code:#eaf6f5;--code-ink:#0e3a3d;
   --coral:#ff5a3c;--teal:#0f9d8a;--aqua:#46c9bf;--hl:rgba(70,201,191,.16);
@@ -9,13 +9,13 @@
 }
 @media (prefers-color-scheme:dark){
   :root:not([data-theme="light"]){
-    --bg:#081b1d;--panel:#0c2427;--ink:#def2f0;--mid:#8db1b1;--line:#1d4043;--code:#0a2023;--code-ink:#d4eeeb;
-    --coral:#ff7a5f;--teal:#3cc5b0;--aqua:#46c9bf;--hl:rgba(70,201,191,.14);--warn-bg:rgba(255,122,95,.09);color-scheme:dark;
+    --bg:#0a1819;--panel:#0f2224;--ink:#e6f4f3;--mid:#8fb3b3;--line:#1c3a3c;--code:#081415;--code-ink:#d4eeeb;
+    --coral:#ff5a3c;--teal:#1fbfa8;--aqua:#46c9bf;--hl:rgba(70,201,191,.14);--warn-bg:rgba(255,90,60,.1);color-scheme:dark;
   }
 }
 :root[data-theme="dark"]{
-  --bg:#081b1d;--panel:#0c2427;--ink:#def2f0;--mid:#8db1b1;--line:#1d4043;--code:#0a2023;--code-ink:#d4eeeb;
-  --coral:#ff7a5f;--teal:#3cc5b0;--aqua:#46c9bf;--hl:rgba(70,201,191,.14);--warn-bg:rgba(255,122,95,.09);color-scheme:dark;
+  --bg:#0a1819;--panel:#0f2224;--ink:#e6f4f3;--mid:#8fb3b3;--line:#1c3a3c;--code:#081415;--code-ink:#d4eeeb;
+  --coral:#ff5a3c;--teal:#1fbfa8;--aqua:#46c9bf;--hl:rgba(70,201,191,.14);--warn-bg:rgba(255,90,60,.1);color-scheme:dark;
 }
 *{box-sizing:border-box}
 html{scroll-padding-top:72px;-webkit-text-size-adjust:100%}
@@ -37,8 +37,15 @@ code,kbd{font-family:var(--mono);font-size:.88em}
 .spacer{flex:1}
 .top-link{font:500 12.5px var(--mono);color:var(--mid);text-transform:uppercase;letter-spacing:.08em}
 .top-link:hover{color:var(--ink);text-decoration:none}
-.theme-btn,.menu-btn{background:var(--panel);color:var(--ink);border:1px solid var(--line);border-radius:8px;height:34px;min-width:34px;
+.theme-toggle,.menu-btn{background:var(--panel);color:var(--ink);border:1px solid var(--line);border-radius:8px;height:34px;min-width:34px;
   cursor:pointer;font-size:16px;display:inline-flex;align-items:center;justify-content:center}
+/* theme toggle: shared markup on landing, app and docs; html[data-scheme] is the resolved theme */
+.theme-toggle{gap:7px;padding:0 10px;font:600 11px/1 var(--mono);letter-spacing:.1em;text-transform:uppercase}
+.theme-toggle:hover{border-color:var(--teal)}
+.theme-toggle:focus-visible,.menu-btn:focus-visible{outline:2px solid var(--coral);outline-offset:2px}
+.theme-toggle svg{width:15px;height:15px;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round}
+.theme-toggle[aria-pressed="true"]{color:var(--aqua);border-color:rgba(70,201,191,.45);box-shadow:0 0 16px -6px rgba(70,201,191,.6)}
+html[data-scheme="dark"] .theme-toggle .ico-moon,html:not([data-scheme="dark"]) .theme-toggle .ico-sun{display:none}
 .menu-btn{display:none}
 
 /* ---- three columns ---- */
@@ -158,6 +165,7 @@ figcaption,.caption{font-size:13px;color:var(--mid);margin:0 0 1.4em}
 @media (max-width:480px){
   .topbar{padding:0 12px;gap:10px}
   .top-link{display:none}
+  .theme-toggle .theme-txt{display:none}
   .pager{grid-template-columns:minmax(0,1fr)}
   .pager .next{grid-column:1}
   pre{font-size:12px}

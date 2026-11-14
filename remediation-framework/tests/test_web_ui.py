@@ -58,6 +58,11 @@ def test_login_redirects_to_the_signed_in_app_and_app_shell_loads(w):
     assert r.status_code == 303 and r.headers["location"] == "/app"
     shell = env["api"].get("/app")
     assert shell.status_code == 200 and "Work mode" in shell.text and "innerHTML" not in shell.text
+    # a phone must never keep an old shell: revalidate every load, and it names the version it was built from
+    cc = shell.headers["cache-control"]
+    assert "no-cache" in cc and "no-store" in cc and "must-revalidate" in cc
+    from remediation.api.web_assets import app_version
+    assert f'<meta name="arachne-version" content="{app_version()}">' in shell.text
 
 
 def _shell() -> str:
@@ -147,3 +152,116 @@ def test_usage_exhausted_shows_the_402_upgrade_request_wait_options(w):
     # the Request-more option is the other way forward
     req = a.c.post("/v1/usage/requests", json={"message": "need one more fix this month"})
     assert req.status_code == 201 and req.json()["status"] == "pending"
+
+
+# ---------------------------------------------------------------- dark theme + stale-asset protection
+import json  # noqa: E402
+import re  # noqa: E402
+import subprocess  # noqa: E402
+import sys  # noqa: E402
+from pathlib import Path  # noqa: E402
+
+from remediation.api import web_assets as WA  # noqa: E402
+
+ROOT = Path(__file__).resolve().parents[2]
+
+
+def _anon():
+    from remediation.api.app import create_app
+    return TestClient(create_app(None, object(), "https://ui.test/mcp", None), base_url="https://ui.test",
+                      raise_server_exceptions=False)
+
+
+def _surfaces() -> dict[str, str]:
+    """What a browser receives for each surface: landing and app as FastAPI serves them, one docs page as built."""
+    return {"landing": _anon().get("/").text, "app": WA.app_html(), "docs": (WA.WEB / "docs" / "index.html").read_text()}
+
+
+def test_theme_toggle_is_in_the_header_of_all_three_surfaces():
+    headers = {"landing": ('<header class="hud-top">', "</header>"), "app": ('<header class="bar glass">', "</header>"),
+               "docs": ('<header class="topbar">', "</header>")}
+    for name, html in _surfaces().items():
+        start, end = headers[name]
+        bar = html.split(start, 1)[1].split(end, 1)[0]
+        assert WA.THEME_BUTTON in bar, name
+    b = WA.THEME_BUTTON
+    assert b.startswith('<button type="button"') and 'aria-pressed="false"' in b and 'aria-label="Dark mode"' in b
+    assert "ico-sun" in b and "ico-moon" in b and "data-theme-toggle" in b
+
+
+def test_one_shared_theme_key_applied_before_first_paint_in_head():
+    for name, html in _surfaces().items():
+        head = html.split("</head>", 1)[0]
+        assert head.count(WA.THEME_HEAD) == 1, name
+        assert head.index(WA.THEME_HEAD) < head.index('rel="stylesheet"'), f"{name}: theme must apply before CSS paints"
+        assert '<meta name="color-scheme" content="light dark">' in head, name
+    js = WA.THEME_HEAD
+    assert "K='arachne-theme'" in js and "prefers-color-scheme: dark" in js and "'arachne-themechange'" in js
+    assert "try{return localStorage.getItem(k)}catch(e)" in js       # storage blocked (private mode) never throws
+    for css in ("static/landing.css", "static/app.css", "docs/assets/docs.css"):
+        text = (WA.WEB / css).read_text()
+        assert ':root[data-theme="dark"]' in text and "prefers-color-scheme:dark" in text, css
+        assert ':root:not([data-theme="light"])' in text and "color-scheme:dark" in text, css
+        assert "--coral:#ff5a3c" in text and "#0a1819" in text and "#e6f4f3" in text, css
+
+
+def test_3d_hero_follows_the_theme_live():
+    js = (WA.WEB / "static" / "arachne3d.js").read_text()
+    assert "window.addEventListener('arachne-themechange'" in js and "function applyTheme(dark)" in js
+    for knob in ("scene.environmentIntensity = T.env", "rimLight.intensity", "floor.material.opacity", "M.glass.color",
+                 "M.coral.emissiveIntensity", "M.aqua.emissiveIntensity", "drawBlob(dark)"):
+        assert knob in js, knob
+
+
+def _asset_urls(html: str) -> list[str]:
+    return re.findall(r"""["'](/(?:static|docs/assets)/[^"'?]+\.(?:css|js|mjs|svg)(?:\?[^"']*)?)["']""", html)
+
+
+def test_every_static_asset_url_is_content_versioned():
+    for name, html in _surfaces().items():
+        urls = _asset_urls(html)
+        assert urls, name
+        for ref in urls:
+            url, _, query = ref.partition("?")
+            f = WA.asset_path(url)
+            assert f is not None, f"{name}: {ref}"
+            assert query == f"v={WA.file_hash(f)}", f"{name}: {ref}"
+    landing = _surfaces()["landing"]
+    imap = json.loads(re.search(r'<script type="importmap">(.*?)</script>', landing, re.S).group(1))["imports"]
+    assert imap and all("?v=" in v for v in imap.values())          # a prefix entry could not carry a version
+
+
+def test_committed_web_build_output_is_fresh():
+    """Amplify publishes the committed files as-is, so they must already carry the current stamps."""
+    r = subprocess.run([sys.executable, str(ROOT / "scripts" / "web_build.py"), "--check"], capture_output=True, text=True)
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert (WA.WEB / "public" / "index.html").read_text() == WA.landing_html()
+    assert (WA.WEB / "app" / "index.html").read_text() == WA.app_html()
+
+
+def test_version_json_exists_matches_the_app_and_is_never_cached():
+    on_disk = json.loads((WA.WEB / "static" / "version.json").read_text())
+    assert re.fullmatch(r"[0-9a-f]{10}", on_disk["version"]) and on_disk["version"] == WA.app_version()
+    r = _anon().get("/static/version.json")
+    assert r.status_code == 200 and r.json() == on_disk and "no-cache" in r.headers["cache-control"]
+    app = WA.app_html()
+    assert "fetch('/static/version.json?t=' + Date.now(), { cache: 'no-store'" in app
+    assert "A new version is available." in app and "'Reload'" in app and "5 * 60 * 1000" in app
+    assert "visibilitychange" in app
+
+
+def test_landing_html_is_revalidated_and_static_assets_still_serve():
+    c = _anon()
+    assert "no-cache" in c.get("/").headers["cache-control"]
+    css = c.get("/static/app.css")
+    assert css.status_code == 200 and css.headers["cache-control"] == "no-store"
+
+
+def test_no_blocking_dialogs_in_any_web_javascript():
+    files = [WA.WEB / "public" / "index.html", WA.WEB / "app" / "index.html", *WA.WEB.glob("static/*.js"),
+             *WA.WEB.glob("docs/assets/*.js")]
+    assert len(files) >= 4
+    for f in files:
+        for fn in ("alert", "confirm", "prompt"):
+            assert not re.search(rf"(?<![\w.]){fn}\s*\(", f.read_text()), f"{f.name}: {fn}("
+    assert "window.addEventListener('error'" in WA.app_html()        # a sync throw in a handler becomes a toast

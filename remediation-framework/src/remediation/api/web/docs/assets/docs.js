@@ -1,4 +1,4 @@
-/* Arachne docs behaviour: theme toggle, mobile menu, copy buttons, tabs, "On this page" highlight, mermaid diagrams.
+/* Arachne docs behaviour: mobile menu, copy buttons, tabs, "On this page" highlight, mermaid diagrams.
    Same-origin only (CSP: script-src 'self'). Everything degrades: without JS all tab panels show and diagrams show
    their source. Storage is a per-viewer convenience only, wrapped in try/catch. */
 (function () {
@@ -9,11 +9,11 @@
     return null;
   }
 
-  // ---- theme: explicit choice wins, else the OS preference
-  var saved = store('arachne-docs-theme');
-  if (saved === 'light' || saved === 'dark') root.setAttribute('data-theme', saved);
+  // ---- theme: applied before first paint and toggled by the shared inline <head> script (window.arachneTheme,
+  // localStorage 'arachne-theme', same as the landing page and /app); diagrams re-render on its change event.
   var mq = window.matchMedia ? window.matchMedia('(prefers-color-scheme: dark)') : null;
   function isDark() {
+    if (window.arachneTheme) return window.arachneTheme.isDark();
     var t = root.getAttribute('data-theme');
     return t ? t === 'dark' : !!(mq && mq.matches);
   }
@@ -26,13 +26,8 @@
   if (window.mermaid) { try { window.mermaid.initialize({ startOnLoad: false }); } catch (e) { /* rendered as source below */ } }
 
   function main() {
-    var themeBtn = document.getElementById('theme-btn');
-    if (themeBtn) themeBtn.addEventListener('click', function () {
-      var next = isDark() ? 'light' : 'dark';
-      root.setAttribute('data-theme', next); store('arachne-docs-theme', next);
-      renderDiagrams();
-    });
-    if (mq && mq.addEventListener) mq.addEventListener('change', function () { if (!root.getAttribute('data-theme')) renderDiagrams(); });
+    // the toggle button, the OS preference and other tabs all arrive here as one event
+    window.addEventListener('arachne-themechange', function () { renderDiagrams(); });
 
     // ---- mobile navigation
     var btn = document.getElementById('menu-btn'), scrim = document.getElementById('scrim');
@@ -132,7 +127,7 @@
   // ---- mermaid: render each <pre class="mermaid"> from its kept source; on failure show the source + a note
   var palette = {
     light: { bg: '#ffffff', node: '#e9f7f5', node2: '#fff1ed', node3: '#f4fbfb', ink: '#0e3a3d', mid: '#5d8284', line: '#5d8284', border: '#0f9d8a', note: '#fff6e8', noteBorder: '#ff5a3c' },
-    dark: { bg: '#0c2427', node: '#10343a', node2: '#3a1f1a', node3: '#0a2023', ink: '#def2f0', mid: '#8db1b1', line: '#8db1b1', border: '#3cc5b0', note: '#2b2418', noteBorder: '#ff7a5f' }
+    dark: { bg: '#0f2224', node: '#12343a', node2: '#3a1f1a', node3: '#0b1d1f', ink: '#e6f4f3', mid: '#8fb3b3', line: '#8fb3b3', border: '#1fbfa8', note: '#2b2418', noteBorder: '#ff5a3c' }
   };
   var renderSeq = 0;
   function mermaidConfig() {

@@ -13,6 +13,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from remediation.api.app import DOCS, create_app
+from remediation.api.web_assets import THEME_HEAD, THEME_KEY, file_hash, asset_path
 
 ROOT = Path(__file__).resolve().parents[2]
 INFRA = ROOT / "infra" / "mvp"
@@ -118,7 +119,7 @@ def test_mermaid_sources_are_present_and_nonempty(pages):
         for src in p.mermaid:
             assert src.strip(), path
             assert re.match(r"\s*(flowchart|sequenceDiagram|stateDiagram-v2)\b", src), path
-        if p.mermaid: assert "/static/vendor/mermaid/mermaid.min.js" in p.scripts, path
+        if p.mermaid: assert "/static/vendor/mermaid/mermaid.min.js" in [u.split("?")[0] for u in p.scripts], path
         else: assert not any("mermaid" in s for s in p.scripts), path       # 3.5 MB only where needed
         total += len(p.mermaid)
     assert len(pages["/docs/how-it-works/"].mermaid) == 6
@@ -130,7 +131,9 @@ def test_no_external_scripts_styles_or_fonts(client, pages):
     for path, p in pages.items():
         for ref in p.scripts + p.styles:
             assert ref.startswith("/"), f"{path}: {ref}"
-        assert not re.search(r"<script(?![^>]*\bsrc=)[^>]*>\s*\S", p.text), f"{path}: inline script"
+        # the only inline script is the shared pre-paint theme bootstrap (same bytes on landing, app and docs)
+        inline = re.findall(r"<script(?![^>]*\bsrc=)[^>]*>.*?</script>", p.text, re.S)
+        assert inline == [THEME_HEAD], f"{path}: unexpected inline script"
     for asset in ("/docs/assets/docs.css", "/docs/assets/docs.js"):
         body = client.get(asset).text
         assert not re.search(r"https?://", body), asset
@@ -199,3 +202,36 @@ def test_production_hosting_publishes_docs_and_mermaid():
 def test_app_shell_links_to_docs(client):
     from remediation.api.app import APP_HTML
     assert 'href="/docs/"' in APP_HTML.read_text()
+
+
+def test_every_page_has_the_shared_theme_toggle_and_prepaint_script(pages):
+    """Dark mode: the shared inline script sits in <head> before the stylesheet (no flash), the toggle is in the top
+    bar, and the choice lives under the one key the landing page and /app use too."""
+    for path, p in pages.items():
+        head = p.text.split("</head>", 1)[0]
+        assert THEME_HEAD in head and head.index(THEME_HEAD) < head.index('rel="stylesheet"'), path
+        assert '<meta name="color-scheme" content="light dark">' in head, path
+        bar = p.text.split('<header class="topbar">', 1)[1].split("</header>", 1)[0]
+        assert re.search(r'<button type="button" class="theme-toggle" data-theme-toggle aria-pressed="false" aria-label="[^"]+"', bar), path
+    assert f"'{THEME_KEY}'" in THEME_HEAD and THEME_KEY == "arachne-theme"
+
+
+def test_docs_js_rerenders_diagrams_on_theme_change_and_uses_no_private_key(client):
+    js = client.get("/docs/assets/docs.js").text
+    assert "addEventListener('arachne-themechange'" in js and "renderDiagrams" in js
+    assert "arachne-docs-theme" not in js            # migrated once by the shared head script, never written again
+    assert "dark: {" in js and "'#ff5a3c'" in js       # mermaid dark palette = the site palette
+
+
+def test_every_docs_asset_url_carries_its_content_hash(pages):
+    for path, p in pages.items():
+        for ref in p.scripts + p.styles:
+            url, _, query = ref.partition("?")
+            f = asset_path(url, DOCS.parent)
+            assert f is not None, f"{path}: {ref}"
+            assert query == f"v={file_hash(f)}", f"{path}: {ref} is not versioned with its current hash"
+
+
+def test_docs_html_must_be_revalidated(client):
+    r = client.get("/docs/")
+    assert "no-cache" in r.headers["cache-control"]
