@@ -138,3 +138,9 @@ variable "github_access_token" {
   sensitive   = true
   nullable    = true
 }
+
+variable "github_allowed_repo" {
+  type        = string
+  description = "The single repo GitHubGuard allows writes to (owner/repo). Must be PUBLIC for fix jobs: the build never receives a GitHub token."
+  default     = "aadhi0612/arachne-demo"
+}
