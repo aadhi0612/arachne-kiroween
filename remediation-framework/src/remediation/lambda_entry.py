@@ -16,7 +16,7 @@ Behind CloudFront: API Gateway sees CloudFront's edge as the client, so the per-
 would lump every user together. CloudFront adds a secret `x-origin-verify` header (ORIGIN_VERIFY_SECRET_NAME, read
 from the secret store); a request with the right value has its client address taken from `x-viewer-ip`, which a
 CloudFront Function on every API behaviour overwrites with the connecting viewer's address (infra/mvp/cloudfront.tf),
-so a client cannot choose it; and a request without it (someone calling the execute-api URL directly) is refused
+so a client cannot choose it; and a request without it (someone reaching API Gateway around CloudFront) is refused
 with 403 before it reaches either app. PROFILE=prod refuses to start without the secret.
 """
 from __future__ import annotations

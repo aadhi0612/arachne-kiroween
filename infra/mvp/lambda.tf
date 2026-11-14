@@ -68,10 +68,11 @@ locals {
   table_arns = [for t in aws_dynamodb_table.app : t.arn]
   # Secrets the app reads by name: this module's app secrets, plus the per-tenant GitHub webhook secrets
   # (secrets.tenant_secret_name -> remediation/tenants/<tenant>/github_webhook, created out-of-band per tenant).
-  # Secrets Manager appends "-XXXXXX" to every ARN; the tenant wildcard matches only that prefix.
+  # Secrets Manager appends "-XXXXXX" to every ARN. Narrowed to the one purpose the code reads (api/app.py:
+  # github_webhook); the tenant segment stays a wildcard because tenants are created at runtime (one shared role).
   readable_secret_arns = concat(
     [for s in aws_secretsmanager_secret.app : s.arn],
-    ["arn:aws:secretsmanager:${var.region}:${var.account_id}:secret:remediation/tenants/*"],
+    ["arn:aws:secretsmanager:${var.region}:${var.account_id}:secret:remediation/tenants/*/github_webhook-??????"],
     var.enable_github_scm ? ["arn:aws:secretsmanager:${var.region}:${var.account_id}:secret:github_token-??????"] : [],
   )
 }

@@ -2,9 +2,10 @@
 # spec) and the UI's same-origin relative fetches work: CloudFront routes the app's route prefixes to API Gateway and
 # everything else to the Amplify-hosted static UI.
 #
-# API behaviours: CachingDisabled + AllViewerExceptHostHeader = nothing cached, every method, and all viewer headers,
-# cookies and query strings forwarded (Authorization included, per the CloudFront docs on forwarding it) EXCEPT Host
-# (API Gateway's execute-api endpoint answers 403 to a foreign Host). A viewer-request CloudFront Function overwrites
+# API behaviours: CachingDisabled + AllViewer = nothing cached, every method, and all viewer headers, cookies and
+# query strings forwarded (Authorization included, per the CloudFront docs on forwarding it) INCLUDING Host: the API
+# origin is API Gateway's regional custom domain named var.domain_name (apigw.tf), and CloudFront uses the forwarded
+# Host for the origin SNI and cert match, so Host must be the apex for API Gateway to route it to the API mapping. A viewer-request CloudFront Function overwrites
 # x-viewer-ip with the connecting address (the client cannot choose it): the IP the app's per-IP limiters use.
 # The origin gets the secret x-origin-verify header the Lambda requires.
 # Amplify: CachingDisabled (Amplify's own CDN caches; no stale UI after a deploy) and NO origin request policy, so
@@ -14,8 +15,8 @@ data "aws_cloudfront_cache_policy" "disabled" {
   name = "Managed-CachingDisabled"
 }
 
-data "aws_cloudfront_origin_request_policy" "all_viewer_except_host" {
-  name = "Managed-AllViewerExceptHostHeader"
+data "aws_cloudfront_origin_request_policy" "all_viewer" {
+  name = "Managed-AllViewer"
 }
 
 locals {
@@ -64,8 +65,9 @@ resource "aws_cloudfront_distribution" "site" {
   }
 
   origin {
-    origin_id   = local.api_origin_id
-    domain_name = replace(aws_apigatewayv2_api.http.api_endpoint, "https://", "")
+    origin_id = local.api_origin_id
+    # Regional custom domain target (d-xxxx.execute-api...): the default execute-api endpoint is disabled (apigw.tf).
+    domain_name = aws_apigatewayv2_domain_name.origin.domain_name_configuration[0].target_domain_name
     custom_origin_config {
       http_port              = 80
       https_port             = 443
@@ -97,7 +99,7 @@ resource "aws_cloudfront_distribution" "site" {
       allowed_methods          = ["GET", "HEAD", "OPTIONS", "PUT", "POST", "PATCH", "DELETE"]
       cached_methods           = ["GET", "HEAD"]
       cache_policy_id          = data.aws_cloudfront_cache_policy.disabled.id
-      origin_request_policy_id = data.aws_cloudfront_origin_request_policy.all_viewer_except_host.id
+      origin_request_policy_id = data.aws_cloudfront_origin_request_policy.all_viewer.id
       compress                 = true
       function_association {
         event_type   = "viewer-request"

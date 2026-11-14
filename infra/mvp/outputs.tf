@@ -12,11 +12,6 @@ output "cloudfront_domain" {
   value = aws_cloudfront_distribution.site.domain_name
 }
 
-output "api_gateway_endpoint" {
-  description = "Origin only: requests without CloudFront's x-origin-verify header get 403."
-  value       = aws_apigatewayv2_api.http.api_endpoint
-}
-
 output "ecr_repository_url" {
   value = aws_ecr_repository.app.repository_url
 }
