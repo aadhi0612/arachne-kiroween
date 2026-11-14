@@ -3,9 +3,10 @@
 # everything else to the Amplify-hosted static UI.
 #
 # API behaviours: CachingDisabled + AllViewerExceptHostHeader = nothing cached, every method, and all viewer headers,
-# cookies and query strings forwarded (Authorization included) EXCEPT Host (API Gateway's execute-api endpoint
-# answers 403 to a foreign Host), plus CloudFront's own headers (cloudfront-viewer-address -> the client IP the app's
-# per-IP limiters use). The origin gets the secret x-origin-verify header the Lambda requires.
+# cookies and query strings forwarded (Authorization included, per the CloudFront docs on forwarding it) EXCEPT Host
+# (API Gateway's execute-api endpoint answers 403 to a foreign Host). A viewer-request CloudFront Function overwrites
+# x-viewer-ip with the connecting address (the client cannot choose it): the IP the app's per-IP limiters use.
+# The origin gets the secret x-origin-verify header the Lambda requires.
 # Amplify: CachingDisabled (Amplify's own CDN caches; no stale UI after a deploy) and NO origin request policy, so
 # the Host is the Amplify branch domain, which is what Amplify routes on.
 
@@ -27,6 +28,20 @@ locals {
   # routed (internal Prometheus text; it falls through to Amplify -> 404).
   api_paths = ["/api/*", "/auth/*", "/v1/*", "/webhooks/*", "/mcp", "/mcp/*", "/.well-known/*", "/app", "/healthz",
   "/readyz"]
+}
+
+# $0.10 per million invocations (2M/month free). Overwrites any client-sent x-viewer-ip.
+resource "aws_cloudfront_function" "viewer_ip" {
+  name    = "${local.p}-viewer-ip"
+  runtime = "cloudfront-js-2.0"
+  comment = "x-viewer-ip = connecting viewer address (read by remediation.lambda_entry.Router)"
+  publish = true
+  code    = <<-JS
+    function handler(event) {
+      event.request.headers['x-viewer-ip'] = { value: event.viewer.ip };
+      return event.request;
+    }
+  JS
 }
 
 resource "aws_cloudfront_distribution" "site" {
@@ -84,6 +99,10 @@ resource "aws_cloudfront_distribution" "site" {
       cache_policy_id          = data.aws_cloudfront_cache_policy.disabled.id
       origin_request_policy_id = data.aws_cloudfront_origin_request_policy.all_viewer_except_host.id
       compress                 = true
+      function_association {
+        event_type   = "viewer-request"
+        function_arn = aws_cloudfront_function.viewer_ip.arn
+      }
     }
   }
 

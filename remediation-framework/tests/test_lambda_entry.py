@@ -203,22 +203,22 @@ def _echo_handler(secret):
     return lambda e: json.loads(text(h(e, Ctx())))
 
 
-def test_client_ip_comes_from_cloudfront_viewer_address_only_when_verified(deploy_env):
+def test_client_ip_comes_from_the_cloudfront_viewer_header_only_when_verified(deploy_env):
     _fresh("remediation.lambda_entry")
     h = _echo_handler(ORIGIN)
-    seen = h(event("GET", "/auth/login", headers={"cloudfront-viewer-address": "203.0.113.7:51234"}))
+    seen = h(event("GET", "/auth/login", headers={"x-viewer-ip": "203.0.113.7"}))
     assert seen["app"] == "api" and seen["client"][0] == "203.0.113.7"
     assert "x-origin-verify" not in seen["headers"]                       # the secret never reaches the apps
-    v6 = h(event("GET", "/x", headers={"cloudfront-viewer-address": "2001:db8::5:443"}))
+    v6 = h(event("GET", "/x", headers={"x-viewer-ip": "2001:db8::5"}))
     assert v6["client"][0] == "2001:db8::5"
-    junk = h(event("GET", "/x", headers={"cloudfront-viewer-address": "not-an-ip"}))
+    junk = h(event("GET", "/x", headers={"x-viewer-ip": "not-an-ip"}))
     assert junk["client"][0] == "130.176.0.10"                            # falls back to API Gateway's sourceIp
     assert h(event("GET", "/mcp"))["path"] == "/mcp"
     assert h(event("GET", "/mcp/healthz")) == {**h(event("GET", "/mcp/healthz")), "app": "mcp", "path": "/healthz"}
     assert h(event("GET", "/mcpx"))["app"] == "api"
     # no secret configured (local runs): the viewer header is NOT trusted, API Gateway's address stands
     open_ = _echo_handler(None)
-    assert open_(event("GET", "/x", origin=None, headers={"cloudfront-viewer-address": "203.0.113.7:1"}))["client"][0] == "130.176.0.10"
+    assert open_(event("GET", "/x", origin=None, headers={"x-viewer-ip": "203.0.113.7"}))["client"][0] == "130.176.0.10"
 
 
 def test_prod_refuses_to_start_without_the_origin_secret(deploy_env, monkeypatch):
@@ -241,3 +241,31 @@ def test_worker_entrypoint_runs_one_discrete_pass(deploy_env, monkeypatch):
     monkeypatch.setattr(mod.worker, "run_once", lambda: claimed.append(1) or True)
     assert mod.handler({"max_jobs": 3}, Ctx()) == {"jobs_run": 3}
     assert mod.handler({"max_jobs": 3}, Ctx(remaining_ms=1_000)) == {"jobs_run": 0}   # no time left for a job
+
+
+@pytest.mark.needs_docker
+def test_the_shipped_prod_env_boots_on_dynamodb(deploy_env, dynamodb_local, monkeypatch):
+    """lambda.tf's env (PROFILE=prod, REMEDIATION_STORE=dynamodb, mock LLM, local SCM, payments off) against DynamoDB
+    Local: the module imports (no prod-only startup refusal) and real routes answer. Only the secret provider differs
+    (file instead of Secrets Manager)."""
+    env = dynamodb_local.new_env()
+    try:
+        for k, v in {"PROFILE": "prod", "REMEDIATION_STORE": "dynamodb", "ARACHNE_ENV": env,
+                     "DYNAMO_ENDPOINT_URL": dynamodb_local.endpoint, "AWS_REGION": "us-east-1",
+                     "AWS_ACCESS_KEY_ID": "local", "AWS_SECRET_ACCESS_KEY": "local", "LLM_PROVIDER": "mock",
+                     "SCM": "local", "BILLING_PROVIDER": "none"}.items():
+            monkeypatch.setenv(k, v)
+        mod = _fresh("remediation.lambda_entry")
+        store = mod.app.api.state.store
+        from remediation.store.item.billing import PLANS
+        from remediation.store.scopes import SystemScope
+        store.bind(SystemScope("seed")).plans.seed_plans(PLANS)
+        lam = SimpleNamespace(mod=mod, store=store)
+        assert call(lam, event("GET", "/"))["statusCode"] == 200
+        _, raw = signed_in(lam)
+        r = call(lam, event("GET", "/v1/usage", cookies=[f"__Host-sid={raw}"]))
+        assert r["statusCode"] == 200, text(r)
+        assert call(lam, event("POST", "/mcp", body={"jsonrpc": "2.0", "id": 1, "method": "ping"}))["statusCode"] == 401
+        assert call(lam, event("GET", "/healthz", origin=None))["statusCode"] == 403
+    finally:
+        dynamodb_local.drop_env(env)

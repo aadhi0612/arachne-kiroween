@@ -1,7 +1,7 @@
 # Lambda + API Gateway + CloudFront: report
 
 BASE `2a62444af94b9098930ac947ed5ca5e697462946` · branch `feature/accounts-billing-scm-ui`
-Commits: `6cbd453` (Part A: packaging), `7257412` (Part B: Terraform), plus this report.
+Commits: `6cbd453` (Part A: packaging), `7257412` (Part B: Terraform), `6950b47` (this report), plus a follow-up commit (client IP via a CloudFront Function, prod-env DynamoDB boot test, lock-file order).
 Nothing was planned or applied. `terraform fmt -check` and `validate` (after `init -backend=false`) pass.
 
 ## Part A: what was built
@@ -13,7 +13,7 @@ Nothing was planned or applied. `terraform fmt -check` and `validate` (after `in
 | `remediation-framework/src/remediation/bootstrap.py` | `api_app(svc=None)` and `mcp_app(svc=None)` can now share one Service. The defaults are unchanged. |
 | `docker/Dockerfile.lambda` | Image based on `public.ecr.aws/lambda/python:3.13`, plus git, node and npm. Runs `requirements.lock`; the image has the code and the KB. `HOME`, `WORKSPACE_ROOT` and `LOCAL_SCM_DIR` point under `/tmp`. |
 | `requirements.lock` | Adds `mangum==0.22.0`. The project installs from the lock file; `pyproject.toml` has no dependency list. |
-| `remediation-framework/tests/test_lambda_entry.py` | 12 tests (see below). |
+| `remediation-framework/tests/test_lambda_entry.py` | 13 tests (see below). |
 | `remediation-framework/docs/mcp-client-setup.md` | Notes the hosted endpoint `<site>/mcp`. |
 
 ### Route split: MCP runs in the same Lambda, with a path router instead of `app.mount`
@@ -35,7 +35,8 @@ API Gateway sees CloudFront's edge as the client. Without a fix, the `/auth` per
 
 - CloudFront sends a secret `x-origin-verify` header. The value is a random password stored in Secrets Manager.
 - The Router refuses any request without that header with 403, before either app sees it, and removes the header before passing the request on.
-- Only when the header is valid does the Router take the client IP from `cloudfront-viewer-address`. CloudFront sets that header itself, so the client cannot supply it.
+- Only when the header is valid does the Router take the client IP from `x-viewer-ip`. A viewer-request CloudFront Function on every API behaviour overwrites that header with `event.viewer.ip`, so the client cannot choose it.
+- I did not use `cloudfront-viewer-address`. The managed policy's documentation does not say whether it carries that header, or whether CloudFront overwrites a value the client sends.
 - `PROFILE=prod` refuses to start without `ORIGIN_VERIFY_SECRET_NAME`.
 
 ### Cold start
@@ -50,7 +51,7 @@ The dependencies include psycopg-binary, cryptography and cffi (C extensions), a
 
 ### Verified
 
-- **Pytest:** `test_lambda_entry.py` (12 tests) imports the real module under a deploy-shaped env and invokes `handler` with synthetic HTTP API v2.0 events. The env uses the memory store, file secrets, browser login configured, and `PROFILE=test`. The tests cover:
+- **Pytest:** `test_lambda_entry.py` (13 tests) imports the real module under a deploy-shaped env and invokes `handler` with synthetic HTTP API v2.0 events. The env uses the memory store, file secrets, browser login configured, and `PROFILE=test`. The tests cover:
   - `GET /` returns 200 with the HTML page.
   - `GET /v1/usage` with a `__Host-sid` cookie in the event's `cookies[]` returns 200 and a real ledger status. Without the cookie it returns 401.
   - `/auth/me` returns a CSRF token. A POST without that token returns 403.
@@ -60,6 +61,7 @@ The dependencies include psycopg-binary, cryptography and cffi (C extensions), a
   - The viewer IP is parsed for IPv4 and IPv6. It is not trusted when no secret is configured.
   - Prod refuses to start without the origin secret.
   - The worker handler reaps on an empty queue, respects `max_jobs`, and stops when not enough time remains.
+  - **The shipped env boots** (`needs_docker`): the exact `lambda.tf` env (`PROFILE=prod`, `REMEDIATION_STORE=dynamodb`, mock LLM, local SCM, `BILLING_PROVIDER=none`) on DynamoDB Local. The module imports, `/` returns 200, `/v1/usage` with a session returns 200, MCP returns 401, and a request without the origin header returns 403. Only the secret provider differs: file instead of Secrets Manager.
 - **Lambda runtime emulator:** `docker build -f docker/Dockerfile.lambda` succeeded. The container ran with `--read-only --tmpfs /tmp` and was invoked through the runtime interface emulator with v2.0 events:
   - `/` returned 200.
   - `/healthz` without the origin header returned 403.
@@ -123,7 +125,7 @@ The dependencies include psycopg-binary, cryptography and cffi (C extensions), a
 - `LLM_PROVIDER=mock`, and `SCM` set to local or github.
 
 **First apply is two-phase**, because Lambda rejects an image URI that does not exist yet:
-1. `-target` the ECR repo.
+1. `-target` the ECR repo, passing `-var image_tag=none` because the variable is required.
 2. Build and push the image.
 3. `apply -var image_tag=…`.
 
@@ -133,7 +135,7 @@ The dependencies include psycopg-binary, cryptography and cffi (C extensions), a
 |---|---|
 | Lambda (1 GB × ~150 ms × 100k = 15k GB-s; free tier is 400k GB-s plus 1M requests) | $0 |
 | API Gateway HTTP API ($1.00 per million) | ~$0.10 |
-| CloudFront (always-free tier: 1 TB and 10M requests) | $0 |
+| CloudFront (always-free tier: 1 TB and 10M requests) plus the viewer-IP function (2M invocations free) | $0 |
 | DynamoDB on-demand (pennies at this volume) plus PITR (~$0.20/GB, data is KBs) | <$0.50 |
 | ECR (~350 MB compressed per image, up to 10 kept) | ~$0.35–1.00 |
 | Secrets Manager (5 secrets × $0.40) | $2.00 |
@@ -143,8 +145,8 @@ The dependencies include psycopg-binary, cryptography and cffi (C extensions), a
 
 ## Not verifiable without a real AWS account
 
-1. **Authorization header forwarding:** that CloudFront forwards `Authorization` on GET/HEAD to the origin with `CachingDisabled` + `AllViewerExceptHostHeader`. This matters for bearer calls such as `GET /v1/usage` with a token, and for MCP clients. POSTs are not in question. If GETs arrive without it, add a custom origin request policy or a cache policy with the header in the key and TTL 0.
-2. **Viewer address header:** that `cloudfront-viewer-address` reaches the origin under `AllViewerExceptHostHeader`. If it doesn't, the per-IP limiters fall back to CloudFront's IP. That degrades rate limiting but does not open a hole, because the origin check still applies.
+1. **Checked against AWS docs, not exercised live.** `Authorization` on GET reaches the origin: the CloudFront docs list "an origin request policy that forwards all viewer headers" as a way to forward it, and `AllViewerExceptHostHeader` forwards all viewer headers except `Host`. The CloudFront Function setting `x-viewer-ip` is standard `cloudfront-js-2.0`, but has not run on CloudFront.
+2. **Item removed:** the `cloudfront-viewer-address` question no longer applies (the Function sets the IP header).
 3. **Lambda pulling from ECR:** that Lambda's same-account pull works with the repo policy's `aws:sourceArn` condition. Lambda usually adds its own repo policy statement if it needs one.
 4. **Amplify behind CloudFront:** that the Amplify origin answers correctly behind CloudFront using its own host. The repo still has to be pushed and connected, and an Amplify build still has to run. The note in `notes.md` says the branch has not been pushed yet.
 5. **Cold start in real Lambda:** the real cold start (container pull plus init) at 1024 MB. Init took about 1.0–1.4 s in the emulator on a workstation.
