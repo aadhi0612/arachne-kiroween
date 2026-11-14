@@ -1,42 +1,39 @@
-"""AWS Lambda entrypoint for background work: the unit a scheduled (EventBridge) or queue-triggered Lambda invokes in
-place of `worker.py`'s `run_forever` poll loop, which has nothing to run it on Lambda. NOT WIRED YET: no function,
-schedule or trigger invokes it (a later task adds them; same image, command override
-`remediation.lambda_worker.handler`).
+"""AWS Lambda entrypoint for background work (scheduled by EventBridge, or queue-triggered): reaps, then DISPATCHES fix
+jobs to CodeBuild. It never executes a job: no Service.execute_job, no pipeline, no sandbox in this process (spec 4.3,
+Appendix C; Lambda cannot restrict which registries a job's install scripts reach). Do not add a Worker.run_once call
+here: tests/test_codebuild_dispatch.py asserts this module cannot reach execute_job.
 
-`handler(event, context) -> {"jobs_run": n}`: up to `max_jobs` (event, else WORKER_MAX_JOBS_PER_INVOCATION, default 1)
-calls of `Worker.run_once()`. Every call, even on an empty queue, first reaps expired job leases and releases stale
-usage reservations, and that usage reap runs the billing sweep (`Service.reap_usage` -> `BillingService.sweep`); so a
-schedule of one invocation a minute keeps the reaper and sweep running with no job traffic. A new job is only claimed
-while at least WORKER_JOB_BUDGET_SECONDS (default 300) of the invocation remain; a job the invocation's timeout cuts
-off loses its lease and is retried by the queue like any crashed worker's job.
+`handler(event, context) -> {"jobs_dispatched": n}`: every call first reaps expired job leases and releases stale usage
+reservations (which runs the billing sweep), even on an empty queue, then claims and starts up to `max_jobs` (event,
+else WORKER_MAX_JOBS_PER_INVOCATION, default 5) CodeBuild builds of FIX_JOB_PROJECT (required: import fails without
+it). A StartBuild failure fails that job back to the queue with backoff and ends the pass.
 
 Bootstrap (the Service and its store) runs once per execution environment at import, as in lambda_entry.
+NOT WIRED YET: no function or schedule invokes it (infra/mvp/codebuild.tf creates the dispatcher role only).
 """
 from __future__ import annotations
 
 import os
 
 from .bootstrap import build_service
+from .dispatcher import DEFAULT_DISPATCH_LEASE, CodeBuildDispatcher
 from .obs import setup_logging
-from .worker import Worker
 
 setup_logging(os.environ.get("LOG_LEVEL", "INFO"))
-if os.environ.get("WORKSPACE_ROOT"):     # Lambda's /tmp starts empty in every new execution environment
-    os.makedirs(os.environ["WORKSPACE_ROOT"], exist_ok=True)
-# usage_reap_every=0: each scheduled invocation reaps; the interval only made sense for a tight poll loop
-worker = Worker(build_service(), worker_id="lambda-" + os.environ.get("AWS_LAMBDA_LOG_STREAM_NAME", str(os.getpid())),
-                lease_seconds=int(os.environ.get("LEASE_SECONDS", "300")), usage_reap_every=0)
+dispatcher = CodeBuildDispatcher(build_service(), os.environ.get("FIX_JOB_PROJECT", ""),
+                                 lease_seconds=int(os.environ.get("DISPATCH_LEASE_SECONDS", str(DEFAULT_DISPATCH_LEASE))))
+MIN_REMAINING_MS = 10_000      # a dispatch is a claim + one StartBuild call: seconds, not minutes
 
 
 def handler(event, context) -> dict:
     event = event if isinstance(event, dict) else {}
-    max_jobs = int(event.get("max_jobs") or os.environ.get("WORKER_MAX_JOBS_PER_INVOCATION", "1"))
-    budget_ms = int(os.environ.get("WORKER_JOB_BUDGET_SECONDS", "300")) * 1000
-    ran = 0
-    while ran < max_jobs:
-        if context is not None and context.get_remaining_time_in_millis() < budget_ms:
+    max_jobs = int(event.get("max_jobs") or os.environ.get("WORKER_MAX_JOBS_PER_INVOCATION", "5"))
+    dispatcher.reap()
+    sent = 0
+    while sent < max_jobs:
+        if context is not None and context.get_remaining_time_in_millis() < MIN_REMAINING_MS:
             break
-        if not worker.run_once():
+        if dispatcher.dispatch_one() != "dispatched":
             break
-        ran += 1
-    return {"jobs_run": ran}
+        sent += 1
+    return {"jobs_dispatched": sent}

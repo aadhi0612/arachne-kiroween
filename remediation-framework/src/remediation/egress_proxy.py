@@ -2,7 +2,7 @@
 with NO route out; this proxy (attached to both that network and the egress network) is their only way to reach the allowlisted registry hosts.
 Run:  python -m remediation.egress_proxy --allow repo1.maven.org,crates.io --port 3128"""
 from __future__ import annotations
-import argparse, asyncio, logging, re
+import argparse, asyncio, ipaddress, logging, re, socket
 
 log = logging.getLogger("egress")
 
@@ -10,6 +10,30 @@ log = logging.getLogger("egress")
 def host_allowed(host: str, allow: list[str]) -> bool:
     host = host.lower().rstrip(".")
     return any(host == a or host.endswith("." + a) for a in (x.lower().lstrip(".") for x in allow))
+
+
+def blocked_address(ip: str) -> bool:
+    """Never connect here, whatever name resolved to it: link-local (169.254.0.0/16, fe80::/10: the EC2 metadata
+    service and CodeBuild's/ECS's container credentials endpoint 169.254.170.2), the IPv6 metadata address, loopback,
+    unspecified, multicast and reserved ranges. Registries are public; a name resolving here is rebinding or misuse."""
+    a = ipaddress.ip_address(ip)
+    if getattr(a, "ipv4_mapped", None): a = a.ipv4_mapped
+    return (a.is_link_local or a.is_loopback or a.is_unspecified or a.is_multicast or a.is_reserved
+            or a in ipaddress.ip_network("fd00:ec2::/32"))
+
+
+async def resolve_safe(host: str, port: int) -> str | None:
+    """The first resolved address of host that is not blocked (connect to THIS address, not the name, so the check and
+    the connection see the same answer). None when every address is blocked or the name does not resolve."""
+    try:
+        infos = await asyncio.get_running_loop().getaddrinfo(host, port, type=socket.SOCK_STREAM)
+    except OSError:
+        return None
+    for info in infos:
+        ip = info[4][0]
+        if not blocked_address(ip): return ip
+        log.warning("DENY %s resolved to blocked address %s", host, ip)
+    return None
 
 
 async def _pipe(r, w):
@@ -36,7 +60,10 @@ async def handle(reader, writer, allow, ports=(80, 443)):
         if not host_allowed(host, allow) or port not in ports:
             log.warning("DENY %s %s:%s", method, host, port)
             writer.write(b"HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\n\r\n"); await writer.drain(); writer.close(); return
-        up_r, up_w = await asyncio.open_connection(host, port)
+        ip = await resolve_safe(host, port)
+        if ip is None:
+            writer.write(b"HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\n\r\n"); await writer.drain(); writer.close(); return
+        up_r, up_w = await asyncio.open_connection(ip, port)
         if method == "CONNECT": writer.write(b"HTTP/1.1 200 Connection established\r\n\r\n"); await writer.drain()
         else: up_w.write(head)
         await asyncio.gather(_pipe(reader, up_w), _pipe(up_r, writer))

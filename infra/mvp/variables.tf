@@ -74,6 +74,31 @@ variable "enable_github_scm" {
   default     = false
 }
 
+############ Fix jobs (CodeBuild, codebuild.tf) ############
+variable "job_image_tag" {
+  type        = string
+  description = "Tag of the fix-job runner image (docker/Dockerfile.codebuild) in the job-runner ECR repo; null = image_tag."
+  default     = null
+}
+
+variable "toolchain_tag" {
+  type        = string
+  description = "Toolchain images are <toolchains repo>:<toolchain>-<toolchain_tag> (docker/toolchains/*.Dockerfile)."
+  default     = "v1"
+}
+
+variable "fix_job_concurrency" {
+  type        = number
+  description = "Max concurrent fix-job builds (cost ceiling; the per-tenant max_concurrency still applies at claim)."
+  default     = 2
+}
+
+variable "fix_job_compute_type" {
+  type        = string
+  description = "CodeBuild compute for a fix job. MEDIUM (4 vCPU / 7 GB): each sandbox container is capped at 4 GB."
+  default     = "BUILD_GENERAL1_MEDIUM"
+}
+
 ############ Cost + alerting ############
 variable "alert_email" {
   type        = string

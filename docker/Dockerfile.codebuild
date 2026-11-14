@@ -1,0 +1,28 @@
+# CodeBuild fix-job runner image (infra/mvp/codebuild.tf, buildspec infra/mvp/buildspec/fix-job.yml).
+# Runs ONE fix job per build: remediation.codebuild_job, as the unprivileged `app` user (uid 10001), driving a Docker
+# daemon started inside this privileged build. Every install/build/test gate runs in a toolchain container
+# (docker/toolchains/*.Dockerfile) on an --internal network whose only way out is the allowlisting egress proxy.
+# Build from the repo root:  docker build -f docker/Dockerfile.codebuild -t <job_runner_repository_url>:<tag> .
+# Pin the base by digest in the registry pipeline.
+FROM python:3.13-slim-bookworm
+ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1 PYTHONPATH=/app/remediation-framework/src
+
+# docker.io: dockerd + CLI for the in-build daemon (pulls iptables). git: repo checkout (orchestrator side, token only in
+# the clone's argv). node/npm/yarn/poetry: host-side version probes some adapters run before dispatching to a sandbox.
+# util-linux: setpriv (scripts/codebuild/as-app).
+RUN apt-get update && apt-get install -y --no-install-recommends docker.io git nodejs npm util-linux ca-certificates \
+ && rm -rf /var/lib/apt/lists/* && npm install -g yarn@1.22.22 && npm cache clean --force \
+ && command -v setpriv && command -v dockerd
+
+WORKDIR /app
+COPY requirements.lock .
+RUN pip install --no-cache-dir -r requirements.lock && pip install --no-cache-dir poetry==1.8.5
+COPY remediation-framework/src ./remediation-framework/src
+COPY enterprise-security-kb ./enterprise-security-kb
+COPY scripts/sandbox_net.sh ./scripts/sandbox_net.sh
+COPY scripts/codebuild/as-app /usr/local/bin/as-app
+
+# app is in the docker group (the daemon's socket group). The build itself starts as root (dockerd needs it) and
+# drops to app for everything that touches a job.
+RUN useradd -u 10001 -m app && usermod -aG docker app && mkdir -p /work && chown app /work
+ENV WORKSPACE_ROOT=/work

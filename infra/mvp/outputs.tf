@@ -80,3 +80,21 @@ output "mcp_client_id" {
 output "mcp_resource_scope" {
   value = local.mcp_resource_scope
 }
+
+output "fix_job_project" {
+  description = "CodeBuild project the dispatcher starts (FIX_JOB_PROJECT for remediation.lambda_worker)."
+  value       = aws_codebuild_project.fix_job.name
+}
+
+output "fix_job_runner_repository_url" {
+  value = aws_ecr_repository.job_runner.repository_url
+}
+
+output "toolchains_repository_url" {
+  value = aws_ecr_repository.toolchains.repository_url
+}
+
+output "dispatcher_role_arn" {
+  description = "Role for the (not yet created) dispatcher Lambda: queue + StartBuild on the fix-job project only."
+  value       = aws_iam_role.dispatcher.arn
+}

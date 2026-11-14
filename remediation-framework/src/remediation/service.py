@@ -31,6 +31,9 @@ APPROVAL_KINDS = ("major_bump", "open_pr")
 
 class NotApproved(PermissionError): pass
 class NotFound(KeyError): pass
+class SandboxRequired(RuntimeError):
+    """execute_job was asked to run a fix job in prod without an explicit sandbox (it would fall back to
+    LocalProcessSandbox: no egress control, same uid as the orchestrator)."""
 
 
 def _uuid(v) -> str:
@@ -49,6 +52,9 @@ class Service:
         self.secrets, self.workspace_root, self.blobs = secrets, workspace_root, blobs
         self.entitlements = entitlements
         self.billing = None                                       # BillingService, set by bootstrap
+        # (home, ecosystem) -> sandbox for fix jobs. None = pipeline's LocalProcessSandbox, refused in prod: prod jobs
+        # run only in the CodeBuild fix-job entrypoint (remediation.codebuild_job), which sets a DockerSandbox factory.
+        self.sandbox_factory = None
 
     # ---- scopes
     @property
@@ -344,14 +350,21 @@ class Service:
         if created: self.audit(tenant, actor, "job.submit", jid, params)
         return jid, created
 
-    def execute_job(self, job: dict) -> dict:
-        """Run the pipeline for a claimed job and persist results. Called by the worker (tenant scope of the job)."""
+    def execute_job(self, job: dict, sandbox_factory=None) -> dict:
+        """Run the pipeline for a claimed job and persist results. Called by the worker (tenant scope of the job).
+        `sandbox_factory` (else `self.sandbox_factory`) builds the sandbox every install/build/test gate runs in. In
+        prod one is mandatory: without it the pipeline would use LocalProcessSandbox, which has no egress control."""
+        factory = sandbox_factory if sandbox_factory is not None else self.sandbox_factory
+        if factory is None and is_prod():
+            raise SandboxRequired("refusing to run a fix job in prod without an explicit sandbox factory "
+                                  "(fix jobs run in CodeBuild: remediation.codebuild_job)")
         tenant, jid = str(job["tenant_id"]), str(job["id"])
         repos = self._tenant(tenant)
         proj = self._project(tenant, str(job["project_id"])); p = job["params"] or {}
         pol = R.Policy(**{k: v for k, v in (proj.get("params") or {}).get("policy", {}).items() if k in R.Policy.__dataclass_fields__})
         ctx = Ctx(self.vulns, self.registry, self.registry_url, self.kb_root, self.llm, pol, self.workspace_root,
-                  set(p.get("approved_majors", [])), on_event=lambda s, m, **k: repos.jobs.event(tenant, jid, s, m))
+                  set(p.get("approved_majors", [])), on_event=lambda s, m, **k: repos.jobs.event(tenant, jid, s, m),
+                  sandbox_factory=factory)
         with tempfile.TemporaryDirectory(dir=self.workspace_root) as t:
             repo = self.checkout(proj, Path(t) / "r")
             ev = run_pipeline(repo, ctx, Strategy(p.get("strategy", "resolver_agent"), p.get("use_pack", True)))

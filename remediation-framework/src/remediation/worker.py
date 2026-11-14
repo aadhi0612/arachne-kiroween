@@ -29,31 +29,42 @@ class Worker:
             obs.log(log, logging.ERROR, "usage reap crashed", error=str(e)); return None
 
     def run_once(self) -> bool:
+        """In-process worker pass (local/dev worker only: execute_job refuses to run in prod without a sandbox
+        factory). Prod jobs are claimed by the dispatcher Lambda and executed in CodeBuild (remediation.codebuild_job),
+        which shares run_claimed below."""
         self.q.reap()
         self.maybe_reap_usage()
         job = self.q.claim(self.id, self.lease)
         if not job: return False
+        self.run_claimed(job, self.id)
+        return True
+
+    def run_claimed(self, job: dict, owner: str, sandbox_factory=None) -> str:
+        """Execute a job this process holds the lease on (as `owner`), heartbeating while it runs, then complete it,
+        or fail it for a retry. Returns "done" (complete landed), "lease_lost" (complete found another holder) or the
+        fail() result ("retry" / "dead" / None)."""
         tenant, jid = str(job["tenant_id"]), str(job["id"])
         obs.tenant_ctx.set(tenant)
         stop = threading.Event()
         def hb():
-            while not stop.wait(self.lease / 3): self.q.heartbeat(tenant, jid, self.id, self.lease)
+            while not stop.wait(self.lease / 3): self.q.heartbeat(tenant, jid, owner, self.lease)
         t = threading.Thread(target=hb, daemon=True); t.start()
         try:
-            ev = self.svc.execute_job(job)
-            ok = self.q.complete(tenant, jid, self.id, ev["outcome"], ev)
+            ev = self.svc.execute_job(job) if sandbox_factory is None else self.svc.execute_job(job, sandbox_factory=sandbox_factory)
+            ok = self.q.complete(tenant, jid, owner, ev["outcome"], ev)
             obs.log(log, logging.INFO, "job finished", job=jid, outcome=ev["outcome"], lease_kept=ok)
+            return "done" if ok else "lease_lost"
         except Exception as e:     # infrastructure failure => retry w/ backoff; domain failures are outcomes, not exceptions
-            r = self.q.fail(tenant, jid, self.id, f"{type(e).__name__}: {e}")
+            r = self.q.fail(tenant, jid, owner, f"{type(e).__name__}: {e}")
             obs.log(log, logging.ERROR, "job crashed", job=jid, action=r, error=str(e))
             # retries exhausted, or the result could not be stored (complete() dead-lettered the job after its
             # settle had already held the use for a human): the use goes back
             if r == "dead" or isinstance(e, OversizedResult):
                 try: self.svc.release_usage(job, "dead")
                 except Exception as e2: obs.log(log, logging.ERROR, "usage release failed", job=jid, error=str(e2))
+            return r
         finally:
             stop.set()
-        return True
 
     def _db(self):
         """The Postgres Database under the store (None on the item backends)."""
