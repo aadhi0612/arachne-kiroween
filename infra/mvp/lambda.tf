@@ -3,7 +3,8 @@
 # (cloudfront.tf). No VPC: it talks only to DynamoDB, Secrets Manager, Cognito (JWKS/token/userinfo) and GitHub.
 #
 # TWO-PHASE FIRST APPLY (Lambda refuses an image URI that does not exist yet):
-#   1. terraform apply -target=aws_ecr_repository.app -target=aws_ecr_lifecycle_policy.app
+#   1. terraform apply -target=aws_ecr_repository.app -target=aws_ecr_lifecycle_policy.app -var image_tag=none
+#      (image_tag is required by validation even though phase 1 creates no function)
 #   2. docker build -f docker/Dockerfile.lambda -t <ecr_repository_url>:<tag> . && docker push <...>:<tag>
 #   3. terraform apply -var image_tag=<tag>
 #

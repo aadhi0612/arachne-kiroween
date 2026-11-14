@@ -14,8 +14,9 @@ reused by every warm invocation; the handler body only translates the event. Not
 
 Behind CloudFront: API Gateway sees CloudFront's edge as the client, so the per-IP limiters (`/auth`, MCP pre-auth)
 would lump every user together. CloudFront adds a secret `x-origin-verify` header (ORIGIN_VERIFY_SECRET_NAME, read
-from the secret store); a request with the right value has its client address taken from `cloudfront-viewer-address`
-(which CloudFront sets itself), and a request without it (someone calling the execute-api URL directly) is refused
+from the secret store); a request with the right value has its client address taken from `x-viewer-ip`, which a
+CloudFront Function on every API behaviour overwrites with the connecting viewer's address (infra/mvp/cloudfront.tf),
+so a client cannot choose it; and a request without it (someone calling the execute-api URL directly) is refused
 with 403 before it reaches either app. PROFILE=prod refuses to start without the secret.
 """
 from __future__ import annotations
@@ -29,7 +30,7 @@ from starlette.responses import JSONResponse
 
 WELL_KNOWN = "/.well-known/oauth-protected-resource"
 ORIGIN_HEADER = b"x-origin-verify"
-VIEWER_HEADER = b"cloudfront-viewer-address"
+VIEWER_HEADER = b"x-viewer-ip"   # set by the CloudFront viewer-request function
 
 
 def mcp_path(path: str) -> str | None:
@@ -44,10 +45,9 @@ def mcp_path(path: str) -> str | None:
 
 
 def viewer_ip(value: str) -> str | None:
-    """`cloudfront-viewer-address` is "<ip>:<port>" (IPv6 unbracketed); None when it is not that."""
-    host = value.rsplit(":", 1)[0] if ":" in value else ""
+    """The viewer address CloudFront's function wrote; None when it is not an IP address."""
     try:
-        return str(ipaddress.ip_address(host))
+        return str(ipaddress.ip_address(value.strip()))
     except ValueError:
         return None
 
