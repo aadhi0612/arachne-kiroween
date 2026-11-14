@@ -23,6 +23,29 @@ def test_shared_stylesheet_serves(w):
     assert r.status_code == 200 and "text/css" in r.headers["content-type"]
 
 
+def test_landing_static_files_serve_with_module_safe_types(w):  # noqa: F811
+    """The 3D landing page's script, stylesheet and vendored three.js load same-origin (the CSP allows only 'self')
+    with a JS MIME type, since nosniff makes the browser refuse a module served as anything else."""
+    anon = TestClient(w.app, base_url="https://wb.test", raise_server_exceptions=False)
+    page = anon.get("/").text
+    for path in ("/static/landing.css", "/static/arachne3d.js", "/static/vendor/three/three.module.min.js",
+                 "/static/vendor/three/RoomEnvironment.js", "/static/vendor/three/BufferGeometryUtils.js"):
+        r = anon.get(path)
+        assert r.status_code == 200, path
+        want = "text/css" if path.endswith(".css") else "text/javascript"
+        assert want in r.headers["content-type"], path
+    assert "/static/arachne3d.js" in page and "/static/landing.css" in page and 'href="/auth/login"' in page
+    assert "Get started free" in page and "Hatchling" in page and "3 free fixes every month" in page
+
+
+def test_static_route_refuses_traversal_and_unknown_types(w):  # noqa: F811
+    anon = TestClient(w.app, base_url="https://wb.test", raise_server_exceptions=False)
+    assert anon.get("/static/../app.py").status_code == 404
+    assert anon.get("/static/%2e%2e/%2e%2e/app.py").status_code == 404
+    assert anon.get("/static/vendor/three/LICENSE.txt").status_code == 200
+    assert anon.get("/static/nope.js").status_code == 404
+
+
 def test_app_shell_without_session_redirects_to_login(w):
     anon = TestClient(w.app, base_url="https://wb.test", raise_server_exceptions=False)
     r = anon.get("/app", follow_redirects=False)
