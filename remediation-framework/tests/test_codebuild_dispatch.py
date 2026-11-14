@@ -152,15 +152,16 @@ def test_worker_lambda_dispatches_and_never_executes(worker_env, W, no_in_proces
     cb = FakeCodeBuild()
     mod.dispatcher = CodeBuildDispatcher(W.svc, PROJECT, codebuild=cb)   # the module's dispatcher, on W's store
     reaps = []
-    monkeypatch.setattr(W.svc, "reap_usage", lambda *a, **k: reaps.append(1) or 0)
-    assert mod.handler({"max_jobs": 5}, None) == {"jobs_dispatched": 1}
-    assert mod.handler({}, None) == {"jobs_dispatched": 0}               # empty queue: reaped, nothing claimed
+    monkeypatch.setattr(mod.dispatcher.q, "reap", lambda: reaps.append(1) or 0)
+    # the default event is the tick: job-lease reap + dispatch (the sweeps are their own scheduled units)
+    assert mod.handler({"max_jobs": 5}, None) == {"jobs_dispatched": 1, "units": {"reap_jobs": 0, "dispatch": 1}}
+    assert mod.handler({}, None)["jobs_dispatched"] == 0                 # empty queue: reaped, nothing claimed
     assert len(cb.calls) == 1 and env_of(cb.calls[0])["JOB_ID"] == W.jid and len(reaps) == 2
 
     class Ctx:
         def get_remaining_time_in_millis(self): return 1_000
     W.svc.submit(W.org, W.svc.projects(W.org)[0]["id"], "u", "k2")
-    assert mod.handler({}, Ctx()) == {"jobs_dispatched": 0}              # no time left: claims nothing
+    assert mod.handler({}, Ctx())["jobs_dispatched"] == 0                # no time left: claims nothing
 
 
 # ---- the CodeBuild entrypoint: full dispatch -> build hand-off on the real pipeline -------------------------------
@@ -390,7 +391,7 @@ def test_dispatcher_leaves_jobs_queued_when_the_project_is_full(W, no_in_process
     cb = FullCodeBuild(in_flight, fail_list)
     mod.dispatcher = CodeBuildDispatcher(W.svc, PROJECT, codebuild=cb, max_builds=2)
     monkeypatch.setattr(W.svc, "reap_usage", lambda *a, **k: 0)
-    assert mod.handler({"max_jobs": 5}, None) == {"jobs_dispatched": expected}
+    assert mod.handler({"max_jobs": 5}, None)["jobs_dispatched"] == expected
     assert len(cb.calls) == expected
     jobs = [W.svc.job(W.org, j["id"]) for j in W.svc.jobs(W.org)]
     assert sum(j["status"] == "queued" for j in jobs) == 3 - expected and all(j["attempts"] <= 1 for j in jobs)

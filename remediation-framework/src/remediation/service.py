@@ -119,9 +119,10 @@ class Service:
         except Exception as e:
             obs.log(log, logging.ERROR, "usage settlement failed", job=jid, outcome=outcome, error=str(e))
 
-    def reap_usage(self, now=None) -> int:
-        """Release stale reservations, never one whose job is still queued or holds a live lease."""
-        if self.billing is not None:                           # plan reversions after grace / period end
+    def reap_usage(self, now=None, sweep_billing=True) -> int:
+        """Release stale reservations, never one whose job is still queued or holds a live lease. `sweep_billing=False`
+        leaves the billing sweep to its own scheduled unit (remediation.lambda_worker)."""
+        if sweep_billing and self.billing is not None:         # plan reversions after grace / period end
             try: self.billing.sweep()
             except Exception as e: obs.log(log, logging.ERROR, "billing sweep failed", error=str(e))
         if not self.metered: return 0

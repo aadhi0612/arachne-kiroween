@@ -8,10 +8,8 @@
 #   2. docker build -f docker/Dockerfile.lambda -t <ecr_repository_url>:<tag> . && docker push <...>:<tag>
 #   3. terraform apply -var image_tag=<tag>
 #
-# NOT HERE YET: the dispatcher function (same image, command remediation.lambda_worker.handler, role
-# aws_iam_role.dispatcher and env FIX_JOB_PROJECT from codebuild.tf) and its EventBridge schedule; without them
-# submitted jobs stay queued and the usage reaper/billing sweep do not run. That function only claims jobs and starts
-# CodeBuild builds; fix jobs never execute in Lambda (codebuild.tf).
+# The background worker (same image, command remediation.lambda_worker.handler) and its schedules are in worker.tf.
+# It only reaps, sweeps, claims jobs and starts CodeBuild builds; fix jobs never execute in Lambda (codebuild.tf).
 
 ############ Image registry ############
 resource "aws_ecr_repository" "app" {

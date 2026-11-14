@@ -99,6 +99,12 @@ variable "fix_job_compute_type" {
   default     = "BUILD_GENERAL1_MEDIUM"
 }
 
+variable "worker_reserved_concurrency" {
+  type        = number
+  description = "Reserved concurrency of the worker Lambda (worker.tf). 1 serialises the dispatcher's build-capacity check; it is carved out of the account's unreserved pool, which must stay >= 10, so a new account with a quota of 10 must raise the quota first (or set -1 = unreserved, accepting the capacity race)."
+  default     = 1
+}
+
 ############ Cost + alerting ############
 variable "alert_email" {
   type        = string
