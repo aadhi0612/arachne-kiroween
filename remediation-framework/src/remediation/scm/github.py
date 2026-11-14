@@ -30,6 +30,13 @@ class GitHubAdapter:
         self.max_retries, self.sleep, self.max_wait = max_retries, sleep, max_wait
         self._etags: dict[str, tuple[str, dict]] = {}
 
+    def clone_token_provider(self, repo: str):
+        """Token provider for `git clone` of `repo`, or None. Only the guard's single allowed repo ever gets the token,
+        so a project row naming any other repo is cloned anonymously and can never be used to spend the credential."""
+        try: self.guard.check_repo(repo)
+        except PermissionError: return None
+        return self.tp
+
     def _headers(self):
         return {"Authorization": f"Bearer {self.tp()}", "Accept": "application/vnd.github+json", "X-GitHub-Api-Version": "2022-11-28"}
 
