@@ -151,8 +151,8 @@ locals {
     mcp = aws_cognito_user_pool_client.mcp.id
   }
   managed_login_assets = [
-    { category = "FORM_LOGO", color_mode = "LIGHT", extension = "PNG", file = "logo.png" },
-    { category = "FORM_LOGO", color_mode = "DARK", extension = "PNG", file = "logo-dark.png" },
+    # One mid-tone logo (coral wordmark, teal legs) that is legible on both the light and the dark card.
+    { category = "FORM_LOGO", color_mode = "DYNAMIC", extension = "PNG", file = "logo-neutral.png" },
     { category = "PAGE_BACKGROUND", color_mode = "LIGHT", extension = "SVG", file = "background-light.svg" },
     { category = "PAGE_BACKGROUND", color_mode = "DARK", extension = "SVG", file = "background-dark.svg" },
   ]
