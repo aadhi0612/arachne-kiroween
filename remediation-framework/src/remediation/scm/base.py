@@ -1,4 +1,5 @@
-"""SCM adapter interface. GitHub is implemented; GitLab/Bitbucket slot in by implementing this Protocol."""
+"""SCM adapter interface. GitHub (live-tested), GitLab, Bitbucket Cloud and Azure DevOps (beta: mocked HTTP against the
+documented API shapes) implement it; scm/registry.py maps a connection's provider to its adapter."""
 from __future__ import annotations
 from dataclasses import dataclass
 from typing import Protocol

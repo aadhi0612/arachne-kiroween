@@ -98,6 +98,23 @@ data "aws_iam_policy_document" "api" {
     actions   = ["secretsmanager:GetSecretValue"]
     resources = local.readable_secret_arns
   }
+  # Repository-connection tokens (connections.py / secrets.scm_secret_name): one secret per connection at
+  # remediation/tenants/<tenant>/scm/<connection>, created (tagged), replaced, read when opening a PR, and deleted
+  # immediately on disconnect - by the API Lambda only. ONLY this prefix: the trailing * also covers the "-XXXXXX"
+  # suffix Secrets Manager appends. The CodeBuild fix-job role gets nothing here (Ruling 31: credentials never enter
+  # the build; private-repo fix jobs are out of scope and refused with a 409).
+  statement {
+    sid = "ScmConnectionTokens"
+    actions = [
+      "secretsmanager:CreateSecret",
+      "secretsmanager:TagResource",
+      "secretsmanager:PutSecretValue",
+      "secretsmanager:GetSecretValue",
+      "secretsmanager:DescribeSecret",
+      "secretsmanager:DeleteSecret",
+    ]
+    resources = ["arn:aws:secretsmanager:${var.region}:${var.account_id}:secret:remediation/tenants/*/scm/*"]
+  }
   # Secrets use the AWS-managed aws/secretsmanager key (no kms grant needed). The S3+KMS blob store is NOT wired
   # (BLOB_BUCKET unset): no S3/KMS grants until a bucket and CMK exist.
   statement {

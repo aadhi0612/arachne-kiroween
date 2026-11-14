@@ -77,6 +77,8 @@ def build_service(env=os.environ) -> Service:
     entitlements = Entitlements(store) if metered else None
     svc = Service(store, vulns, MirrorMetaClient(reg_url), reg_url, kb, llm, scm, secrets=secrets,
                   workspace_root=env.get("WORKSPACE_ROOT"), blobs=getattr(store, "blobs", None), entitlements=entitlements)
+    # repository-connection tokens (write-only, remediation/tenants/<t>/scm/<id>): the same provider, when it can write
+    svc.secret_store = secrets if hasattr(secrets, "put") and hasattr(secrets, "delete") else None
     from .billing import build_provider
     from .billing.service import BillingService
     provider = build_provider(env, secrets, _db(store))   # placeholder is refused in prod; unset means payments off
@@ -119,8 +121,9 @@ def build_browser_auth(store, secrets, env=os.environ, metered=False):
                       http=httpx.Client(timeout=10), jwks_uri=env["OIDC_JWKS_URI"],
                       client_secret=secrets.get(secret_name) if secret_name else None)
     state_key = hashlib.sha256(secrets.get(env.get("SESSION_STATE_KEY_SECRET", "session_state_key")).encode()).digest()
+    verify = (env.get("OIDC_VERIFY_URL") or "").strip()     # e.g. the Cognito managed-login confirm/resend page
     return BrowserAuth(oidc=oidc, store=store, state_key=state_key, cookie_secure=cookie_secure_from_env(env),
-                       metered=metered)
+                       metered=metered, verify_url=verify if verify.startswith("https://") else None)
 
 
 def api_app(svc: Service | None = None):

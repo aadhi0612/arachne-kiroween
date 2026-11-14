@@ -79,3 +79,71 @@ class GitHubGuard:
     def spend_write(self):
         if self.writes >= self.max_writes: raise GuardViolation(f"write budget exhausted ({self.max_writes} per run)")
         self.writes += 1
+
+
+# CI / pipeline definitions per provider: a remediation commit may never write them (a dependency bump has no reason
+# to, and a pipeline edit runs code with the repository's own secrets).
+CI_PATHS = (".github/", ".gitlab-ci.yml", ".gitlab/", "bitbucket-pipelines.yml", "azure-pipelines.yml", ".azure-pipelines/",
+            ".azuredevops/", ".circleci/", "jenkinsfile", ".buildkite/", ".travis.yml", ".drone.yml")
+
+
+@dataclass
+class ConnectionGuard:
+    """The per-connection guard of the GitLab / Bitbucket / Azure DevOps adapters (GitHubGuard's generalisation).
+    A connection token is used for exactly ONE repository (`allowed_repo`, the connected one); every request is
+    authorised here BEFORE any I/O by the adapter's single `_request` choke point:
+      - the URL path must sit under that repository's own API prefix (adapters pass the prefix-relative rest);
+      - each (method, rest) must match the adapter's endpoint allowlist; nothing else is reachable;
+      - writes spend a budget (max 20 per run), branches must match remediation/<8hex>-<case>, files may not be
+        deleted or be CI definitions, the PR base must be the repository's default branch, and no force/overwrite
+        flag can pass (body field allowlists are per endpoint)."""
+    provider: str
+    allowed_repo: str
+    base_branch: str | None = None
+    max_writes: int = 20
+    max_open_prs: int = 10
+    writes: int = 0
+    created_prs: set = field(default_factory=set)
+
+    def __post_init__(self):
+        if self.max_writes > 20 or self.max_open_prs > 10:
+            raise ValueError("limits above the hard caps (20 writes / 10 open PRs) are not permitted")
+        if not self.allowed_repo or ".." in self.allowed_repo:
+            raise ValueError("allowed_repo is required")
+
+    def check_repo(self, repo_id: str):
+        if repo_id.lower() != self.allowed_repo.lower():
+            raise GuardViolation(f"repository {repo_id!r} is not this connection's repository")
+
+    @staticmethod
+    def check_branch(branch: str):
+        if not BRANCH_RE.match(str(branch or "")):
+            raise GuardViolation("branch must match remediation/<id>-<case>")
+
+    def check_base(self, base: str):
+        if self.base_branch is None or base != self.base_branch:
+            raise GuardViolation(f"PR base must be the default branch ({self.base_branch})")
+
+    @staticmethod
+    def check_files(files: dict):
+        if not files:
+            raise GuardViolation("nothing to commit")
+        for path, content in files.items():
+            if content is None:
+                raise GuardViolation("file deletion is not supported")
+            p = str(path).lstrip("/").lower()
+            if not p or ".." in p.split("/") or "\\" in p:
+                raise GuardViolation("path traversal")
+            if any(p == c.rstrip("/") or p.startswith(c) for c in CI_PATHS):
+                raise GuardViolation("CI/pipeline files may never be written")
+
+    @staticmethod
+    def check_body(body: dict | None, allowed: set[str]):
+        extra = set(body or {}) - allowed
+        if extra:
+            raise GuardViolation(f"unexpected fields: {sorted(extra)}")
+
+    def spend_write(self):
+        if self.writes >= self.max_writes:
+            raise GuardViolation(f"write budget exhausted ({self.max_writes} per run)")
+        self.writes += 1

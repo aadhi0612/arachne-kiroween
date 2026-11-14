@@ -265,3 +265,31 @@ def test_no_blocking_dialogs_in_any_web_javascript():
         for fn in ("alert", "confirm", "prompt"):
             assert not re.search(rf"(?<![\w.]){fn}\s*\(", f.read_text()), f"{f.name}: {fn}("
     assert "window.addEventListener('error'" in WA.app_html()        # a sync throw in a handler becomes a toast
+
+
+def test_connect_page_has_the_provider_picker_and_access_step():
+    """Any source control from one page: five provider cards with inline SVG marks, provider-specific inputs, the
+    access step (public / token with per-provider scope help), the honest private-repo limit, beta labels, and the
+    patch export on verified jobs. Everything renders through DOM nodes (no innerHTML, no blocking dialogs)."""
+    html = _shell()
+    for pid, name in (("github", "GitHub"), ("gitlab", "GitLab"), ("bitbucket", "Bitbucket"), ("azure", "Azure DevOps"), ("git", "Any Git")):
+        assert f"id: '{pid}', name: '{name}'" in html
+    assert "createElementNS(SVGNS, 'svg')" in html and "/v1/scm/connections" in html
+    assert "Public repository — scan and fix, no token" in html
+    assert "Add a token so Arachne can open pull/merge requests" in html
+    assert ("Connect with a token to open PRs; scanning and automatic fix jobs currently support public repositories "
+            "only.") in html
+    assert "verified against the documented API shapes, not yet against a live account" in html
+    for scope in ("Contents — Read and write", "Pull requests — Read and write", "Scope: api", "repository:write",
+                  "pullrequest:write", "Code — Read & write"):
+        assert scope in html
+    assert "type: 'password'" in html and "My GitLab is self-hosted" in html
+    assert "Download patch" in html and "/patch`" in html and "git apply" in html
+    assert "innerHTML" not in html and "outerHTML" not in html
+
+
+def test_patch_export_needs_auth_and_a_verified_job(w):  # noqa: F811
+    anon = TestClient(w.app, base_url="https://wb.test", raise_server_exceptions=False)
+    assert anon.get("/api/jobs/00000000-0000-0000-0000-000000000000/patch").status_code == 401
+    a = person(w)
+    assert a.c.get("/api/jobs/00000000-0000-0000-0000-000000000000/patch").status_code == 404

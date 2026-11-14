@@ -15,7 +15,7 @@ from remediation.store import keys
 from remediation.store.errors import ConditionFailed, TransactionConflict
 from remediation.store.item.accounts import iso
 from remediation.store.item.jobs import _failed, _parse, retrying
-from remediation.store.items import Add, Check, Eq, Exists, ItemStore, NotExists, Put, Set, Update
+from remediation.store.items import Add, Check, Delete, Eq, Exists, ItemStore, NotExists, Put, Set, Update
 from remediation.store.scopes import Scope, as_id, acting_person, check_tenant_data_call
 
 MODES = ("suggest", "create_with_approval", "auto_safe")
@@ -95,6 +95,21 @@ class ItemProjectRepo:
         check_tenant_data_call(self.scope, t, repo)
         s = self.items.get(keys.repo_unique_key(t, repo))
         return None if s is None else self.get(t, s["project_id"])
+
+    def delete(self, tenant_id, project_id) -> bool:
+        """Disconnect: the project item and its repo sentinel in one transaction. The person's repo count is derived
+        from project items (count_owned), so it drops with them. Findings and past jobs stay (history)."""
+        t, p = as_id(tenant_id), as_id(project_id)
+        check_tenant_data_call(self.scope, t, p)
+        i = self.items.get(keys.project_key(t, p))
+        if i is None:
+            return False
+        try:
+            self.items.transact([Delete(keys.project_key(t, p), Exists("PK")),
+                                 Delete(keys.repo_unique_key(t, i["repo"]), Eq("project_id", p))])
+        except TransactionConflict:
+            return False
+        return True
 
     def update_settings(self, tenant_id, project_id, mode: str, generate_tests: bool) -> None:
         t, p = as_id(tenant_id), as_id(project_id)

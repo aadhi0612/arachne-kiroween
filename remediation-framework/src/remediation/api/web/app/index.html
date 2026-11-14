@@ -5,10 +5,10 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="theme-color" content="#eef7f6">
 <meta name="color-scheme" content="light dark">
-<meta name="arachne-version" content="4a2d19aecb">
+<meta name="arachne-version" content="b2e07ca6c0">
 <title>Arachne — Work mode</title>
 <script id="theme-init">(function(){var d=document.documentElement,K='arachne-theme',E='arachne-themechange',m=window.matchMedia?window.matchMedia('(prefers-color-scheme: dark)'):null;function g(k){try{return localStorage.getItem(k)}catch(e){return null}}function s(k,v){try{localStorage.setItem(k,v)}catch(e){}}function ok(v){return v==='light'||v==='dark'}var t=g(K);if(!ok(t)){t=g('arachne-docs-theme');if(ok(t))s(K,t);else t=null}if(t)d.setAttribute('data-theme',t);function dark(){var a=d.getAttribute('data-theme');return a?a==='dark':!!(m&&m.matches)}function paint(){var on=dark(),i,b=document.querySelectorAll('[data-theme-toggle]'),c=document.querySelector('meta[name=theme-color]');d.setAttribute('data-scheme',on?'dark':'light');for(i=0;i<b.length;i++)b[i].setAttribute('aria-pressed',on?'true':'false');if(c)c.setAttribute('content',on?'#0a1819':'#eef7f6')}function apply(v,save){if(ok(v))d.setAttribute('data-theme',v);else d.removeAttribute('data-theme');if(save&&ok(v))s(K,v);paint();try{window.dispatchEvent(new CustomEvent(E,{detail:{theme:dark()?'dark':'light'}}))}catch(e){}}window.arachneTheme={isDark:dark,set:function(v){apply(v,true)},toggle:function(){apply(dark()?'light':'dark',true)}};if(m){var f=function(){if(!d.getAttribute('data-theme'))apply(null)};if(m.addEventListener)m.addEventListener('change',f);else if(m.addListener)m.addListener(f)}window.addEventListener('storage',function(e){if(e.key===K&&ok(e.newValue))apply(e.newValue)});document.addEventListener('click',function(e){var x=e.target&&e.target.closest?e.target.closest('[data-theme-toggle]'):null;if(x){e.preventDefault();window.arachneTheme.toggle()}});document.addEventListener('DOMContentLoaded',paint);paint()})();</script>
-<link rel="stylesheet" href="/static/app.css?v=b57e64338d">
+<link rel="stylesheet" href="/static/app.css?v=27ae979c60">
 </head>
 <body class="app">
 <header class="bar glass">
@@ -85,10 +85,13 @@ const CODE_TEXT = {
   not_found: 'That item no longer exists.',
   csrf: 'Your session expired — sign in again.',
 };
+const SERVER_WORDS = new Set(['private_repo_unsupported', 'pr_unavailable', 'invalid_repo', 'invalid_host', 'private_needs_token',
+  'invalid_token', 'token_storage_unavailable', 'connection_in_use', 'legacy_project', 'no_pr_api', 'local_path_refused']);
 function humanError(e) {
   if (!(e instanceof ApiError)) return "Couldn't reach Arachne. Check your connection and try again.";
   const s = e.status, b = e.body, code = b.error, detail = typeof b.detail === 'string' ? b.detail : '';
   if (code && CODE_TEXT[code]) return CODE_TEXT[code];
+  if (SERVER_WORDS.has(code) && detail) return detail;    // these refusals already explain themselves in plain words
   if (s === 401) return 'Your session expired — sign in again.';
   if (s === 403) {
     if (b.limit !== undefined) return `Your ${b.plan ? b.plan + ' ' : ''}plan's limit is reached (${b.used ?? b.limit} of ${b.limit}). Upgrade to add more.`;
@@ -353,8 +356,14 @@ VIEWS.dashboard = async function renderDashboard() {
       h('div', { class: 'stat glass' }, h('span', { class: 'k' }, 'Open jobs'), h('b', {}, String(openJobs)))),
     h('div', { class: 'grid' },
       panel('Connected repos', h('span', { class: 'n' }, String(projects.length)),
-        projects.length ? table([{ label: 'Name', cls: 'lead' }, { label: 'Repo', cls: 'code' }, { label: '', cls: 'act' }],
-          projects.map(p => ({ cells: [p.name, p.repo, h('button', { class: 'btn sm', type: 'button', onclick: () => go('findings_project', p) }, 'Findings')] })))
+        projects.length ? table([{ label: 'Name', cls: 'lead' }, { label: 'Repo', cls: 'code' }, { label: 'Source' }, { label: '', cls: 'act' }],
+          projects.map(p => {
+            const sc = (p.params && p.params.scm) || {};
+            const prov = (PROV[sc.provider || p.scm_provider] || PROV.github).name;
+            return { cells: [p.name, sc.repo_id || p.repo, h('span', { class: 'badges' }, pill('prov-badge', prov),
+              sc.visibility === 'private' ? pill('vis-private', 'Private') : ''),
+              h('button', { class: 'btn sm', type: 'button', onclick: () => go('findings_project', p) }, 'Findings')] };
+          }))
           : empty('No repos connected yet.', 'Arachne only reads code until you allow it to open a pull request.',
             h('button', { class: 'btn', type: 'button', onclick: () => go('connect') }, 'Connect one'))),
       panel('Recent findings', h('span', { class: 'aside' }, 'Latest 5'),
@@ -437,37 +446,235 @@ function renderMcpTokens() {
   return box;
 }
 
-// ---- Connect repo
+// ---- Connect: any source control. Provider card -> repository -> access (public, or a token for PRs) -> connect.
+// Validation runs here (fast feedback) and again on the server (the authority: host allowlist, DNS, visibility).
+const SVGNS = 'http://www.w3.org/2000/svg';
+function svgIcon(d, label) {
+  const s = document.createElementNS(SVGNS, 'svg');
+  s.setAttribute('viewBox', '0 0 24 24'); s.setAttribute('aria-hidden', 'true'); s.setAttribute('focusable', 'false');
+  if (label) s.setAttribute('data-icon', label);
+  const p = document.createElementNS(SVGNS, 'path'); p.setAttribute('d', d); p.setAttribute('fill-rule', 'evenodd');
+  s.append(p); return s;
+}
+// simple single-path marks drawn for this page (no external assets)
+const ICONS = {
+  github: 'M12 .5a11.5 11.5 0 0 0-3.64 22.41c.58.11.79-.25.79-.56v-2c-3.2.7-3.88-1.37-3.88-1.37-.52-1.34-1.28-1.69-1.28-1.69-1.05-.71.08-.7.08-.7 1.16.08 1.77 1.19 1.77 1.19 1.03 1.77 2.7 1.26 3.36.96.1-.75.4-1.26.73-1.55-2.55-.29-5.24-1.28-5.24-5.69 0-1.26.45-2.28 1.19-3.09-.12-.29-.52-1.46.11-3.05 0 0 .97-.31 3.17 1.18a11 11 0 0 1 5.77 0c2.2-1.49 3.17-1.18 3.17-1.18.63 1.59.23 2.76.11 3.05.74.81 1.19 1.83 1.19 3.09 0 4.42-2.7 5.39-5.26 5.68.41.36.78 1.06.78 2.14v3.17c0 .31.21.68.8.56A11.5 11.5 0 0 0 12 .5z',
+  gitlab: 'M12 21.6 1.4 13.9a.8.8 0 0 1-.3-.9l1.2-3.7L4.7 2a.4.4 0 0 1 .8 0l2.4 7.3h8.2L18.5 2a.4.4 0 0 1 .8 0l2.4 7.3 1.2 3.7a.8.8 0 0 1-.3.9z',
+  bitbucket: 'M2.3 2.6a.7.7 0 0 0-.7.8l2.9 17.6c.1.5.5.8.9.8h13.4c.3 0 .6-.2.7-.6l2.9-17.8a.7.7 0 0 0-.7-.8zm11.8 12.7H9.9L8.8 9.1h6.4z',
+  azure: 'M22.5 5.6v12.6l-5.2 4.3-8-2.8v2.8L4.8 16.6l13.2 1V6.4zM18 6l-7.4-4.5v3L3.8 6.5 1.5 9.4v6.4l2.9 1.2V8.8z',
+  git: 'M23.4 10.9 13.1.6a1.5 1.5 0 0 0-2.1 0L8.8 2.8l2.7 2.7a1.8 1.8 0 0 1 2.3 2.3l2.6 2.6a1.8 1.8 0 1 1-1.1 1l-2.4-2.4v6.4a1.8 1.8 0 1 1-1.5 0V8.9a1.8 1.8 0 0 1-1-2.4L7.7 3.9.6 10.9a1.5 1.5 0 0 0 0 2.1l10.3 10.3a1.5 1.5 0 0 0 2.1 0l10.4-10.3a1.5 1.5 0 0 0 0-2.1z',
+};
+const DOCS = {   // vendor pages the token help points to (the scopes are verified against them; see scm/*.py)
+  github: 'https://docs.github.com/en/authentication/keeping-your-account-and-data-secure/managing-your-personal-access-tokens#creating-a-fine-grained-personal-access-token',
+  gitlab: 'https://docs.gitlab.com/user/project/settings/project_access_tokens/',
+  bitbucket: 'https://support.atlassian.com/bitbucket-cloud/docs/create-a-repository-access-token/',
+  azure: 'https://learn.microsoft.com/en-us/azure/devops/organizations/accounts/use-personal-access-tokens-to-authenticate',
+};
+const PROVIDERS = [
+  { id: 'github', name: 'GitHub', desc: 'github.com repositories', label: 'Repository', ph: 'owner/repo or https://github.com/owner/repo',
+    hint: 'owner/repo, or paste the repository URL.',
+    steps: ['GitHub → Settings → Developer settings → Fine-grained tokens → Generate new token.',
+      'Repository access: "Only select repositories" → this one repository.',
+      'Permissions: Contents — Read and write; Pull requests — Read and write (Metadata — Read is added automatically).',
+      'Set an expiry, generate, and paste the token here.'] },
+  { id: 'gitlab', name: 'GitLab', desc: 'gitlab.com or self-hosted', label: 'Project', ph: 'group/project or https://gitlab.com/group/project',
+    hint: 'group/project (subgroups allowed), or paste the project URL.', beta: true,
+    steps: ['Project → Settings → Access tokens → Add new token (a project access token).',
+      'Role: Developer (or higher). Scope: api — merge requests need the API; write_repository alone only covers git push.',
+      'Set an expiry, create, and paste the token here.'] },
+  { id: 'bitbucket', name: 'Bitbucket', desc: 'Bitbucket Cloud (bitbucket.org)', label: 'Repository', ph: 'workspace/repo or https://bitbucket.org/workspace/repo',
+    hint: 'workspace/repo, or paste the repository URL.', beta: true,
+    steps: ['Repository → Repository settings → Security → Access tokens → Create repository access token.',
+      'Scopes: Repositories — Write (repository:write) and Pull requests — Write (pullrequest:write).',
+      'Create and paste the token here. (App passwords are deprecated by Atlassian and are not supported.)'] },
+  { id: 'azure', name: 'Azure DevOps', desc: 'Azure Repos on dev.azure.com', label: 'Repository', ph: 'org/project/repo or https://dev.azure.com/org/project/_git/repo',
+    hint: 'org/project/repo, or paste the dev.azure.com repository URL.', beta: true,
+    steps: ['User settings → Personal access tokens → New Token, organization: this one.',
+      'Scopes: Custom defined → Code — Read & write (vso.code_write; it covers pushes and creating pull requests).',
+      'Pull Request Threads is only for PR comments and is not needed. Set an expiry and paste the token here.'] },
+  { id: 'git', name: 'Any Git', desc: 'Any public HTTPS Git URL', label: 'HTTPS clone URL', ph: 'https://git.example.org/team/repo.git',
+    hint: 'The https:// clone URL. Verified fixes are exported as a patch (no pull request API).' },
+];
+const PROV = Object.fromEntries(PROVIDERS.map(p => [p.id, p]));
+const SEG = /^[A-Za-z0-9._-]{1,100}$/;
+function checkRepoInput(prov, text) {   // mirrors scm/registry.parse closely enough for instant, human feedback
+  const t = text.trim();
+  if (!t) return prov === 'git' ? 'Enter the https:// clone URL.' : `Enter the ${PROV[prov].label.toLowerCase()}.`;
+  if (/^(git@|ssh:)/i.test(t)) return 'SSH addresses are not supported; use the https:// URL.';
+  if (t.includes('://')) {
+    let u; try { u = new URL(t); } catch (_) { return 'That URL is not valid.'; }
+    if (u.protocol !== 'https:') return 'Only https:// URLs are supported.';
+    if (u.username || u.password) return prov === 'azure' && u.username && !u.password ? '' : 'Remove the user name or password from the URL; add a token in the Access step instead.';
+    if (u.port && u.port !== '443') return 'Only the standard https port (443) is supported.';
+    if (/^[\d.]+$/.test(u.hostname) || u.hostname.startsWith('[')) return 'IP addresses are not allowed; use the repository\'s DNS name.';
+    if (/(^|\.)localhost$/i.test(u.hostname)) return 'Internal and local host names are not allowed.';
+    return '';
+  }
+  if (prov === 'git') return 'Enter the full https:// clone URL.';
+  const segs = t.replace(/\.git$/, '').split('/');
+  if (prov === 'azure') return segs.length === 3 && segs.every(x => /^[A-Za-z0-9._ -]{1,100}$/.test(x)) ? '' : 'Enter it as org/project/repo, or paste the repository URL.';
+  if (prov === 'gitlab') return segs.length >= 2 && segs.length <= 8 && segs.every(x => SEG.test(x)) ? '' : 'Enter it as group/project, or paste the project URL.';
+  return segs.length === 2 && segs.every(x => SEG.test(x)) ? '' : `Enter it as ${prov === 'bitbucket' ? 'workspace' : 'owner'}/repo, or paste the repository URL.`;
+}
+function connBadges(c) {
+  const vis = c.visibility === 'public' ? pill('vis-public', 'Public') : c.visibility === 'private' ? pill('vis-private', 'Private') : pill('unknown', 'Visibility unknown');
+  const pr = c.pr === 'enabled' ? pill('pr-on', c.pr_beta ? 'PRs enabled · beta' : 'PRs enabled')
+    : c.pr === 'operator' ? pill('legacy', 'Scan & fix') : pill('patch', c.fix_jobs ? 'Scan & fix only · patch export' : 'PRs only');
+  return h('div', { class: 'badges' }, pill('prov-badge', c.provider_label || c.provider), vis, pr);
+}
 VIEWS.connect = async function renderConnect() {
-  const name = h('input', { placeholder: 'display name', id: 'c-name', autocomplete: 'off' });
-  const repo = h('input', { placeholder: 'org/repo', id: 'c-repo', autocomplete: 'off', autocapitalize: 'off', spellcheck: 'false' });
-  const err = h('p', { class: 'formmsg', role: 'status' }, '');
-  const btn = actBtn('Connect', 'primary', async () => {
-    err.className = 'formmsg'; err.textContent = '';
-    if (!repo.value.trim()) { err.className = 'formmsg err'; err.textContent = 'Enter the repository as org/repo.'; repo.focus(); return; }
+  let prov = 'github', access = 'public';
+  const repo = h('input', { id: 'c-repo', autocomplete: 'off', autocapitalize: 'off', spellcheck: 'false', 'aria-describedby': 'c-repo-hint c-repo-err' });
+  const repoLabel = h('label', { for: 'c-repo' }, '');
+  const repoHint = h('p', { class: 'hint', id: 'c-repo-hint' }, '');
+  const repoErr = h('p', { class: 'ferr', id: 'c-repo-err', role: 'alert' }, '');
+  const selfHosted = h('input', { type: 'checkbox', id: 'c-sh' });
+  const host = h('input', { id: 'c-host', placeholder: 'gitlab.example.com', autocomplete: 'off', autocapitalize: 'off', spellcheck: 'false', 'aria-describedby': 'c-host-err' });
+  const hostErr = h('p', { class: 'ferr', id: 'c-host-err', role: 'alert' }, '');
+  const hostField = h('div', { class: 'field', hidden: true }, h('label', { for: 'c-host' }, 'Self-hosted GitLab host'), host,
+    h('p', { class: 'hint' }, 'Your operator must allow the host (SCM_GITLAB_HOSTS); it must resolve to a public address.'), hostErr);
+  const shRow = h('label', { class: 'check', hidden: true }, selfHosted, 'My GitLab is self-hosted');
+  selfHosted.addEventListener('change', () => { hostField.hidden = !selfHosted.checked; if (selfHosted.checked) host.focus(); });
+  const name = h('input', { placeholder: 'defaults to the repository name', id: 'c-name', autocomplete: 'off', maxlength: '100' });
+  const token = h('input', { type: 'password', id: 'c-token', autocomplete: 'off', spellcheck: 'false', 'aria-describedby': 'c-token-err', placeholder: 'paste the access token' });
+  const tokErr = h('p', { class: 'ferr', id: 'c-token-err', role: 'alert' }, '');
+  const showTok = h('button', { class: 'btn sm', type: 'button', 'aria-controls': 'c-token', onclick: () => {
+    const show = token.type === 'password'; token.type = show ? 'text' : 'password'; showTok.textContent = show ? 'Hide' : 'Show'; } }, 'Show');
+  const help = h('details', { class: 'help' });
+  const tokBox = h('div', { class: 'tokbox', hidden: true },
+    h('div', { class: 'field' }, h('label', { for: 'c-token' }, 'Access token'), h('div', { class: 'pw' }, token, showTok), tokErr), help);
+  const msg = h('p', { class: 'formmsg', role: 'status' }, '');
+
+  const provCards = PROVIDERS.map(p => {
+    const input = h('input', { type: 'radio', name: 'c-prov', value: p.id, 'aria-label': p.name });
+    const card = h('label', { class: 'prov', 'data-provider': p.id }, input, svgIcon(ICONS[p.id], p.id), h('b', {}, p.name), h('span', {}, p.desc),
+      p.beta ? h('em', { class: 'beta', title: 'Pull/merge request creation is beta: verified against the documented API, not yet against a live account' }, 'PR beta') : '');
+    input.addEventListener('change', () => setProv(p.id));
+    return card;
+  });
+  const accPublic = h('input', { type: 'radio', name: 'c-acc', value: 'public', checked: true });
+  const accToken = h('input', { type: 'radio', name: 'c-acc', value: 'token' });
+  const accCards = [
+    h('label', { class: 'acc on' }, accPublic, h('b', {}, 'Public repository — scan and fix, no token'), h('span', {}, 'Arachne reads the code anonymously. Verified fixes can be downloaded as a patch.')),
+    h('label', { class: 'acc', id: 'acc-token' }, accToken, h('b', {}, 'Add a token so Arachne can open pull/merge requests'), h('span', {}, 'Stored write-only in AWS Secrets Manager, used for this one repository, never shown again.')),
+  ];
+  for (const r of [accPublic, accToken]) r.addEventListener('change', () => setAccess(r.value));
+
+  function setAccess(a) {
+    access = a; accPublic.checked = a === 'public'; accToken.checked = a === 'token';
+    accCards[0].classList.toggle('on', a === 'public'); accCards[1].classList.toggle('on', a === 'token');
+    tokBox.hidden = a !== 'token'; if (a === 'token') token.focus();
+  }
+  function setProv(id) {
+    prov = id; const p = PROV[id];
+    for (const c of provCards) { const on = c.dataset.provider === id; c.classList.toggle('on', on); c.querySelector('input').checked = on; }
+    repoLabel.textContent = p.label; repo.placeholder = p.ph; repoHint.textContent = p.hint;
+    shRow.hidden = id !== 'gitlab'; if (id !== 'gitlab') { selfHosted.checked = false; hostField.hidden = true; }
+    const tokenOk = id !== 'git';
+    accCards[1].hidden = !tokenOk; if (!tokenOk && access === 'token') setAccess('public');
+    help.replaceChildren();
+    if (tokenOk) help.append(h('summary', {}, `How to create ${/^[AEIOU]/.test(p.name) ? 'an' : 'a'} ${p.name} token (scopes needed)`),
+      h('ol', {}, p.steps.map(t => h('li', {}, t))),
+      h('p', {}, h('a', { href: DOCS[id], target: '_blank', rel: 'noopener' }, `${p.name} documentation ↗`)),
+      p.beta ? h('p', {}, `${p.name} pull request creation is beta: verified against the documented API shapes, not yet against a live account.`) : '');
+    setErr(repo, repoErr, ''); setErr(host, hostErr, ''); setErr(token, tokErr, '');
+  }
+  function setErr(input, box, text) { box.textContent = text; if (text) input.setAttribute('aria-invalid', 'true'); else input.removeAttribute('aria-invalid'); }
+  repo.addEventListener('blur', () => { if (repo.value.trim()) setErr(repo, repoErr, checkRepoInput(prov, repo.value)); });
+  repo.addEventListener('input', () => { if (repoErr.textContent) setErr(repo, repoErr, ''); });
+
+  const btn = actBtn('Connect repository', 'primary', async () => {
+    msg.className = 'formmsg'; msg.textContent = '';
+    let bad = null;
+    const re = checkRepoInput(prov, repo.value); setErr(repo, repoErr, re); if (re) bad = bad || repo;
+    const hv = prov === 'gitlab' && selfHosted.checked ? host.value.trim() : '';
+    if (prov === 'gitlab' && selfHosted.checked && !/^[a-z0-9.-]+\.[a-z]{2,}$/i.test(hv)) { setErr(host, hostErr, 'Enter the host name only, e.g. gitlab.example.com.'); bad = bad || host; }
+    else setErr(host, hostErr, '');
+    const tv = access === 'token' ? token.value.trim() : '';
+    if (access === 'token' && (tv.length < 8 || /\s/.test(tv))) { setErr(token, tokErr, 'Paste the whole token (at least 8 characters, no spaces).'); bad = bad || token; }
+    else setErr(token, tokErr, '');
+    if (bad) { bad.focus(); return; }
+    msg.textContent = 'Checking the repository…';
     try {
-      await api('/api/projects', { method: 'POST', body: JSON.stringify({ name: name.value.trim() || repo.value.trim(), repo: repo.value.trim() }) });
-      notify(`Connected ${repo.value.trim()}.`, { kind: 'info' });
-      go('dashboard');
+      const body = { provider: prov, repo: repo.value.trim(), name: name.value.trim() || undefined, host: hv || undefined, token: tv || undefined };
+      const c = await api('/v1/scm/connections', { method: 'POST', body: JSON.stringify(body) });
+      token.value = '';
+      msg.className = 'formmsg ok'; msg.textContent = `Connected ${c.repo_id} (${c.visibility}).`;
+      notify(`Connected ${c.repo_id}.`, { kind: 'info' });
+      repo.value = ''; name.value = ''; setAccess('public');
+      await paintList();
     } catch (e) {
-      if (isQuota(e)) { showQuotaModal(e.body); return; }
-      err.className = 'formmsg err'; err.textContent = humanError(e);
+      token.value = '';
+      if (isQuota(e)) { msg.textContent = ''; showQuotaModal(e.body); return; }
+      const f = e instanceof ApiError ? e.body.field : null;
+      const text = e instanceof ApiError && e.body.detail && e.status !== 403 ? String(e.body.detail) : humanError(e);
+      msg.className = 'formmsg'; msg.textContent = '';
+      if (f === 'host') { setErr(host, hostErr, text); host.focus(); }
+      else if (f === 'token') { setErr(token, tokErr, text); token.focus(); }
+      else if (f === 'repo') { setErr(repo, repoErr, text); repo.focus(); }
+      else { msg.className = 'formmsg err'; msg.textContent = text; }
     }
   });
-  const form = h('form', { onsubmit: e => { e.preventDefault(); btn.click(); } },
-    h('div', { class: 'field' }, h('label', { for: 'c-repo' }, 'Repository'), repo),
-    h('div', { class: 'field' }, h('label', { for: 'c-name' }, 'Display name (optional)'), name),
-    h('div', { class: 'row' }, btn), err);
+  const form = h('form', { novalidate: true, onsubmit: e => { e.preventDefault(); btn.click(); } },
+    h('fieldset', { class: 'cstep' }, h('legend', {}, h('i', {}, '01'), 'Source control'), h('div', { class: 'provs', role: 'radiogroup', 'aria-label': 'Source control provider' }, provCards)),
+    h('fieldset', { class: 'cstep' }, h('legend', {}, h('i', {}, '02'), 'Repository'),
+      h('div', { class: 'field' }, repoLabel, repo, repoHint, repoErr), shRow, hostField,
+      h('div', { class: 'field' }, h('label', { for: 'c-name' }, 'Display name (optional)'), name)),
+    h('fieldset', { class: 'cstep' }, h('legend', {}, h('i', {}, '03'), 'Access'),
+      h('div', { class: 'limits', role: 'note' }, h('b', {}, 'Private repositories'),
+        'Connect with a token to open PRs; scanning and automatic fix jobs currently support public repositories only.'),
+      h('div', { class: 'access', role: 'radiogroup', 'aria-label': 'Access' }, accCards), tokBox),
+    h('div', { class: 'row' }, btn), msg);
+  setProv('github');
+
+  const list = h('div', {}, h('div', { class: 'loading' }, h('i'), 'Loading'));
+  async function paintList() {
+    const cs = await api('/v1/scm/connections');
+    list.replaceChildren(cs.length ? h('ul', { class: 'repos' }, cs.map(repoItem)) : empty('No repositories connected yet.', 'Pick a provider and connect your first one.'));
+  }
+  function repoItem(c) {
+    const say = h('p', { class: 'formmsg', role: 'status' }, '');
+    const tokIn = h('input', { type: 'password', autocomplete: 'off', placeholder: 'new access token', 'aria-label': `New token for ${c.repo_id}` });
+    const rot = h('div', { class: 'rot', hidden: true }, tokIn, actBtn('Save token', 'sm primary', async () => {
+      const v = tokIn.value.trim();
+      if (v.length < 8 || /\s/.test(v)) { say.className = 'formmsg err'; say.textContent = 'Paste the whole token (at least 8 characters, no spaces).'; return; }
+      try { await api(`/v1/scm/connections/${encodeURIComponent(c.id)}/token`, { method: 'POST', body: JSON.stringify({ token: v }) }); tokIn.value = ''; notify('Token saved.', { kind: 'info' }); await paintList(); }
+      catch (e) { tokIn.value = ''; say.className = 'formmsg err'; say.textContent = e instanceof ApiError && e.body.detail && e.status !== 403 ? String(e.body.detail) : humanError(e); }
+    }));
+    const del = h('button', { class: 'btn sm danger', type: 'button' }, 'Disconnect');
+    let armed = false, timer = null;
+    del.addEventListener('click', async () => {
+      if (!armed) { armed = true; del.textContent = 'Confirm disconnect'; say.className = 'formmsg'; say.textContent = 'This removes the repository and deletes its stored token. Press again to confirm.';
+        timer = setTimeout(() => { armed = false; del.textContent = 'Disconnect'; }, 6000); return; }
+      clearTimeout(timer); del.disabled = true;
+      try { await api('/v1/scm/connections/' + encodeURIComponent(c.id), { method: 'DELETE' }); notify(`Disconnected ${c.repo_id}.`, { kind: 'info' }); await paintList(); }
+      catch (e) { del.disabled = false; armed = false; del.textContent = 'Disconnect'; say.className = 'formmsg err'; say.textContent = e instanceof ApiError && e.body.detail && e.status !== 403 ? String(e.body.detail) : humanError(e); }
+    });
+    const canToken = !c.legacy && c.provider !== 'git';
+    const acts = h('div', { class: 'acts' },
+      h('button', { class: 'btn sm', type: 'button', onclick: () => go('findings_project', { id: c.id, name: c.name, repo: c.repo }) }, 'Findings'),
+      canToken ? h('button', { class: 'btn sm', type: 'button', onclick: () => { rot.hidden = !rot.hidden; if (!rot.hidden) tokIn.focus(); } }, c.token ? 'Replace token' : 'Add token') : '',
+      c.legacy ? '' : del);
+    return h('li', { class: 'repo', 'data-provider': c.provider },
+      h('div', { class: 'top' }, svgIcon(ICONS[c.provider] || ICONS.git, c.provider),
+        h('div', { class: 'nm' }, h('b', {}, c.name || c.repo_id),
+          c.web_url ? h('a', { href: c.web_url, target: '_blank', rel: 'noopener' }, c.repo_id) : h('span', {}, c.repo_id))),
+      connBadges(c), acts, rot, say);
+  }
+  guarded(paintList).then(() => { if (list.querySelector('.loading')) list.replaceChildren(empty('Connections are unavailable right now.', 'Try again in a moment.')); });
+
   return [
     back(),
-    pageHead('Connect', 'Connect a repository', 'Arachne only reads code until you allow it to open a pull request.'),
+    pageHead('Connect', 'Connect a repository', 'GitHub, GitLab, Bitbucket, Azure DevOps or any public Git server. Arachne only reads code until you allow it to open a pull request.'),
     h('div', { class: 'connect' },
-      panel('Repository', '', form),
-      panel('What happens next', '',
-        h('ol', { class: 'steps' },
-          h('li', {}, h('span', {}, h('b', {}, 'Scan'), 'Arachne reads your lockfiles and matches them against advisories. Free.')),
-          h('li', {}, h('span', {}, h('b', {}, 'Fix'), 'It picks the smallest safe upgrade and proves it with your tests in a sandbox.')),
-          h('li', {}, h('span', {}, h('b', {}, 'Approve'), 'Nothing is pushed until you approve. A fix uses a monthly use only when a PR opens.'))))),
+      panel('New connection', '', form),
+      h('div', { class: 'grid', style: 'grid-template-columns:minmax(0,1fr);align-content:start' },
+        panel('Connected repositories', '', list),
+        panel('What happens next', '',
+          h('ol', { class: 'steps' },
+            h('li', {}, h('span', {}, h('b', {}, 'Scan'), 'Arachne reads your lockfiles and matches them against advisories. Free.')),
+            h('li', {}, h('span', {}, h('b', {}, 'Fix'), 'It picks the smallest safe upgrade and proves it with your tests in a sandbox.')),
+            h('li', {}, h('span', {}, h('b', {}, 'Approve'), 'Nothing is pushed until you approve. With a token Arachne opens the PR; without one, download the verified patch.')))))),
   ];
 };
 
@@ -530,11 +737,15 @@ VIEWS.job = async function renderJob(jobId) {
     actions.push(
       actBtn('Approve major bump', 'primary', () => decide(jobId, 'major_bump', true)),
       actBtn('Reject', 'danger', () => decide(jobId, 'major_bump', false)));
+  const patchNote = h('div', { class: 'patchnote', hidden: true, role: 'status' });
   if (r.outcome === 'verified' && !prCache[jobId])
     actions.push(
       actBtn('Approve PR', 'primary', () => decide(jobId, 'open_pr', true)),
       actBtn('Reject', 'danger', () => decide(jobId, 'open_pr', false)),
-      actBtn('Open PR', '', () => openPr(jobId)));
+      actBtn('Open PR', '', () => openPr(jobId, patchNote)));
+  // a verified fix is never stuck: whatever the PR situation (no token, Any Git, provider error), export it
+  if (r.outcome === 'verified')
+    actions.push(h('a', { class: 'btn', href: `/api/jobs/${encodeURIComponent(jobId)}/patch`, download: `arachne-${shortId(jobId)}.patch` }, 'Download patch'));
   const pr = prCache[jobId];
   const conf = typeof r.confidence === 'number' ? r.confidence : null;
   const running = !['done', 'dead', 'failed'].includes(j.status);
@@ -558,7 +769,7 @@ VIEWS.job = async function renderJob(jobId) {
             h('b', {}, conf === null ? (r.confidence ?? '—') : String(r.confidence)),
             conf === null ? '' : h('div', { class: 'conf', 'aria-hidden': 'true' }, h('i', { style: `width:${Math.max(0, Math.min(1, conf > 1 ? conf / 100 : conf)) * 100}%` }))),
           h('div', { class: 'metric' }, h('span', { class: 'k' }, 'Created'), h('b', {}, fmtWhen(j.created_at)))),
-        h('div', { class: 'actions' }, ...actions)),
+        h('div', { class: 'actions' }, ...actions), patchNote),
       panel('Plan', h('span', { class: 'n' }, String(plan.length)),
         plan.length ? table([{ label: 'Package', cls: 'lead code' }, { label: 'Upgrade' }, { label: 'Status' }],
           plan.map(p => ({ cells: [p.package, h('span', { class: 'ver' }, h('span', { class: 'from' }, String(p.current ?? '')), h('span', { class: 'arrow' }, '→'), h('span', { class: 'to' }, p.chosen || '-')), pill(p.status)] })))
@@ -575,8 +786,17 @@ async function decide(jobId, kind, approve) {
   notify(approve ? 'Approved.' : 'Rejected.', { kind: 'info' });
   if (tab === 'job' && ctx === jobId) await draw(navToken);
 }
-async function openPr(jobId) {
-  const pr = await api(`/api/jobs/${encodeURIComponent(jobId)}/open-pr`, { method: 'POST' });
+async function openPr(jobId, note) {
+  let pr;
+  try { pr = await api(`/api/jobs/${encodeURIComponent(jobId)}/open-pr`, { method: 'POST' }); }
+  catch (e) {
+    if (!(e instanceof ApiError && e.body.error === 'pr_unavailable') || !note) throw e;
+    note.hidden = false;
+    note.replaceChildren(h('b', {}, 'No pull request: '), String(e.body.detail || ''), h('br'),
+      'Download the patch, then from the repository root run ', h('code', {}, `git apply arachne-${shortId(jobId)}.patch`),
+      ' on a new branch and open the pull/merge request yourself.');
+    return;
+  }
   prCache[jobId] = pr;
   if (tab === 'job' && ctx === jobId) await draw(navToken);
   refreshMeter();

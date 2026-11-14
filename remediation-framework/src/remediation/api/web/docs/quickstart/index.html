@@ -72,9 +72,38 @@ work for your own public repositories once they are on the allowlist (see <a hre
 
 <h2 id="connect">2. Connect a repository<a class="anchor" href="#connect" aria-label="Link to this section">#</a></h2>
 <ol class="steps">
-  <li><strong>Open the Connect tab</strong>Enter a display name and the repository as <code>owner/name</code>, for example <code>aadhi0612/arachne-demo</code>.</li>
-  <li><strong>Click Connect</strong>The repo becomes a <em>project</em> in your organisation. Connecting reads nothing yet and never writes. Hatchling allows 3 connected repos.</li>
+  <li><strong>Open the Connect tab and pick your source control</strong>GitHub, GitLab (gitlab.com or an operator-approved self-hosted host), Bitbucket Cloud, Azure DevOps, or <em>Any Git</em> for any other public HTTPS Git server.</li>
+  <li><strong>Enter the repository</strong>Either the short form (<code>owner/repo</code>, <code>group/project</code>, <code>workspace/repo</code>, <code>org/project/repo</code>) or paste the repository URL; Arachne normalises both. Any Git takes the <code>https://</code> clone URL.</li>
+  <li><strong>Choose access</strong><em>Public repository</em> needs no token. <em>Add a token</em> lets Arachne open pull/merge requests; see <a href="#connecting-repositories">Connecting repositories</a> for the exact scopes.</li>
+  <li><strong>Click Connect repository</strong>Arachne checks the address, detects whether the repository is public, and adds it as a <em>project</em>. Connecting never writes to the repository. Hatchling allows 3 connected repos.</li>
 </ol>
+
+<h2 id="connecting-repositories">Connecting repositories<a class="anchor" href="#connecting-repositories" aria-label="Link to this section">#</a></h2>
+<table>
+<thead><tr><th>Provider</th><th>Repository</th><th>Token for pull/merge requests</th><th>PR status</th></tr></thead>
+<tbody>
+<tr><td>GitHub</td><td><code>owner/repo</code> or URL</td><td>Fine-grained personal access token limited to this one repository: <strong>Contents</strong> read and write, <strong>Pull requests</strong> read and write (Metadata read is added automatically).</td><td>Live-tested</td></tr>
+<tr><td>GitLab</td><td><code>group/project</code> (subgroups allowed) or URL; optional self-hosted host</td><td>Project access token, role Developer or higher, scope <code>api</code> (merge requests need the API; <code>write_repository</code> alone only covers git push).</td><td>Beta</td></tr>
+<tr><td>Bitbucket Cloud</td><td><code>workspace/repo</code> or URL</td><td>Repository access token with <code>repository:write</code> and <code>pullrequest:write</code>. App passwords are deprecated by Atlassian and not supported.</td><td>Beta</td></tr>
+<tr><td>Azure DevOps</td><td><code>org/project/repo</code> or <code>https://dev.azure.com/org/project/_git/repo</code></td><td>Personal access token for that organisation with <strong>Code (Read &amp; write)</strong> (<code>vso.code_write</code>, which covers pushes and creating pull requests). Pull Request Threads is only for comments and is not needed.</td><td>Beta</td></tr>
+<tr><td>Any Git</td><td><code>https://</code> clone URL on a public host name</td><td>None: there is no pull request API. Verified fixes are exported as a patch.</td><td>Patch only</td></tr>
+</tbody>
+</table>
+<p><strong>Beta</strong> means the GitLab, Bitbucket and Azure DevOps pull/merge request code is verified against each vendor's documented API request and response shapes with mocked HTTP, not yet against a live account.</p>
+<div class="callout note"><p class="callout-title">Public and private repositories</p>
+<p>Private repositories: connect with a token to open PRs; scanning and automatic fix jobs currently support public repositories only. Fix jobs clone anonymously in an isolated build that never receives your token, so a private repository's scan or fix is refused with a clear message instead of failing later.</p></div>
+<ul>
+<li><strong>Tokens are write-only.</strong> Each one is stored in AWS Secrets Manager under its own name, used only for the one repository it was added for, and never shown again, logged or written to the audit log. <em>Replace token</em> rotates it; <em>Disconnect</em> deletes it immediately.</li>
+<li><strong>Who can do what.</strong> Owners and admins connect repositories and manage tokens; members and viewers can see the list.</li>
+<li><strong>Addresses are checked.</strong> Only <code>https://</code> on port 443, no user name or password in the URL, no IP addresses or internal host names, and the host must resolve to public addresses (checked again before every clone).</li>
+</ul>
+
+<h2 id="download-patch">No token? Download the patch<a class="anchor" href="#download-patch" aria-label="Link to this section">#</a></h2>
+<p>Every verified fix has a <strong>Download patch</strong> button on its job page, and <em>Open PR</em> offers it whenever a pull request can't be opened (no token, Any Git, or the provider refused). Apply it from the repository root:</p>
+<pre><code class="lang-bash">git switch -c remediation/&amp;lt;job-id&amp;gt;
+git apply --check arachne-&amp;lt;job-id&amp;gt;.patch &amp;amp;&amp;amp; git apply arachne-&amp;lt;job-id&amp;gt;.patch
+git commit -am "Remediate vulnerable dependencies"
+git push -u origin HEAD   # then open the pull/merge request as usual</code></pre>
 
 <h2 id="scan">3. Scan it<a class="anchor" href="#scan" aria-label="Link to this section">#</a></h2>
 <p>On the dashboard, click <strong>Findings</strong> next to the project, then <strong>Scan now</strong>. Arachne clones the
@@ -127,7 +156,7 @@ probability of exploitation in the next 30 days).</p></div>
 approved it in the web app. Start with <a href="/docs/mcp/install/">Install &amp; connect</a>.</p>
 <nav class="pager" aria-label="Previous and next pages"><a class="prev" href="/docs/"><span>Previous</span>Introduction</a><a class="next" href="/docs/how-it-works/"><span>Next</span>How it works</a></nav>
 </main>
-<aside class="toc" aria-label="On this page"><p class="toc-title">On this page</p><ul><li class="toc-h2"><a href="#sign-in">1. Sign in</a></li><li class="toc-h2"><a href="#connect">2. Connect a repository</a></li><li class="toc-h2"><a href="#scan">3. Scan it</a></li><li class="toc-h2"><a href="#fix">4. Click &quot;Fix this&quot;</a></li><li class="toc-h2"><a href="#evidence">5. Read the evidence</a></li><li class="toc-h2"><a href="#approve">6. Approve, then open the PR</a></li><li class="toc-h2"><a href="#from-your-assistant">Do the same from your AI assistant</a></li></ul></aside>
+<aside class="toc" aria-label="On this page"><p class="toc-title">On this page</p><ul><li class="toc-h2"><a href="#sign-in">1. Sign in</a></li><li class="toc-h2"><a href="#connect">2. Connect a repository</a></li><li class="toc-h2"><a href="#connecting-repositories">Connecting repositories</a></li><li class="toc-h2"><a href="#download-patch">No token? Download the patch</a></li><li class="toc-h2"><a href="#scan">3. Scan it</a></li><li class="toc-h2"><a href="#fix">4. Click &quot;Fix this&quot;</a></li><li class="toc-h2"><a href="#evidence">5. Read the evidence</a></li><li class="toc-h2"><a href="#approve">6. Approve, then open the PR</a></li><li class="toc-h2"><a href="#from-your-assistant">Do the same from your AI assistant</a></li></ul></aside>
 </div>
 </body>
 </html>
