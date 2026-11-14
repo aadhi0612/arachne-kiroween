@@ -1,6 +1,32 @@
 output "site_url" {
-  description = "PLANNED public origin. NO TARGET YET: no DNS record points at it (see dns.tf / report)."
+  description = "The one public origin (CloudFront): UI, API and MCP."
   value       = local.public_url
+}
+
+output "mcp_url" {
+  description = "MCP endpoint (POST, Bearer token): also its OAuth resource identifier."
+  value       = "${local.public_url}/mcp"
+}
+
+output "cloudfront_domain" {
+  value = aws_cloudfront_distribution.site.domain_name
+}
+
+output "api_gateway_endpoint" {
+  description = "Origin only: requests without CloudFront's x-origin-verify header get 403."
+  value       = aws_apigatewayv2_api.http.api_endpoint
+}
+
+output "ecr_repository_url" {
+  value = aws_ecr_repository.app.repository_url
+}
+
+output "api_function_name" {
+  value = aws_lambda_function.api.function_name
+}
+
+output "dynamodb_tables" {
+  value = { for k, t in aws_dynamodb_table.app : k => t.name }
 }
 
 output "ui_url" {
@@ -13,7 +39,7 @@ output "amplify_app_id" {
 }
 
 output "acm_certificate_arn" {
-  description = "Validated cert for domain_name. No consumer yet; reuse for an API Gateway custom domain."
+  description = "Validated cert for domain_name: the CloudFront distribution's viewer certificate."
   value       = aws_acm_certificate_validation.site.certificate_arn
 }
 
@@ -29,7 +55,7 @@ output "web_client_id" {
   value = aws_cognito_user_pool_client.web.id
 }
 
-# OIDC endpoints the future API compute needs as env (OIDC_ISSUER/JWKS/AUTHORIZE/TOKEN/USERINFO URLs).
+# OIDC endpoints (also wired into the API Lambda's env).
 output "oidc_issuer" {
   value = local.oidc_issuer
 }

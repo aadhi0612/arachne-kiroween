@@ -1,0 +1,163 @@
+# The backend: ONE container-image Lambda (docker/Dockerfile.lambda, handler remediation.lambda_entry.handler) serving
+# the Workbench API + UI routes and the MCP server (/mcp) behind API Gateway (apigw.tf) behind CloudFront
+# (cloudfront.tf). No VPC: it talks only to DynamoDB, Secrets Manager, Cognito (JWKS/token/userinfo) and GitHub.
+#
+# TWO-PHASE FIRST APPLY (Lambda refuses an image URI that does not exist yet):
+#   1. terraform apply -target=aws_ecr_repository.app -target=aws_ecr_lifecycle_policy.app
+#   2. docker build -f docker/Dockerfile.lambda -t <ecr_repository_url>:<tag> . && docker push <...>:<tag>
+#   3. terraform apply -var image_tag=<tag>
+#
+# NOT HERE YET: the worker function (same image, command remediation.lambda_worker.handler) and its EventBridge
+# schedule; without them submitted jobs stay queued and the usage reaper/billing sweep do not run (see report).
+
+############ Image registry ############
+resource "aws_ecr_repository" "app" {
+  name                 = local.p
+  image_tag_mutability = "MUTABLE" # MVP convenience; pin by digest via image_tag for anything real
+  image_scanning_configuration { scan_on_push = true }
+}
+
+resource "aws_ecr_lifecycle_policy" "app" {
+  repository = aws_ecr_repository.app.name
+  policy = jsonencode({ rules = [{
+    rulePriority = 1, description = "keep last 10 images"
+    selection    = { tagStatus = "any", countType = "imageCountMoreThan", countNumber = 10 }
+    action       = { type = "expire" }
+  }] })
+}
+
+# Lambda pulls the image with its service principal, limited to functions of this app in this account.
+resource "aws_ecr_repository_policy" "lambda_pull" {
+  repository = aws_ecr_repository.app.name
+  policy = jsonencode({
+    Version = "2012-10-17"
+    Statement = [{
+      Sid       = "LambdaPull"
+      Effect    = "Allow"
+      Principal = { Service = "lambda.amazonaws.com" }
+      Action    = ["ecr:BatchGetImage", "ecr:GetDownloadUrlForLayer"]
+      Condition = { StringLike = { "aws:sourceArn" = "arn:aws:lambda:${var.region}:${var.account_id}:function:${local.p}-*" } }
+    }]
+  })
+}
+
+############ Logs ############
+resource "aws_cloudwatch_log_group" "api" {
+  name              = "/aws/lambda/${local.p}-api"
+  retention_in_days = 14
+}
+
+############ IAM: exactly what the app's storage port, secret provider and logging call ############
+data "aws_iam_policy_document" "lambda_assume" {
+  statement {
+    actions = ["sts:AssumeRole"]
+    principals {
+      type        = "Service"
+      identifiers = ["lambda.amazonaws.com"]
+    }
+  }
+}
+
+resource "aws_iam_role" "api" {
+  name               = "${local.p}-api"
+  assume_role_policy = data.aws_iam_policy_document.lambda_assume.json
+}
+
+locals {
+  table_arns = [for t in aws_dynamodb_table.app : t.arn]
+  # Secrets the app reads by name: this module's app secrets, plus the per-tenant GitHub webhook secrets
+  # (secrets.tenant_secret_name -> remediation/tenants/<tenant>/github_webhook, created out-of-band per tenant).
+  # Secrets Manager appends "-XXXXXX" to every ARN; the tenant wildcard matches only that prefix.
+  readable_secret_arns = concat(
+    [for s in aws_secretsmanager_secret.app : s.arn],
+    ["arn:aws:secretsmanager:${var.region}:${var.account_id}:secret:remediation/tenants/*"],
+    var.enable_github_scm ? ["arn:aws:secretsmanager:${var.region}:${var.account_id}:secret:github_token-??????"] : [],
+  )
+}
+
+data "aws_iam_policy_document" "api" {
+  # store/dynamo_items.py calls GetItem, Query, PutItem, UpdateItem, DeleteItem, TransactGetItems and
+  # TransactWriteItems. Transactions are authorised per item: TransactGetItems needs GetItem, TransactWriteItems needs
+  # Put/Update/DeleteItem and ConditionCheckItem (its Check actions). No Scan, no Batch*, no table management.
+  statement {
+    sid = "AppTables"
+    actions = [
+      "dynamodb:GetItem",
+      "dynamodb:Query",
+      "dynamodb:PutItem",
+      "dynamodb:UpdateItem",
+      "dynamodb:DeleteItem",
+      "dynamodb:ConditionCheckItem",
+    ]
+    resources = concat(local.table_arns, [for a in local.table_arns : "${a}/index/*"])
+  }
+  statement {
+    sid       = "AppSecrets"
+    actions   = ["secretsmanager:GetSecretValue"]
+    resources = local.readable_secret_arns
+  }
+  # Secrets use the AWS-managed aws/secretsmanager key (no kms grant needed). The S3+KMS blob store is NOT wired
+  # (BLOB_BUCKET unset): no S3/KMS grants until a bucket and CMK exist.
+  statement {
+    sid       = "Logs"
+    actions   = ["logs:CreateLogStream", "logs:PutLogEvents"]
+    resources = ["${aws_cloudwatch_log_group.api.arn}:log-stream:*"]
+  }
+}
+
+resource "aws_iam_role_policy" "api" {
+  name   = "app"
+  role   = aws_iam_role.api.id
+  policy = data.aws_iam_policy_document.api.json
+}
+
+############ Function ############
+resource "aws_lambda_function" "api" {
+  function_name = "${local.p}-api"
+  role          = aws_iam_role.api.arn
+  package_type  = "Image"
+  image_uri     = "${aws_ecr_repository.app.repository_url}:${var.image_tag}"
+  architectures = ["x86_64"] # match the build host; switch to arm64 (cheaper) only with an arm64 image
+  memory_size   = var.lambda_memory_mb
+  timeout       = 29 # API Gateway HTTP APIs stop waiting at 30 s
+
+  logging_config {
+    log_format = "Text" # the app already writes JSON lines (obs.JsonFormatter)
+    log_group  = aws_cloudwatch_log_group.api.name
+  }
+
+  environment {
+    variables = {
+      PROFILE           = "prod"
+      LOG_LEVEL         = "INFO"
+      REMEDIATION_STORE = "dynamodb"
+      ARACHNE_ENV       = var.arachne_env
+      SECRET_PROVIDER   = "aws"
+
+      ACCOUNT_SALT_SECRET       = local.secret_name.account_identity_salt
+      SESSION_STATE_KEY_SECRET  = local.secret_name.session_state_key
+      OIDC_CLIENT_SECRET_NAME   = local.secret_name.oidc_client_secret
+      ORIGIN_VERIFY_SECRET_NAME = local.secret_name.origin_verify
+      BILLING_PROVIDER          = "none" # payments off; the placeholder provider is refused under PROFILE=prod
+
+      PUBLIC_URL         = local.public_url
+      OAUTH_AUDIENCE     = local.public_url
+      OIDC_ISSUER        = local.oidc_issuer
+      OIDC_JWKS_URI      = local.oidc_jwks_uri
+      OIDC_CLIENT_ID     = aws_cognito_user_pool_client.web.id
+      OIDC_AUTHORIZE_URL = local.oidc_authorize_url
+      OIDC_TOKEN_URL     = local.oidc_token_url
+      OIDC_USERINFO_URL  = local.oidc_userinfo_url
+
+      # MCP is served at <site>/mcp, which is also its OAuth resource identifier (cognito.tf resource server)
+      MCP_PUBLIC_URL     = "${local.public_url}/mcp"
+      MCP_AUDIENCE       = aws_cognito_resource_server.mcp.identifier
+      MCP_RESOURCE_SCOPE = local.mcp_resource_scope
+
+      LLM_PROVIDER = "mock"
+      SCM          = var.enable_github_scm ? "github" : "local"
+    }
+  }
+
+  depends_on = [aws_iam_role_policy.api, aws_ecr_repository_policy.lambda_pull]
+}

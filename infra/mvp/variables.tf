@@ -39,6 +39,41 @@ variable "mcp_client_callback_urls" {
   default     = ["http://localhost:8976/callback"]
 }
 
+############ Backend (Lambda + DynamoDB) ############
+variable "image_tag" {
+  type        = string
+  description = "Tag (or @sha256 digest suffix) of the Lambda image in the ECR repo. The image must be pushed BEFORE the function is created (two-phase first apply, see lambda.tf)."
+}
+
+variable "arachne_env" {
+  type        = string
+  description = "DynamoDB table prefix arachne-<env>-* (the app's ARACHNE_ENV)."
+  default     = "mvp"
+}
+
+variable "lambda_memory_mb" {
+  type        = number
+  description = "API Lambda memory (CPU scales with it). 1024 keeps cold starts reasonable for the FastAPI + boto3 bootstrap."
+  default     = 1024
+}
+
+variable "api_throttle_rate" {
+  type        = number
+  description = "API Gateway steady-state requests/second across all clients (cost and abuse ceiling)."
+  default     = 20
+}
+
+variable "api_throttle_burst" {
+  type    = number
+  default = 50
+}
+
+variable "enable_github_scm" {
+  type        = bool
+  description = "SCM=github (real PRs; reads the bare-named `github_token` secret, which must exist). false = SCM=local."
+  default     = false
+}
+
 ############ Cost + alerting ############
 variable "alert_email" {
   type        = string

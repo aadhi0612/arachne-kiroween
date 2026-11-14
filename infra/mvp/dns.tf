@@ -40,6 +40,16 @@ resource "aws_acm_certificate_validation" "site" {
   timeouts { create = "45m" }
 }
 
-# NO APEX RECORD (stub): the apex alias A -> ALB was removed with the ALB. arachne.withaadhi.com currently resolves to
-# nothing. Once the new hosts exist, decide which one owns the apex (Amplify UI via aws_amplify_domain_association, or
-# an API Gateway custom domain using this cert) and add the record here. The ACM cert above has no consumer until then.
+# The apex belongs to the CloudFront distribution (cloudfront.tf), which fronts both the Amplify UI and the API
+# Gateway API/MCP on this one name; the ACM cert above is its viewer certificate.
+resource "aws_route53_record" "apex" {
+  for_each = toset(["A", "AAAA"])
+  zone_id  = data.aws_route53_zone.site.zone_id
+  name     = var.domain_name
+  type     = each.key
+  alias {
+    name                   = aws_cloudfront_distribution.site.domain_name
+    zone_id                = aws_cloudfront_distribution.site.hosted_zone_id
+    evaluate_target_health = false
+  }
+}
