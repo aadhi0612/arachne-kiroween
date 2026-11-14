@@ -60,6 +60,50 @@ def test_login_redirects_to_the_signed_in_app_and_app_shell_loads(w):
     assert shell.status_code == 200 and "Work mode" in shell.text and "innerHTML" not in shell.text
 
 
+def _shell() -> str:
+    from remediation.api.app import APP_HTML
+    return APP_HTML.read_text()
+
+
+def _js_function(src: str, name: str) -> str:
+    """The source of one top-level `function name(...) {...}` in the shell's script (up to the next top-level line)."""
+    start = src.index(f"function {name}(")
+    end = src.find("\n}\n", start)
+    return src[start:end]
+
+
+def test_app_shell_is_mobile_ready():
+    html = _shell()
+    assert '<meta name="viewport" content="width=device-width, initial-scale=1">' in html
+    assert 'href="/docs/"' in html and 'href="/"' in html            # docs + back to the landing page
+
+
+def test_app_shell_never_uses_blocking_dialogs():
+    """Errors render inline or as dismissible toasts: no alert()/confirm()/prompt() anywhere in the app's JS."""
+    import re
+    js = _shell()
+    for fn in ("alert", "confirm", "prompt"):
+        assert not re.search(rf"(?<![\w.]){fn}\s*\(", js), fn
+
+
+def test_data_banner_never_dumps_raw_json():
+    """The /readyz feed notice names sources in words: an empty source list is a calm one-liner, never `[]`."""
+    banner = _js_function(_shell(), "paintDataBanner")
+    assert "JSON.stringify" not in banner and "'[]'" not in banner
+    assert "Advisory feed: using the built-in advisory set" in banner
+    assert "stale or never synced" in banner and ".stale" in banner
+
+
+def test_detail_views_have_empty_states_and_are_not_nav_tabs():
+    """Job / findings views were reachable as bare tabs with nothing selected ("reading 'name'" / http_404 alerts);
+    now only Dashboard + Connect are tabs and the detail views show a friendly empty state without a selection."""
+    html = _shell()
+    assert "const NAV = [['dashboard', 'Dashboard'], ['connect', 'Connect']];" in html
+    assert "Select a repository to see its findings" in html
+    assert "Select a job to see its plan, gates and diff" in html
+    assert "That item no longer exists" in html and "Your session expired — sign in again" in html
+
+
 def test_authenticated_user_sees_findings_and_triggers_a_fix(w):
     """Mirrors the app shell's "Scan now" -> "Fix this" -> job-status flow, with the worker run synchronously
     against MockLLM/LocalSCM (no real LLM or SCM call)."""

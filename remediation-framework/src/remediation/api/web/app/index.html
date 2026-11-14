@@ -2,49 +2,62 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="theme-color" content="#eef7f6">
 <title>Arachne — Work mode</title>
 <link rel="stylesheet" href="/static/app.css">
 </head>
-<body>
-<header class="app">
-  <!-- PLACEHOLDER: swap for real media when available -->
-  <svg class="spider" viewBox="0 0 48 48" aria-hidden="true" style="width:28px;height:28px">
-    <circle class="body" cx="24" cy="26" r="7"/><circle class="body" cx="24" cy="16" r="4"/>
-    <g class="leg"><path d="M18 23 L4 16 M18 23 L4 28 M18 23 L8 36"/><path d="M30 23 L44 16 M30 23 L44 28 M30 23 L40 36"/></g>
-  </svg>
-  <b>Arachne</b>
-  <nav id="nav"></nav>
-  <a href="/docs/" class="mut" style="margin-left:12px" target="_blank" rel="noopener">Docs</a>
-  <span style="flex:1"></span>
-  <span id="meter" class="meter"></span>
-  <span id="who" class="mut" style="margin-left:10px"></span>
-  <button id="logout" class="danger" style="margin-left:10px">Sign out</button>
+<body class="app">
+<header class="bar glass">
+  <div class="wrap bar-in">
+    <a class="brandmark" href="/app" aria-label="Arachne work mode, overview"><span class="glyph" aria-hidden="true"></span><b>ARACHNE</b><span class="sep">/</span><span class="sub">WORK MODE</span></a>
+    <nav id="nav" class="tabs" aria-label="Sections"></nav>
+    <span class="hlinks"><a href="/docs/" target="_blank" rel="noopener">Docs</a><a href="/">Home</a></span>
+    <span id="meter" class="chip glass" title="Fixes used this month"></span>
+    <div class="acct">
+      <button id="acctBtn" class="acct-btn" type="button" aria-haspopup="true" aria-expanded="false" aria-controls="acctMenu">
+        <span class="ava" id="ava" aria-hidden="true">·</span><span id="who"></span><span class="caret" aria-hidden="true"></span><span class="sr">Account menu</span>
+      </button>
+      <div id="acctMenu" class="menu glass" hidden>
+        <div class="menu-who"><b id="whoName"></b><span id="whoEmail"></span></div>
+        <a href="/docs/" target="_blank" rel="noopener">Docs <span aria-hidden="true">↗</span></a>
+        <a href="/">Arachne home <span aria-hidden="true">→</span></a>
+        <button id="logout" type="button">Sign out</button>
+      </div>
+    </div>
+  </div>
 </header>
-<div id="banner"></div>
-<main class="app" id="main"></main>
+<div id="banner" class="wrap" aria-live="polite"></div>
+<main class="app wrap" id="main"></main>
+<div id="toasts" aria-live="polite"></div>
 <div id="modalRoot"></div>
 <script>
 // All dynamic/untrusted text (repo names, advisory text, messages) is set via textContent/DOM nodes only.
+// Errors never surface as blocking browser dialogs: they render inline (view error states, form messages) or as
+// dismissible toasts; a 402 opens the upgrade / request more / wait panel.
 const $ = s => document.querySelector(s);
 function h(tag, attrs = {}, ...kids) {
   const e = document.createElement(tag);
-  for (const [k, v] of Object.entries(attrs)) {
+  for (const [k, v] of Object.entries(attrs || {})) {
+    if (v === undefined || v === null || v === false) continue;
     if (k === 'class') e.className = v;
     else if (k.startsWith('on')) e.addEventListener(k.slice(2), v);
-    else e.setAttribute(k, v);
+    else e.setAttribute(k, v === true ? '' : v);
   }
-  for (const c of kids.flat()) e.append(c instanceof Node ? c : document.createTextNode(c ?? ''));
+  for (const c of kids.flat()) if (c !== '' && c !== null && c !== undefined) e.append(c instanceof Node ? c : document.createTextNode(String(c)));
   return e;
 }
-const pill = t => h('span', { class: 'pill ' + t }, t);
+const pill = (t, label) => h('span', { class: 'pill ' + String(t || '').replace(/[^\w-]/g, '_') }, label || String(t || '').replace(/_/g, ' '));
 
 let csrf = '';
 let me = null;
 const prCache = {}; // job_id -> {url, number} opened this session (TODO: persist server-side once a PR-history store exists)
 
 class ApiError extends Error {
-  constructor(status, body) { super(body.error || ('http_' + status)); this.status = status; this.body = body; }
+  constructor(status, body) {
+    const b = body && typeof body === 'object' ? body : {};
+    super(b.error || ('http_' + status)); this.status = status; this.body = b;
+  }
 }
 
 async function api(path, opt = {}) {
@@ -52,103 +65,281 @@ async function api(path, opt = {}) {
   const headers = { 'content-type': 'application/json', ...(opt.headers || {}) };
   if (method !== 'GET' && method !== 'HEAD') headers['x-csrf-token'] = csrf;
   const r = await fetch(path, { ...opt, headers, credentials: 'same-origin' });
-  if (r.status === 401) { location.href = '/auth/login'; throw new Error('unauthenticated'); }
   let body = {};
   try { body = await r.json(); } catch (_) { /* empty body (204) */ }
-  if (!r.ok) throw new ApiError(r.status, body || {});
+  if (!r.ok) throw new ApiError(r.status, body);
   return body;
 }
 
-function fmtDate(iso) { try { return new Date(iso).toLocaleDateString(undefined, { year: 'numeric', month: 'short', day: 'numeric' }); } catch (_) { return iso; } }
+// ---- errors -> human text
+const isQuota = e => e instanceof ApiError && (e.body.error === 'quota_exhausted' || e.body.error === 'payments_not_enabled');
+const CODE_TEXT = {
+  request_pending: 'You already have a pending request. An admin will review it.',
+  payments_not_enabled: 'Payments are not enabled yet. Use "Request more uses" or wait for the reset.',
+  account_required: 'This needs a signed-in person, not a service credential.',
+  insufficient_scope: "Your role can't do that in this organisation.",
+  not_found: 'That item no longer exists.',
+  csrf: 'Your session expired — sign in again.',
+};
+function humanError(e) {
+  if (!(e instanceof ApiError)) return "Couldn't reach Arachne. Check your connection and try again.";
+  const s = e.status, b = e.body, code = b.error, detail = typeof b.detail === 'string' ? b.detail : '';
+  if (code && CODE_TEXT[code]) return CODE_TEXT[code];
+  if (s === 401) return 'Your session expired — sign in again.';
+  if (s === 403) {
+    if (b.limit !== undefined) return `Your ${b.plan ? b.plan + ' ' : ''}plan's limit is reached (${b.used ?? b.limit} of ${b.limit}). Upgrade to add more.`;
+    return "You don't have permission to do that.";
+  }
+  if (s === 404) return /approval/i.test(detail) ? 'Nothing is waiting for approval on this job any more.' : 'That item no longer exists.';
+  if (s === 409) return /approv/i.test(detail) ? 'Approve the pull request before opening it.' : 'That changed in the meantime. Refresh and try again.';
+  if (s === 422) return 'Some details look wrong. Check the fields and try again.';
+  if (s === 429) return 'Too many requests. Wait a moment and try again.';
+  if (s === 503) return 'Arachne is busy right now. Try again in a moment.';
+  if (s >= 500) return 'Arachne hit a server error. Try again in a moment.';
+  return `The request failed (${s}). Try again.`;
+}
+const SIGN_IN = { href: '/auth/login', text: 'Sign in' };
+const needsSignIn = e => e instanceof ApiError && (e.status === 401 || e.body.error === 'csrf');
+
+// ---- toasts: inline, dismissible, never blocking
+function notify(text, { kind = 'error', link = null, ttl } = {}) {
+  const box = $('#toasts');
+  const t = h('div', { class: 'toast glass ' + kind, role: kind === 'error' ? 'alert' : 'status' },
+    h('div', { class: 'txt' }, text, link ? h('a', { href: link.href }, link.text) : ''),
+    h('button', { class: 'x', type: 'button', 'aria-label': 'Dismiss', onclick: () => t.remove() }, '×'));
+  box.append(t);
+  while (box.children.length > 3) box.firstChild.remove();
+  const life = ttl ?? (kind === 'error' ? 0 : 5000);
+  if (life) setTimeout(() => t.remove(), life);
+  return t;
+}
+function handleError(e) {
+  if (isQuota(e)) { showQuotaModal(e.body); return; }
+  notify(humanError(e), { link: needsSignIn(e) ? SIGN_IN : null });
+}
+async function guarded(fn) {
+  try { await fn(); } catch (e) { handleError(e); }
+}
+window.addEventListener('unhandledrejection', ev => { ev.preventDefault(); handleError(ev.reason); });
+
+function fmtDate(iso) {
+  if (!iso) return '';
+  const d = new Date(iso);
+  return isNaN(d) ? String(iso) : d.toLocaleDateString(undefined, { year: 'numeric', month: 'short', day: 'numeric' });
+}
+function fmtWhen(iso) {
+  const d = new Date(iso);
+  if (!iso || isNaN(d)) return String(iso || '');
+  return d.toLocaleString(undefined, { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' });
+}
+const shortId = id => String(id || '').slice(0, 8);
+
+// busy-safe action button: disabled while running, errors handled inline
+function actBtn(label, cls, fn) {
+  const b = h('button', { class: 'btn ' + (cls || ''), type: 'button' }, label);
+  b.addEventListener('click', async () => {
+    if (b.disabled) return;
+    b.disabled = true;
+    try { await fn(); } catch (e) { handleError(e); } finally { b.disabled = false; }
+  });
+  return b;
+}
+
+// ---- tables (stack into labelled rows on phones)
+function table(cols, rows) {
+  return h('table', { class: 'tbl' },
+    h('thead', {}, h('tr', {}, cols.map(c => h('th', { scope: 'col' }, c.label)))),
+    h('tbody', {}, rows.map(r => h('tr', r.attrs || {},
+      cols.map((c, i) => h('td', { class: c.cls, 'data-label': c.label }, r.cells[i]))))));
+}
+const panel = (title, aside, ...body) => h('section', { class: 'panel glass' }, h('div', { class: 'card-h' }, h('span', {}, title), aside || ''), ...body);
+const empty = (title, text, action) => h('div', { class: 'empty' }, h('b', {}, title), text ? h('span', {}, text) : '', action || '');
+function stateCard(title, text, actions, calm) {
+  return h('div', { class: 'state glass' + (calm ? ' calm' : '') }, h('div', { class: 'ring', 'aria-hidden': 'true' }),
+    h('h2', {}, title), text ? h('p', {}, text) : '', h('div', { class: 'row' }, ...(actions || [])));
+}
+const toDash = (label = 'Go to dashboard') => h('button', { class: 'btn', type: 'button', onclick: () => go('dashboard') }, label);
+const back = () => h('button', { class: 'back', type: 'button', onclick: () => go('dashboard') }, '← Dashboard');
+function pageHead(kick, title, sub, ...acts) {
+  return h('div', { class: 'pagehead' },
+    h('div', {}, h('div', { class: 'kick' }, kick), h('h1', {}, title), sub ? h('p', {}, sub) : ''),
+    acts.length ? h('div', { class: 'acts' }, ...acts) : '');
+}
 
 // ---- 402 / quota-exhausted panel: upgrade, request more, or wait (per the product spec)
 function showQuotaModal(body) {
-  const close = () => modalRoot.replaceChildren();
   const modalRoot = $('#modalRoot');
-  const resets = body.resets_at ? fmtDate(body.resets_at) : 'next month';
+  const opener = document.activeElement;
+  const close = () => { modalRoot.replaceChildren(); document.removeEventListener('keydown', onKey); if (opener && opener.focus) opener.focus(); };
+  const onKey = e => { if (e.key === 'Escape') close(); };
+  document.addEventListener('keydown', onKey);
+  const resets = body && body.resets_at ? fmtDate(body.resets_at) : 'next month';
+  const msg = h('p', { class: 'formmsg', role: 'status' }, '');
+  const say = (text, cls) => { msg.className = 'formmsg ' + (cls || ''); msg.textContent = text; };
+  const reqText = h('textarea', { id: 'q-reason', placeholder: 'Tell us why you need more uses this month', maxlength: '1000' });
+  const reqBox = h('div', { class: 'reqbox', hidden: true },
+    h('div', { class: 'field' }, h('label', { for: 'q-reason' }, 'Reason'), reqText),
+    actBtn('Send request', 'primary', async () => {
+      const m = reqText.value.trim();
+      if (!m) { say('Add a short reason first.', 'err'); reqText.focus(); return; }
+      try { await api('/v1/usage/requests', { method: 'POST', body: JSON.stringify({ message: m }) }); say('Request sent. An admin will review it.', 'ok'); reqBox.hidden = true; }
+      catch (e) { say(humanError(e), 'err'); }
+    }));
+  const first = h('button', { class: 'opt primary', type: 'button', onclick: async () => {
+    say('Opening checkout…');
+    try { const s = await api('/v1/billing/checkout', { method: 'POST', body: JSON.stringify({ plan_code: 'weaver' }) }); location.href = s.url; }
+    catch (e) { say(humanError(e), 'err'); }
+  } }, h('b', {}, 'Upgrade plan'), h('span', {}, 'More fixes every month, starting now.'));
   modalRoot.replaceChildren(h('div', { class: 'modal-bg', onclick: e => { if (e.target === e.currentTarget) close(); } },
-    h('div', { class: 'modal' },
-      h('h3', {}, "You're out of free uses"),
+    h('div', { class: 'modal glass', role: 'dialog', 'aria-modal': 'true', 'aria-labelledby': 'q-title' },
+      h('div', { class: 'kick' }, 'MONTHLY ALLOWANCE · 402'),
+      h('h3', { id: 'q-title' }, "You're out of free uses"),
       h('p', { class: 'mut' }, `Your monthly allowance resets on ${resets}. Until then you can:`),
-      h('button', { class: 'opt primary', style: 'color:#fff', onclick: async () => {
-        try { const s = await api('/v1/billing/checkout', { method: 'POST', body: JSON.stringify({ plan_code: 'weaver' }) }); location.href = s.url; }
-        catch (e) { if (e instanceof ApiError && e.status === 409) alert('Payments are not enabled yet. Use "Request more uses" or wait for reset.'); else alert(e.message); }
-      } }, 'Upgrade plan'),
-      h('button', { class: 'opt', onclick: async () => {
-        const msg = prompt('Tell us why you need more uses this month:');
-        if (!msg) return;
-        try { await api('/v1/usage/requests', { method: 'POST', body: JSON.stringify({ message: msg }) }); alert('Request sent. An admin will review it.'); close(); }
-        catch (e) { alert(e.body && e.body.error === 'request_pending' ? 'You already have a pending request.' : e.message); }
-      } }, 'Request more uses'),
-      h('button', { class: 'opt', onclick: close }, `Wait until ${resets}`)
-    )));
+      first,
+      h('button', { class: 'opt', type: 'button', onclick: () => { reqBox.hidden = !reqBox.hidden; if (!reqBox.hidden) reqText.focus(); } },
+        h('b', {}, 'Request more uses'), h('span', {}, 'Ask an admin for a top-up this month.')),
+      reqBox,
+      h('button', { class: 'opt', type: 'button', onclick: close }, h('b', {}, `Wait until ${resets}`), h('span', {}, 'Scans and suggestions stay free meanwhile.')),
+      msg)));
+  first.focus();
 }
 
-async function guarded(fn) {
-  try { await fn(); }
-  catch (e) {
-    if (e instanceof ApiError && (e.body.error === 'quota_exhausted' || e.body.error === 'payments_not_enabled')) showQuotaModal(e.body);
-    else if (e instanceof ApiError) alert(e.body.error ? e.body.error + (e.body.detail ? ': ' + e.body.detail : '') : e.message);
-    else if (e.message !== 'unauthenticated') alert(e.message);
+// ---- views. Only Dashboard and Connect are nav tabs; the findings and job views appear as a context tab once a
+// repository or job is selected (and render a friendly empty state if reached without one).
+const NAV = [['dashboard', 'Dashboard'], ['connect', 'Connect']];
+const VIEWS = {};
+let tab = 'dashboard';
+let ctx = null;        // the selected project (findings_project) or job id (job)
+let navToken = 0;      // bumps on every navigation so a slow, stale render never overwrites the current view
+
+function paintNav() {
+  const items = NAV.map(([k, label]) => h('button', { class: 'tab' + (tab === k ? ' on' : ''), type: 'button',
+    'aria-current': tab === k ? 'page' : null, onclick: () => go(k) }, label));
+  if (tab === 'findings_project' && ctx && ctx.name) items.push(h('button', { class: 'tab ctx on', type: 'button', 'aria-current': 'page' }, 'Findings · ' + ctx.name));
+  if (tab === 'job' && ctx) items.push(h('button', { class: 'tab ctx on', type: 'button', 'aria-current': 'page' }, 'Job · ' + shortId(ctx)));
+  $('#nav').replaceChildren(...items);
+}
+function hashFor(k, arg) {
+  if (k === 'job' && arg) return '#job/' + encodeURIComponent(arg);
+  if (k === 'findings_project' && arg && arg.id) return '#repo/' + encodeURIComponent(arg.id);
+  return k === 'connect' ? '#connect' : '';
+}
+function go(k, arg, { push = true } = {}) {
+  if (!VIEWS[k]) k = 'dashboard';
+  tab = k; ctx = arg ?? null;
+  const t = ++navToken;
+  paintNav(); closeMenu();
+  if (push) {
+    const want = hashFor(k, ctx);
+    if (location.hash !== want) history.pushState(null, '', want || location.pathname + location.search);
+  }
+  $('#main').replaceChildren(h('div', { class: 'loading' }, h('i'), 'Loading'));
+  window.scrollTo(0, 0);
+  return draw(t);
+}
+async function draw(t) {
+  try {
+    const nodes = await VIEWS[tab](ctx);
+    if (t === navToken) $('#main').replaceChildren(...[].concat(nodes));
+  } catch (e) {
+    if (t !== navToken) return;
+    if (isQuota(e)) showQuotaModal(e.body);
+    const acts = [toDash()];
+    if (needsSignIn(e)) acts.unshift(h('a', { class: 'btn primary', href: SIGN_IN.href }, 'Sign in again'));
+    else if (!(e instanceof ApiError && e.status === 404)) acts.unshift(h('button', { class: 'btn primary', type: 'button', onclick: () => go(tab, ctx, { push: false }) }, 'Try again'));
+    $('#main').replaceChildren(stateCard(humanError(e), needsSignIn(e) ? '' : 'Nothing was changed.', acts));
   }
 }
-
-// ---- tabs
-const TABS = { dashboard: renderDashboard, connect: renderConnect };
-let tab = 'dashboard';
-function paintNav() {
-  $('#nav').replaceChildren(...Object.keys(TABS).map(k =>
-    h('button', { class: tab === k ? 'on' : '', onclick: () => go(k) }, k[0].toUpperCase() + k.slice(1))));
+function routeFromHash() {
+  const [k, id] = location.hash.replace(/^#/, '').split('/');
+  const v = id ? decodeURIComponent(id) : '';
+  if (k === 'job') return go('job', v || null, { push: false });
+  if (k === 'repo') return go('findings_project', v ? { id: v } : null, { push: false });
+  if (k === 'connect') return go('connect', null, { push: false });
+  return go('dashboard', null, { push: false });
 }
-function go(k, arg) {
-  tab = k; paintNav();
-  $('#main').replaceChildren(h('p', { class: 'mut' }, 'Loading...'));
-  guarded(() => TABS[k](arg));
-}
+window.addEventListener('popstate', routeFromHash);
 
 async function refreshMeter() {
+  const m = $('#meter');
   try {
     const u = await api('/v1/usage');
-    $('#meter').textContent = `${u.consumed} of ${u.allowance} used this month (resets ${fmtDate(u.resets_at)})`;
-  } catch (_) { $('#meter').textContent = ''; }
+    const used = typeof u.remaining === 'number' && typeof u.allowance === 'number' ? Math.max(0, u.allowance - u.remaining) : u.consumed;
+    m.className = 'chip glass' + (typeof u.remaining === 'number' && u.remaining <= 0 ? ' low' : '');
+    m.title = `${u.consumed} of ${u.allowance} used this month (resets ${fmtDate(u.resets_at)})`;
+    m.replaceChildren(h('b', {}, `${used}/${u.allowance}`), h('span', {}, 'fixes'), h('span', { class: 'rs' }, '· resets ' + fmtDate(u.resets_at)));
+  } catch (_) { m.replaceChildren(); }
 }
 
-// ---- Dashboard: connected repos, recent findings, recent jobs/PRs, usage
-async function renderDashboard() {
+// ---- data-feed notice: calm when the built-in set is in use, a warning only for a real stale source
+const SOURCE_NAMES = { osv: 'OSV', ghsa: 'GitHub advisories', kev: 'CISA KEV', epss: 'EPSS', nvd: 'NVD' };
+function sourceName(key) {
+  const [base, eco] = String(key).split(':');
+  const name = SOURCE_NAMES[base.toLowerCase()] || base;
+  return eco ? `${name} (${eco})` : name;
+}
+function listText(xs) { return xs.length < 2 ? xs.join('') : xs.slice(0, -1).join(', ') + ' and ' + xs[xs.length - 1]; }
+function paintDataBanner(d) {
+  const el = $('#banner');
+  if (!d || typeof d !== 'object' || d.error) { el.replaceChildren(); return; }
+  const src = d.sources && typeof d.sources === 'object' ? d.sources : {};
+  const keys = Object.keys(src);
+  if (!keys.length) {
+    el.replaceChildren(h('div', { class: 'notice calm' }, h('span', { class: 'dot', 'aria-hidden': 'true' }), h('span', { class: 'txt' }, 'Advisory feed: using the built-in advisory set')));
+    return;
+  }
+  const stale = keys.filter(k => src[k] && src[k].stale).map(sourceName);
+  if (!stale.length) { el.replaceChildren(); return; }
+  const n = h('div', { class: 'notice warn glass', role: 'status' }, h('span', { class: 'dot', 'aria-hidden': 'true' }),
+    h('span', { class: 'txt' }, `Vulnerability data is stale or never synced for ${listText(stale)} — fixes use last-good data.`),
+    h('button', { class: 'x', type: 'button', 'aria-label': 'Dismiss', onclick: () => el.replaceChildren() }, '×'));
+  el.replaceChildren(n);
+}
+
+// ---- Dashboard: connected repos, recent findings, recent jobs/PRs, MCP tokens
+VIEWS.dashboard = async function renderDashboard() {
   const [projects, findings, jobs] = await Promise.all([api('/api/projects'), api('/api/findings'), api('/api/jobs')]);
+  const byId = Object.fromEntries(projects.map(p => [p.id, p]));
   const recentFindings = findings.slice(0, 5);
   const recentJobs = jobs.slice(0, 5);
-  $('#main').replaceChildren(
-    h('h3', {}, 'Connected repos'),
-    projects.length ? h('table', {},
-      h('tr', {}, ['Name', 'Repo', ''].map(x => h('th', {}, x))),
-      ...projects.map(p => h('tr', {},
-        h('td', {}, p.name), h('td', {}, p.repo),
-        h('td', {}, h('button', { onclick: () => go('findings_project', p) }, 'Findings')))))
-      : h('p', { class: 'empty' }, 'No repos connected yet. ', h('a', { href: '#', onclick: e => { e.preventDefault(); go('connect'); } }, 'Connect one')),
-    h('h3', {}, 'Recent findings'),
-    recentFindings.length ? h('table', {},
-      h('tr', {}, ['Project', 'Package', 'Advisory', 'KEV'].map(x => h('th', {}, x))),
-      ...recentFindings.map(f => h('tr', {}, h('td', {}, f.project_name), h('td', {}, f.package), h('td', {}, f.advisory), h('td', {}, f.kev ? 'yes' : ''))))
-      : h('p', { class: 'empty' }, 'No findings yet. Scan a connected repo to look for vulnerable dependencies.'),
-    h('h3', {}, 'Recent jobs & PRs'),
-    recentJobs.length ? h('table', {},
-      h('tr', {}, ['Job', 'Status', 'Outcome', 'PR', 'Created'].map(x => h('th', {}, x))),
-      ...recentJobs.map(j => h('tr', { class: 'click', onclick: () => go('job', j.id) },
-        h('td', {}, j.id.slice(0, 8)), h('td', {}, pill(j.status)), h('td', {}, j.outcome ? pill(j.outcome) : ''),
-        h('td', {}, prCache[j.id] ? h('a', { href: prCache[j.id].url, target: '_blank' }, '#' + prCache[j.id].number) : ''),
-        h('td', {}, j.created_at))))
-      : h('p', { class: 'empty' }, 'No fixes run yet.'),
-    renderMcpTokens());
-}
+  const openJobs = jobs.filter(j => !['done', 'dead', 'failed'].includes(j.status)).length;
+  const connectBtn = h('button', { class: 'btn primary', type: 'button', onclick: () => go('connect') }, 'Connect a repo');
+  return [
+    pageHead('Work mode', 'Dashboard', 'Your connected repositories, what Arachne found in them, and the fixes it is working on.', connectBtn),
+    h('div', { class: 'stats' },
+      h('div', { class: 'stat glass' }, h('span', { class: 'k' }, 'Repos'), h('b', {}, String(projects.length))),
+      h('div', { class: 'stat glass' + (findings.length ? ' hot' : '') }, h('span', { class: 'k' }, 'Findings'), h('b', {}, String(findings.length))),
+      h('div', { class: 'stat glass' }, h('span', { class: 'k' }, 'Open jobs'), h('b', {}, String(openJobs)))),
+    h('div', { class: 'grid' },
+      panel('Connected repos', h('span', { class: 'n' }, String(projects.length)),
+        projects.length ? table([{ label: 'Name', cls: 'lead' }, { label: 'Repo', cls: 'code' }, { label: '', cls: 'act' }],
+          projects.map(p => ({ cells: [p.name, p.repo, h('button', { class: 'btn sm', type: 'button', onclick: () => go('findings_project', p) }, 'Findings')] })))
+          : empty('No repos connected yet.', 'Arachne only reads code until you allow it to open a pull request.',
+            h('button', { class: 'btn', type: 'button', onclick: () => go('connect') }, 'Connect one'))),
+      panel('Recent findings', h('span', { class: 'aside' }, 'Latest 5'),
+        recentFindings.length ? table([{ label: 'Project', cls: 'lead' }, { label: 'Package', cls: 'code' }, { label: 'Advisory', cls: 'code' }, { label: 'KEV' }],
+          recentFindings.map(f => ({ attrs: byId[f.project_id] ? { class: 'click', onclick: () => go('findings_project', byId[f.project_id]) } : {},
+            cells: [f.project_name, f.package, f.advisory, f.kev ? pill('kev', 'KEV') : ''] })))
+          : empty('No findings yet.', 'Scan a connected repo to look for vulnerable dependencies.')),
+      panel('Recent jobs & PRs', h('span', { class: 'aside' }, 'Latest 5'),
+        recentJobs.length ? table([{ label: 'Job', cls: 'code lead' }, { label: 'Status' }, { label: 'Outcome' }, { label: 'PR' }, { label: 'Created' }],
+          recentJobs.map(j => ({ attrs: { class: 'click', tabindex: '0', onclick: () => go('job', j.id), onkeydown: e => { if (e.key === 'Enter') go('job', j.id); } },
+            cells: [shortId(j.id), pill(j.status), j.outcome ? pill(j.outcome) : '',
+              prCache[j.id] ? h('a', { href: prCache[j.id].url, target: '_blank', rel: 'noopener', onclick: e => e.stopPropagation() }, '#' + prCache[j.id].number) : '',
+              fmtWhen(j.created_at)] })))
+          : empty('No fixes run yet.', 'Open a repo\'s findings and press "Fix this".')),
+      renderMcpTokens()),
+  ];
+};
 
 // ---- MCP access tokens: create (secret shown once), list, revoke. The secret is never stored client-side.
 function renderMcpTokens() {
-  const box = h('section', { id: 'mcp-tokens' });
-  const label = h('input', { placeholder: 'label, e.g. Claude Desktop', maxlength: '64', id: 't-label' });
-  const msg = h('p', { class: 'mut' }, '');
+  const box = h('section', { id: 'mcp-tokens', class: 'panel glass' });
+  const label = h('input', { placeholder: 'label, e.g. Claude Desktop', maxlength: '64', id: 't-label', 'aria-label': 'Token label' });
+  const msg = h('p', { class: 'formmsg', role: 'status' }, '');
+  const say = (text, cls) => { msg.className = 'formmsg ' + (cls || ''); msg.textContent = text; };
   const reveal = h('div', {});
-  const list = h('div', {}, h('p', { class: 'mut' }, 'Loading...'));
+  const list = h('div', {}, h('div', { class: 'loading' }, h('i'), 'Loading'));
   const ago = iso => {
     if (!iso) return 'never';
     const s = (Date.now() - new Date(iso).getTime()) / 1000;
@@ -156,143 +347,209 @@ function renderMcpTokens() {
     if (s < 86400) return Math.floor(s / 3600) + ' h ago';
     return Math.floor(s / 86400) + ' days ago';
   };
+  function revokeBtn(t) {
+    // two-step inline confirm instead of a blocking dialog
+    const b = h('button', { class: 'btn sm danger', type: 'button' }, 'Revoke');
+    let armed = false, timer = null;
+    b.addEventListener('click', async () => {
+      if (!armed) {
+        armed = true; b.textContent = 'Confirm revoke';
+        say(`Revoking "${t.label}" stops MCP clients using it immediately. Press "Confirm revoke" to go ahead.`);
+        timer = setTimeout(() => { armed = false; b.textContent = 'Revoke'; }, 6000);
+        return;
+      }
+      clearTimeout(timer); b.disabled = true;
+      try { await api('/v1/mcp-tokens/' + encodeURIComponent(t.id), { method: 'DELETE' }); say(`Revoked "${t.label}".`, 'ok'); await paint(); }
+      catch (e) { b.disabled = false; armed = false; b.textContent = 'Revoke'; handleError(e); }
+    });
+    return b;
+  }
   async function paint() {
     const ts = await api('/v1/mcp-tokens');
-    list.replaceChildren(ts.length ? h('table', {},
-      h('tr', {}, ['Label', 'Created', 'Last used', 'Status', ''].map(x => h('th', {}, x))),
-      ...ts.map(t => h('tr', {},
-        h('td', {}, t.label), h('td', {}, fmtDate(t.created_at)), h('td', {}, ago(t.last_used_at)),
-        h('td', {}, t.revoked ? h('span', { class: 'pill bad' }, 'revoked') : h('span', { class: 'pill ok' }, 'active')),
-        h('td', {}, t.revoked ? '' : h('button', { class: 'danger', onclick: () => guarded(async () => {
-          if (!confirm(`Revoke "${t.label}"? MCP clients using it stop working immediately.`)) return;
-          await api('/v1/mcp-tokens/' + t.id, { method: 'DELETE' });
-          await paint();
-        }) }, 'Revoke')))))
-      : h('p', { class: 'empty' }, 'No tokens yet.'));
+    list.replaceChildren(ts.length ? table([{ label: 'Label', cls: 'lead' }, { label: 'Created' }, { label: 'Last used' }, { label: 'Status' }, { label: '', cls: 'act' }],
+      ts.map(t => ({ cells: [t.label, fmtDate(t.created_at), ago(t.last_used_at),
+        t.revoked ? pill('revoked') : pill('active'), t.revoked ? '' : revokeBtn(t)] })))
+      : empty('No tokens yet.', 'Create one to connect an MCP client.'));
   }
-  const create = h('button', { class: 'primary', style: 'color:#fff', onclick: () => guarded(async () => {
-    msg.textContent = '';
-    if (!label.value.trim()) { msg.textContent = 'Give the token a label.'; return; }
+  const create = actBtn('Create token', 'primary', async () => {
+    say('');
+    if (!label.value.trim()) { say('Give the token a label.', 'err'); label.focus(); return; }
     const t = await api('/v1/mcp-tokens', { method: 'POST', body: JSON.stringify({ label: label.value.trim() }) });
     label.value = '';
-    const secret = h('input', { readonly: 'readonly', value: t.token, style: 'flex:1;font-family:monospace' });
-    reveal.replaceChildren(h('div', { class: 'card', style: 'border-color:var(--warn);margin:12px 0' },
+    const secret = h('input', { readonly: 'readonly', value: t.token, 'aria-label': 'New token (shown once)' });
+    reveal.replaceChildren(h('div', { class: 'panel glass reveal' },
       h('h3', {}, 'Copy this token now'),
       h('p', { class: 'mut' }, "It is shown only once and can't be recovered. Paste it into your MCP client as a bearer token."),
       h('div', { class: 'row' }, secret,
-        h('button', { onclick: async () => {
-          try { await navigator.clipboard.writeText(secret.value); msg.textContent = 'Copied.'; }
-          catch (_) { secret.select(); msg.textContent = 'Select and copy it manually.'; }
+        h('button', { class: 'btn sm', type: 'button', onclick: async () => {
+          try { await navigator.clipboard.writeText(secret.value); say('Copied.', 'ok'); }
+          catch (_) { secret.select(); say('Select and copy it manually.'); }
         } }, 'Copy'),
-        h('button', { onclick: () => reveal.replaceChildren() }, "I've saved it"))));
+        h('button', { class: 'btn sm', type: 'button', onclick: () => reveal.replaceChildren() }, "I've saved it"))));
     await paint();
-  }) }, 'Create token');
+  });
   box.append(
-    h('h3', {}, 'MCP access tokens'),
+    h('div', { class: 'card-h' }, h('span', {}, 'MCP access tokens'), h('a', { href: '/docs/mcp/', target: '_blank', rel: 'noopener' }, 'Setup')),
     h('p', { class: 'mut' }, 'Use a token to connect an MCP client (Claude Desktop, Continue, ...) with an "Authorization: Bearer <token>" header. It acts as you, in this organisation, with your current role.'),
     h('div', { class: 'row' }, label, create), msg, reveal, list);
-  guarded(paint);
+  guarded(paint).then(() => { if (list.querySelector('.loading')) list.replaceChildren(empty('Tokens are unavailable right now.', 'Try again in a moment.')); });
   return box;
 }
 
 // ---- Connect repo
-async function renderConnect() {
-  const name = h('input', { placeholder: 'display name', id: 'c-name' });
-  const repo = h('input', { placeholder: 'org/repo', id: 'c-repo' });
-  const err = h('p', { class: 'mut' }, '');
-  $('#main').replaceChildren(
-    h('h3', {}, 'Connect a repository'),
-    h('p', { class: 'mut' }, 'Arachne only reads code until you allow it to open a pull request.'),
-    h('div', { class: 'card', style: 'max-width:420px' },
-      h('div', { class: 'row', style: 'flex-direction:column;align-items:stretch' }, name, repo),
-      h('div', { class: 'row', style: 'margin-top:12px' },
-        h('button', { class: 'primary', style: 'color:#fff', onclick: async () => {
-          err.textContent = '';
-          try { await api('/api/projects', { method: 'POST', body: JSON.stringify({ name: name.value || repo.value, repo: repo.value }) }); go('dashboard'); }
-          catch (e) {
-            if (e instanceof ApiError && (e.body.error === 'quota_exhausted' || e.body.error === 'payments_not_enabled')) { showQuotaModal(e.body); return; }
-            err.textContent = e instanceof ApiError ? (e.body.error || e.message) : e.message;
-          }
-        } }, 'Connect')),
-      err));
-}
+VIEWS.connect = async function renderConnect() {
+  const name = h('input', { placeholder: 'display name', id: 'c-name', autocomplete: 'off' });
+  const repo = h('input', { placeholder: 'org/repo', id: 'c-repo', autocomplete: 'off', autocapitalize: 'off', spellcheck: 'false' });
+  const err = h('p', { class: 'formmsg', role: 'status' }, '');
+  const btn = actBtn('Connect', 'primary', async () => {
+    err.className = 'formmsg'; err.textContent = '';
+    if (!repo.value.trim()) { err.className = 'formmsg err'; err.textContent = 'Enter the repository as org/repo.'; repo.focus(); return; }
+    try {
+      await api('/api/projects', { method: 'POST', body: JSON.stringify({ name: name.value.trim() || repo.value.trim(), repo: repo.value.trim() }) });
+      notify(`Connected ${repo.value.trim()}.`, { kind: 'info' });
+      go('dashboard');
+    } catch (e) {
+      if (isQuota(e)) { showQuotaModal(e.body); return; }
+      err.className = 'formmsg err'; err.textContent = humanError(e);
+    }
+  });
+  const form = h('form', { onsubmit: e => { e.preventDefault(); btn.click(); } },
+    h('div', { class: 'field' }, h('label', { for: 'c-repo' }, 'Repository'), repo),
+    h('div', { class: 'field' }, h('label', { for: 'c-name' }, 'Display name (optional)'), name),
+    h('div', { class: 'row' }, btn), err);
+  return [
+    back(),
+    pageHead('Connect', 'Connect a repository', 'Arachne only reads code until you allow it to open a pull request.'),
+    h('div', { class: 'connect' },
+      panel('Repository', '', form),
+      panel('What happens next', '',
+        h('ol', { class: 'steps' },
+          h('li', {}, h('span', {}, h('b', {}, 'Scan'), 'Arachne reads your lockfiles and matches them against advisories. Free.')),
+          h('li', {}, h('span', {}, h('b', {}, 'Fix'), 'It picks the smallest safe upgrade and proves it with your tests in a sandbox.')),
+          h('li', {}, h('span', {}, h('b', {}, 'Approve'), 'Nothing is pushed until you approve. A fix uses a monthly use only when a PR opens.'))))),
+  ];
+};
 
 // ---- Findings for one project
-async function renderFindingsProject(project) {
-  const scanBtn = h('button', { class: 'primary', style: 'color:#fff', onclick: async () => {
-    try { const findings = await api(`/api/projects/${project.id}/scan`, { method: 'POST' }); paintFindings(findings); }
-    catch (e) { if (e instanceof ApiError && (e.body.error === 'quota_exhausted' || e.body.error === 'payments_not_enabled')) showQuotaModal(e.body); else throw e; }
-  } }, 'Scan now');
-  const body = h('div', {}, h('p', { class: 'mut' }, 'Scans and suggestions are always free; fixing consumes a monthly use only when a PR is opened.'));
-  function paintFindings(findings) {
-    body.replaceChildren(
-      findings.length ? h('table', {},
-        h('tr', {}, ['Package', 'Version', 'Advisory', 'Fix', 'KEV', 'EPSS', ''].map(x => h('th', {}, x))),
-        ...findings.map(f => h('tr', {},
-          h('td', {}, f.package), h('td', {}, f.version), h('td', {}, f.advisory),
-          h('td', {}, f.fix_state === 'fixed' ? (f.fixed_versions || []).join(', ') : pill('no_fix_known')),
-          h('td', {}, f.kev ? 'yes' : ''), h('td', {}, String(f.epss)),
-          h('td', {}, f.fix_state === 'fixed' ? h('button', { class: 'primary', style: 'color:#fff', onclick: () => guarded(() => fixThis(project.id)) }, 'Fix this') : ''))))
-        : h('p', { class: 'empty' }, 'No vulnerable dependencies found.'));
+VIEWS.findings_project = async function renderFindingsProject(project) {
+  if (!project || !project.id) {
+    return stateCard('Select a repository to see its findings', 'Pick one from Connected repos on the dashboard, or connect a new one.',
+      [toDash(), h('button', { class: 'btn primary', type: 'button', onclick: () => go('connect') }, 'Connect a repo')], true);
   }
-  $('#main').replaceChildren(
-    h('button', { onclick: () => go('dashboard') }, '< back'),
-    h('h3', {}, 'Findings — ' + project.name), scanBtn, body);
-  await guarded(async () => paintFindings(await api('/api/findings').then(fs => fs.filter(f => f.project_id === project.id))));
-}
+  const t = navToken;
+  if (!project.name) {   // deep link (#repo/<id>): resolve the project before painting
+    const found = (await api('/api/projects')).find(p => p.id === project.id);
+    if (!found) return stateCard('That repository no longer exists', 'It may have been removed from this organisation.', [toDash()], true);
+    project = found;
+    if (t === navToken) { ctx = found; paintNav(); }
+  }
+  const body = h('div', {}, h('div', { class: 'loading' }, h('i'), 'Loading'));
+  const scanBtn = actBtn('Scan now', 'primary', async () => {
+    try { paintFindings(await api(`/api/projects/${encodeURIComponent(project.id)}/scan`, { method: 'POST' })); }
+    catch (e) { if (isQuota(e)) showQuotaModal(e.body); else throw e; }
+  });
+  function paintFindings(findings) {
+    body.replaceChildren(findings.length
+      ? table([{ label: 'Package', cls: 'lead code' }, { label: 'Version', cls: 'code' }, { label: 'Advisory', cls: 'code' }, { label: 'Fix' }, { label: 'KEV' }, { label: 'EPSS', cls: 'num' }, { label: '', cls: 'act' }],
+        findings.map(f => ({ cells: [f.package, f.version, f.advisory,
+          f.fix_state === 'fixed' ? h('span', { class: 'ver' }, h('span', { class: 'to' }, (f.fixed_versions || []).join(', '))) : pill('no_fix_known'),
+          f.kev ? pill('kev', 'KEV') : '', f.epss === undefined || f.epss === null ? '' : String(f.epss),
+          f.fix_state === 'fixed' ? actBtn('Fix this', 'sm primary', () => fixThis(project.id)) : ''] })))
+      : empty('No vulnerable dependencies found.', 'Press "Scan now" to check again.'));
+  }
+  guarded(async () => {
+    const fs = await api('/api/findings');
+    if (t === navToken) paintFindings(fs.filter(f => f.project_id === project.id));
+  });
+  return [
+    back(),
+    pageHead('Findings', project.name, project.repo, scanBtn),
+    panel('Vulnerable dependencies', h('span', { class: 'aside' }, 'Scans are free'),
+      body, h('p', { class: 'fine' }, 'Scans and suggestions are always free; fixing consumes a monthly use only when a PR is opened.')),
+  ];
+};
 
 async function fixThis(projectId) {
-  const { job_id } = await api('/api/jobs', { method: 'POST', body: JSON.stringify({ project_id: projectId, idempotency_key: projectId + ':' + Date.now() }) });
-  go('job', job_id);
+  try {
+    const { job_id } = await api('/api/jobs', { method: 'POST', body: JSON.stringify({ project_id: projectId, idempotency_key: projectId + ':' + Date.now() }) });
+    go('job', job_id);
+  } catch (e) { handleError(e); }
 }
 
 // ---- Job status / approvals / PR confirmation
-async function renderJob(jobId) {
-  const j = await api('/api/jobs/' + jobId);
+VIEWS.job = async function renderJob(jobId) {
+  if (!jobId) {
+    return stateCard('Select a job to see its plan, gates and diff', 'Open one from Recent jobs & PRs on the dashboard.', [toDash()], true);
+  }
+  const t = navToken;
+  const j = await api('/api/jobs/' + encodeURIComponent(jobId));
   const r = j.result || {};
   const actions = [];
   if (r.outcome === 'needs_approval')
     actions.push(
-      h('button', { class: 'primary', style: 'color:#fff', onclick: () => guarded(() => decide(jobId, 'major_bump', true)) }, 'Approve major bump'),
-      h('button', { class: 'danger', onclick: () => guarded(() => decide(jobId, 'major_bump', false)) }, 'Reject'));
+      actBtn('Approve major bump', 'primary', () => decide(jobId, 'major_bump', true)),
+      actBtn('Reject', 'danger', () => decide(jobId, 'major_bump', false)));
   if (r.outcome === 'verified' && !prCache[jobId])
     actions.push(
-      h('button', { class: 'primary', style: 'color:#fff', onclick: () => guarded(() => decide(jobId, 'open_pr', true)) }, 'Approve PR'),
-      h('button', { class: 'danger', onclick: () => guarded(() => decide(jobId, 'open_pr', false)) }, 'Reject'),
-      h('button', { onclick: () => guarded(() => openPr(jobId)) }, 'Open PR'));
-  const prBanner = prCache[jobId]
-    ? h('div', { class: 'card', style: 'border-color:var(--ok)' }, h('h3', { style: 'color:var(--ok)' }, 'Pull request opened'),
-        h('p', {}, h('a', { href: prCache[jobId].url, target: '_blank' }, prCache[jobId].url)))
-    : '';
-  $('#main').replaceChildren(
-    h('button', { onclick: () => go('dashboard') }, '< back'),
-    h('h3', {}, 'Job ' + jobId.slice(0, 8), ' ', pill(j.status)), prBanner,
-    r.outcome ? h('p', {}, 'Outcome: ', pill(r.outcome), ' — confidence: ' + (r.confidence ?? '-')) : h('p', { class: 'mut' }, 'Still running — this refreshes every few seconds.'),
-    h('h3', {}, 'Plan'),
-    (r.plan || []).length ? h('table', {}, ...( r.plan||[] ).map(p => h('tr', {}, h('td', {}, p.package), h('td', {}, p.current + ' -> ' + (p.chosen || '-')), h('td', {}, pill(p.status)))))
-      : h('p', { class: 'mut' }, '(none yet)'),
-    h('h3', {}, 'Gates'),
-    (r.gates || []).length ? h('table', {}, ...(r.gates||[]).map(g => h('tr', {}, h('td', {}, g.name), h('td', {}, pill(g.status)), h('td', {}, g.summary))))
-      : h('p', { class: 'mut' }, '(none yet)'),
-    h('h3', {}, 'Diff'), h('pre', {}, r.diff || '(none)'),
-    h('div', { class: 'row' }, ...actions));
-  if (!['done', 'dead', 'failed'].includes(j.status) && !prCache[jobId]) setTimeout(() => { if (tab === 'job' && currentJob === jobId) renderJob(jobId); }, 2500);
-}
-let currentJob = null;
-function goJob(id) { currentJob = id; return renderJob(id); }
-TABS.job = goJob;
-TABS.findings_project = renderFindingsProject;
+      actBtn('Approve PR', 'primary', () => decide(jobId, 'open_pr', true)),
+      actBtn('Reject', 'danger', () => decide(jobId, 'open_pr', false)),
+      actBtn('Open PR', '', () => openPr(jobId)));
+  const pr = prCache[jobId];
+  const conf = typeof r.confidence === 'number' ? r.confidence : null;
+  const running = !['done', 'dead', 'failed'].includes(j.status);
+  const plan = r.plan || [], gates = r.gates || [];
+  const diff = r.diff
+    ? h('pre', { class: 'diff', tabindex: '0', 'aria-label': 'Diff' }, String(r.diff).split('\n').map(line =>
+        h('span', { class: /^(\+\+\+|---|@@|diff )/.test(line) ? 'h' : line[0] === '+' ? 'a' : line[0] === '-' ? 'd' : '' }, line || ' ')))
+    : h('pre', { class: 'diff' }, h('span', { class: 'none' }, running ? 'The diff appears once the fix is built.' : '(none)'));
+  if (running && !pr) setTimeout(() => { if (tab === 'job' && ctx === jobId && t === navToken) draw(t); }, 2500);
+  return [
+    back(),
+    pageHead('Job', 'Job ' + shortId(jobId), r.outcome ? null : (running ? 'Still running — this refreshes every few seconds.' : 'Finished without a result.')),
+    pr ? h('div', { class: 'panel glass prdone' }, h('div', { class: 'card-h' }, h('span', {}, 'Pull request opened'), pill('done', 'PR #' + pr.number)),
+      h('a', { href: pr.url, target: '_blank', rel: 'noopener' }, pr.url)) : '',
+    h('div', { class: 'grid' },
+      h('section', { class: 'panel glass wide' },
+        h('div', { class: 'jobhead' },
+          h('div', { class: 'metric' }, h('span', { class: 'k' }, 'Status'), pill(j.status)),
+          h('div', { class: 'metric' }, h('span', { class: 'k' }, 'Outcome'), r.outcome ? pill(r.outcome) : h('b', {}, '—')),
+          h('div', { class: 'metric' }, h('span', { class: 'k' }, 'Confidence'),
+            h('b', {}, conf === null ? (r.confidence ?? '—') : String(r.confidence)),
+            conf === null ? '' : h('div', { class: 'conf', 'aria-hidden': 'true' }, h('i', { style: `width:${Math.max(0, Math.min(1, conf > 1 ? conf / 100 : conf)) * 100}%` }))),
+          h('div', { class: 'metric' }, h('span', { class: 'k' }, 'Created'), h('b', {}, fmtWhen(j.created_at)))),
+        h('div', { class: 'actions' }, ...actions)),
+      panel('Plan', h('span', { class: 'n' }, String(plan.length)),
+        plan.length ? table([{ label: 'Package', cls: 'lead code' }, { label: 'Upgrade' }, { label: 'Status' }],
+          plan.map(p => ({ cells: [p.package, h('span', { class: 'ver' }, h('span', { class: 'from' }, String(p.current ?? '')), h('span', { class: 'arrow' }, '→'), h('span', { class: 'to' }, p.chosen || '-')), pill(p.status)] })))
+          : empty('(none yet)', running ? 'The plan appears as soon as the resolver picks versions.' : '')),
+      panel('Gates', h('span', { class: 'n' }, String(gates.length)),
+        gates.length ? h('ul', { class: 'gl' }, gates.map(g => h('li', {}, h('span', { class: 'nm' }, g.name), pill(g.status), g.summary ? h('span', { class: 'sm' }, g.summary) : '')))
+          : empty('(none yet)', running ? 'Tests, audit and lockfile checks report here.' : '')),
+      h('section', { class: 'panel glass wide' }, h('div', { class: 'card-h' }, h('span', {}, 'Diff')), diff)),
+  ];
+};
 
 async function decide(jobId, kind, approve) {
-  await api(`/api/approvals/${jobId}/${kind}`, { method: 'POST', body: JSON.stringify({ approve }) });
-  await renderJob(jobId);
+  await api(`/api/approvals/${encodeURIComponent(jobId)}/${kind}`, { method: 'POST', body: JSON.stringify({ approve }) });
+  notify(approve ? 'Approved.' : 'Rejected.', { kind: 'info' });
+  if (tab === 'job' && ctx === jobId) await draw(navToken);
 }
 async function openPr(jobId) {
-  const pr = await api(`/api/jobs/${jobId}/open-pr`, { method: 'POST' });
+  const pr = await api(`/api/jobs/${encodeURIComponent(jobId)}/open-pr`, { method: 'POST' });
   prCache[jobId] = pr;
-  await renderJob(jobId);
+  if (tab === 'job' && ctx === jobId) await draw(navToken);
   refreshMeter();
 }
+
+// ---- account menu
+function closeMenu() { $('#acctMenu').hidden = true; $('#acctBtn').setAttribute('aria-expanded', 'false'); }
+$('#acctBtn').addEventListener('click', e => {
+  e.stopPropagation();
+  const open = $('#acctMenu').hidden;
+  $('#acctMenu').hidden = !open; $('#acctBtn').setAttribute('aria-expanded', String(open));
+});
+document.addEventListener('click', e => { if (!$('#acctMenu').hidden && !e.target.closest('.acct')) closeMenu(); });
+document.addEventListener('keydown', e => { if (e.key === 'Escape') closeMenu(); });
 
 // ---- boot
 (async function boot() {
@@ -301,16 +558,23 @@ async function openPr(jobId) {
     if (r.status !== 200) { location.href = '/auth/login'; return; }
     csrf = r.headers.get('x-csrf-token') || '';
     me = await r.json();
-    $('#who').textContent = me.account.display_name || me.account.email;
-    $('#logout').onclick = async () => { await api('/auth/logout', { method: 'POST' }); location.href = '/'; };
-    paintNav();
+    const acct = me.account || {};
+    const shown = acct.display_name || acct.email || 'Account';
+    $('#who').textContent = shown;
+    $('#whoName').textContent = shown;
+    $('#whoEmail').textContent = acct.email && acct.email !== shown ? acct.email : '';
+    $('#ava').textContent = (shown.trim()[0] || '·');
+    $('#logout').onclick = async () => {
+      try { await api('/auth/logout', { method: 'POST' }); location.href = '/'; }
+      catch (e) { if (needsSignIn(e)) location.href = '/'; else handleError(e); }
+    };
     refreshMeter();
-    go('dashboard');
-  } catch (e) { location.href = '/auth/login'; }
-  fetch('/readyz').then(r => r.json()).then(j => {
-    if (j.data && j.data.stale) $('#banner').replaceChildren(h('div', { class: 'banner warn' },
-      'Vulnerability data is stale or never synced - fixes use last-good data. ' + JSON.stringify(Object.keys(j.data.sources || {}))));
-  }).catch(() => {});
+    const billing = new URLSearchParams(location.search).get('billing');
+    if (billing === 'success') notify('Thanks — your plan is active.', { kind: 'info' });
+    else if (billing === 'cancel') notify('Checkout cancelled. Nothing was charged.', { kind: 'info' });
+    routeFromHash();
+  } catch (e) { location.href = '/auth/login'; return; }
+  fetch('/readyz').then(r => r.json()).then(j => paintDataBanner(j && j.data)).catch(() => {});
 })();
 </script>
 </body>
