@@ -123,22 +123,23 @@ def build_browser_auth(store, secrets, env=os.environ, metered=False):
                        metered=metered)
 
 
-def api_app():
+def api_app(svc: Service | None = None):
+    """The Workbench app. `svc` lets one process share a Service (one store, one cold start) with mcp_app (Lambda)."""
     from .api.app import create_app
     from .obs import setup_logging
     setup_logging(os.environ.get("LOG_LEVEL", "INFO"))
-    svc = build_service()
+    svc = build_service() if svc is None else svc
     browser = build_browser_auth(svc.storage, svc.secrets, metered=svc.metered)
     return create_app(svc, build_validator(), os.environ["PUBLIC_URL"], svc.secrets, browser_auth=browser,
                       store=svc.storage if svc.metered else None, pats=build_pats(svc.storage))
 
 
-def mcp_app():
+def mcp_app(svc: Service | None = None):
     from .mcp.server import TOOLS, create_app, http_userinfo
     from .obs import setup_logging
     from .store.scopes import PreAuthScope
     setup_logging(os.environ.get("LOG_LEVEL", "INFO"))
-    svc = build_service()
+    svc = build_service() if svc is None else svc
     # The web login's accounts (same store, same identity salt): plain OIDC tokens (sub+email, no account/tenant claims)
     # resolve to the same account as a browser sign-in. Unmetered dev (no salt) leaves it off: such tokens are refused.
     accounts = svc.storage.bind(PreAuthScope()).accounts if svc.metered else None
