@@ -1,0 +1,30 @@
+# Lambda container image (infra/mvp/lambda.tf). One image, two entrypoints:
+#   remediation.lambda_entry.handler   API Gateway HTTP API -> Workbench API/UI + MCP (the default CMD)
+#   remediation.lambda_worker.handler  one worker pass for a scheduled/queue-triggered function (command override;
+#                                      not wired yet)
+# AWS's Python base image (Amazon Linux 2023) carries the Lambda runtime interface client and the local emulator.
+# Container image rather than zip+layer: psycopg-binary/cryptography/cffi wheels plus node/npm/git for the job
+# pipeline are well past the 250 MB unzipped zip limit, and the image builds the same way as docker/Dockerfile.
+# Build from the repo root:  docker build -f docker/Dockerfile.lambda -t arachne-lambda .
+# Pin the base by digest in the registry pipeline.
+FROM public.ecr.aws/lambda/python:3.13
+
+# git/node/npm: repo materialisation and the npm resolver steps of a job (worker side); harmless for the API.
+RUN dnf install -y git nodejs npm && dnf clean all && rm -rf /var/cache/dnf
+
+COPY requirements.lock ${LAMBDA_TASK_ROOT}/
+RUN pip install --no-cache-dir -r ${LAMBDA_TASK_ROOT}/requirements.lock
+
+# bootstrap.ROOT = /var/task, so the default KB_ROOT is /var/task/enterprise-security-kb
+COPY remediation-framework/src ${LAMBDA_TASK_ROOT}/remediation-framework/src
+COPY enterprise-security-kb ${LAMBDA_TASK_ROOT}/enterprise-security-kb
+
+# Only /tmp is writable on Lambda: work dirs, git/npm HOME and caches all live there.
+ENV PYTHONPATH=${LAMBDA_TASK_ROOT}/remediation-framework/src \
+    PYTHONDONTWRITEBYTECODE=1 \
+    HOME=/tmp \
+    WORKSPACE_ROOT=/tmp/work \
+    LOCAL_SCM_DIR=/tmp/local-scm \
+    npm_config_cache=/tmp/.npm
+
+CMD ["remediation.lambda_entry.handler"]
