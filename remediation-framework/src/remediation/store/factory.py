@@ -77,7 +77,10 @@ def open_store(backend: str | None = None, **cfg) -> Store:
     """cfg by backend:
       postgres: db (remediation.db.Database) or url; salt (bytes); clock (optional)
       memory:   salt; clock; items (optional MemoryItemStore); audit (optional event sink); blobs (optional BlobStore)
-      dynamodb: salt; env; client (a boto3 DynamoDB client) or endpoint_url / region; clock; audit; blobs
+      dynamodb: salt; env; client (a boto3 DynamoDB client) or endpoint_url / region; clock; audit; blobs;
+                scoped_credentials (default: env ARACHNE_SCOPED_CREDENTIALS == "1") with credential_vendor or
+                data_role_arn (default env ARACHNE_DATA_ROLE_ARN): person/tenant scopes then bind over STS
+                data-role sessions tagged with their keys (store.credentials, spec 3.2)
     Every backend also takes `session_ttl` (seconds, default accounts.sessions.DEFAULT_TTL_SECONDS) and `backoff_base`
     (the job queue's retry backoff base in seconds, default queue.BACKOFF_BASE_S). The store's
     `.audit` is the flat audit callable of the legacy `db.audit` shape (plus `account_id=` / `chain=`): on the item
@@ -106,8 +109,38 @@ def open_store(backend: str | None = None, **cfg) -> Store:
     if audit is None:
         from remediation.store.item.audit import AuditSink
         audit = AuditSink(items, cfg.get("clock"))
-    return ItemBackedStore(items, cfg["salt"], backend=backend, clock=cfg.get("clock"), audit=audit,
-                           blobs=cfg.get("blobs"), **_ttl(cfg), **_backoff(cfg))
+    store = ItemBackedStore(items, cfg["salt"], backend=backend, clock=cfg.get("clock"), audit=audit,
+                            blobs=cfg.get("blobs"), **_ttl(cfg), **_backoff(cfg))
+    scoped = cfg.get("scoped_credentials")
+    if scoped is None:
+        scoped = os.environ.get("ARACHNE_SCOPED_CREDENTIALS") == "1"
+    if backend == "dynamodb" and scoped:
+        return _scoped_store(store, cfg)
+    return store
+
+
+def _scoped_store(base, cfg: dict):
+    """Spec 3.2: person and tenant scopes run on STS data-role sessions tagged with their keys (store.credentials).
+    cfg: `credential_vendor` (a ScopedCredentialVendor), or `data_role_arn` (else env ARACHNE_DATA_ROLE_ARN) to make
+    one over a default-chain STS client."""
+    from remediation.store.credentials import ScopedCredentialStore, ScopedCredentialVendor
+    vendor = cfg.get("credential_vendor")
+    if vendor is None:
+        role = cfg.get("data_role_arn") or os.environ.get("ARACHNE_DATA_ROLE_ARN")
+        if not role:
+            raise ValueError("ARACHNE_SCOPED_CREDENTIALS=1 needs ARACHNE_DATA_ROLE_ARN (the tagged data role)")
+        import boto3
+        vendor = ScopedCredentialVendor(boto3.client("sts", region_name=cfg.get("region")), role,
+                                        clock=cfg.get("clock"))
+
+    def items_for(creds: dict):
+        import boto3
+        client = boto3.client("dynamodb", region_name=cfg.get("region"), endpoint_url=cfg.get("endpoint_url"),
+                              **{k: creds[k] for k in ("aws_access_key_id", "aws_secret_access_key",
+                                                       "aws_session_token")})
+        return open_dynamo_items(cfg["env"], client=client)
+
+    return ScopedCredentialStore(base, vendor, items_for)
 
 
 def _ttl(cfg: dict) -> dict:
