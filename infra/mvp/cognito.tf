@@ -1,4 +1,4 @@
-# Real browser login: Cognito user pool + managed login (classic hosted UI on a prefix domain), email/password only.
+# Real browser login: Cognito user pool + managed login (v2, branded per app client, on a prefix domain), email/password only.
 #
 # Matches what the app validates (remediation/api/auth_routes.py OIDCClient): authorization-code + PKCE S256, scope
 # "openid email profile", confidential client (token endpoint called with HTTP Basic client_id:secret), ID token with
@@ -14,7 +14,7 @@
 # endpoint (CloudFront /mcp -> Lambda) and the Lambda's MCP_AUDIENCE / MCP_PUBLIC_URL.
 resource "aws_cognito_user_pool" "this" {
   name                     = local.p
-  user_pool_tier           = "LITE" # free under 10k MAU; enough for email/password + classic hosted UI
+  user_pool_tier           = "ESSENTIALS" # managed login (v2) needs Essentials/Plus; 10k MAU/month free, then $0.015/MAU
   username_attributes      = ["email"]
   auto_verified_attributes = ["email"]
   deletion_protection      = "ACTIVE" # holds user identities; flip to INACTIVE before teardown
@@ -47,11 +47,15 @@ resource "aws_cognito_user_pool" "this" {
 
 # Hosted UI at https://<cognito_domain_prefix>.auth.<region>.amazoncognito.com (prefix must be globally unique in the
 # region). A custom domain (auth.<domain_name>) is a later nicety: it needs another us-east-1 cert + alias record.
-# managed_login_version 1 = classic hosted UI; version 2 would also need an aws_cognito_managed_login_branding.
+# managed_login_version 2 = managed login. Every app client that uses the domain needs its own
+# aws_cognito_managed_login_branding (below) or its pages show an error, so the domain switch waits on both styles.
+# Rollback to the classic hosted UI: see cognito/README.md.
 resource "aws_cognito_user_pool_domain" "this" {
   domain                = var.cognito_domain_prefix
   user_pool_id          = aws_cognito_user_pool.this.id
-  managed_login_version = 1
+  managed_login_version = 2
+
+  depends_on = [aws_cognito_managed_login_branding.client]
 }
 
 resource "aws_cognito_user_pool_client" "web" {
@@ -137,12 +141,38 @@ locals {
   oidc_token_url     = "${local.cognito_base_url}/oauth2/token"
 }
 
-# Branded hosted sign-in page (managed_login_version = 1, the classic hosted UI). Applies to every app client.
-# Only the classes in cognito/login.css are customizable; the logo must be a PNG/JPG under 100 KB.
-resource "aws_cognito_user_pool_ui_customization" "brand" {
-  user_pool_id = aws_cognito_user_pool.this.id
-  css          = file("${path.module}/cognito/login.css")
-  image_file   = filebase64("${path.module}/cognito/logo.png")
+# Managed login styles (one per app client, same look): the Arachne landing palette in light AND dark mode, following
+# the browser's prefers-color-scheme (categories.global.colorSchemeMode = "DYNAMIC"). Settings: cognito/branding.json
+# (colors are RRGGBBAA hex). Assets: spider logo in the form (light/dark) and the grid + web page background (light/dark).
+# Fonts and text are not customizable in managed login. Request size limit is 2 MB; these assets total ~50 KB.
+locals {
+  managed_login_clients = {
+    web = aws_cognito_user_pool_client.web.id
+    mcp = aws_cognito_user_pool_client.mcp.id
+  }
+  managed_login_assets = [
+    { category = "FORM_LOGO", color_mode = "LIGHT", extension = "PNG", file = "logo.png" },
+    { category = "FORM_LOGO", color_mode = "DARK", extension = "PNG", file = "logo-dark.png" },
+    { category = "PAGE_BACKGROUND", color_mode = "LIGHT", extension = "SVG", file = "background-light.svg" },
+    { category = "PAGE_BACKGROUND", color_mode = "DARK", extension = "SVG", file = "background-dark.svg" },
+  ]
+}
 
-  depends_on = [aws_cognito_user_pool_domain.this]
+resource "aws_cognito_managed_login_branding" "client" {
+  for_each     = local.managed_login_clients
+  user_pool_id = aws_cognito_user_pool.this.id
+  client_id    = each.value
+
+  # Round-trip through jsondecode so formatting/float spelling (12.0 vs 12) never shows as a diff.
+  settings = jsonencode(jsondecode(file("${path.module}/cognito/branding.json")))
+
+  dynamic "asset" {
+    for_each = local.managed_login_assets
+    content {
+      category   = asset.value.category
+      color_mode = asset.value.color_mode
+      extension  = asset.value.extension
+      bytes      = filebase64("${path.module}/cognito/${asset.value.file}")
+    }
+  }
 }
