@@ -45,3 +45,11 @@ def test_checkout_is_anonymous_for_any_other_repo(monkeypatch, tmp_path):
 def test_checkout_without_a_github_adapter_is_unchanged(monkeypatch, tmp_path):
     argv = _checkout(monkeypatch, tmp_path, "acme/widgets", SimpleNamespace())
     assert not any("extraheader" in a for a in argv)
+
+
+def test_implicit_token_that_cannot_be_read_falls_back_to_anonymous(monkeypatch, tmp_path):
+    """The fix-job build role cannot read github_token: its clone must go anonymous, not crash."""
+    def boom(): raise PermissionError("AccessDenied")
+    a = GitHubAdapter(boom, GitHubGuard("acme/widgets", dry_run=True))
+    argv = _checkout(monkeypatch, tmp_path, "acme/widgets", a)
+    assert not any("extraheader" in x for x in argv)

@@ -153,11 +153,16 @@ class Service:
                 raise PermissionError("local_path projects cannot run in the fix-job build")
             safe_copytree(project["local_path"], dest); return dest
         argv = ["git"]
-        if token_provider is None:   # private repos: the SCM adapter hands out its token for its own allowlisted repo only
+        implicit = token_provider is None
+        if implicit:   # private repos: the SCM adapter hands out its token for its own allowlisted repo only
             token_provider = getattr(self.scm, "clone_token_provider", lambda repo: None)(project["repo"])
         if token_provider:   # header only exists in this subprocess's argv, not in the repo config or the sandbox
             import base64
-            argv += ["-c", "http.extraheader=Authorization: Basic " + base64.b64encode(f"x-access-token:{token_provider()}".encode()).decode()]
+            try: tok = token_provider()
+            except Exception:
+                if not implicit: raise
+                tok = None   # the fix-job build has no GitHub token by design: clone anonymously (public repos)
+            if tok: argv += ["-c", "http.extraheader=Authorization: Basic " + base64.b64encode(f"x-access-token:{tok}".encode()).decode()]
         argv += ["clone", "--depth", "1", self.scm.clone_url(project["repo"]), str(dest)]
         r = subprocess.run(argv, capture_output=True, text=True, timeout=300)
         if r.returncode: raise RuntimeError("clone failed: " + r.stderr[-200:].replace(argv[2] if len(argv) > 2 else "", "[redacted]"))
