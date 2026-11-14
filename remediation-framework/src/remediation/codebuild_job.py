@@ -93,7 +93,7 @@ def ecr_login(env, ecr=None, run=None) -> int:
     return 0 if r.returncode == 0 else 1
 
 
-def main(env=None, build=None, getuid=os.getuid, argv=None) -> int:
+def main(env=None, build=None, getuid=os.getuid, argv=None, allow_local_path=False) -> int:
     env = os.environ if env is None else env
     argv = sys.argv[1:] if argv is None else argv
     from .obs import setup_logging
@@ -112,6 +112,7 @@ def main(env=None, build=None, getuid=os.getuid, argv=None) -> int:
         from .bootstrap import build_service as build
     svc = build(env)
     svc.sandbox_factory = factory
+    svc.forbid_local_path = not allow_local_path       # True only in tests (fixture repos on local disk)
     if env.get("JOB_REGISTRIES") == "public":
         from .registry import MultiRegistry
         svc.registry, svc.registry_url = MultiRegistry(), public_registries()

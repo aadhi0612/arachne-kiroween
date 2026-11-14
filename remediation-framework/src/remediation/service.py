@@ -55,6 +55,7 @@ class Service:
         # (home, ecosystem) -> sandbox for fix jobs. None = pipeline's LocalProcessSandbox, refused in prod: prod jobs
         # run only in the CodeBuild fix-job entrypoint (remediation.codebuild_job), which sets a DockerSandbox factory.
         self.sandbox_factory = None
+        self.forbid_local_path = False                            # set by the CodeBuild fix-job entrypoint
 
     # ---- scopes
     @property
@@ -147,6 +148,8 @@ class Service:
     # ---- repo materialisation (orchestrator side; credentials never enter the sandbox)
     def checkout(self, project: dict, dest: Path, token_provider=None) -> Path:
         if project.get("local_path"):
+            if self.forbid_local_path:   # CodeBuild fix job: a tenant-set path would copy build-container files into the sandbox
+                raise PermissionError("local_path projects cannot run in the fix-job build")
             shutil.copytree(project["local_path"], dest, ignore=IGNORE); return dest
         argv = ["git"]
         if token_provider:   # header only exists in this subprocess's argv, not in the repo config or the sandbox

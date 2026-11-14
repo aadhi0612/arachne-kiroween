@@ -185,7 +185,8 @@ def test_dispatch_then_build_runs_the_job_in_docker_sandboxes_and_completes_it(W
     CodeBuildDispatcher(W.svc, PROJECT, codebuild=cb).dispatch_one()
     build_env = {**env_of(cb.calls[0]), **SANDBOX_ENV}
     built = []
-    rc = codebuild_job.main(env=build_env, build=lambda env: built.append(env) or W.svc, getuid=lambda: 10001, argv=[])
+    rc = codebuild_job.main(env=build_env, build=lambda env: built.append(env) or W.svc, getuid=lambda: 10001, argv=[],
+                           allow_local_path=True)
     assert rc == 0 and built
     j = W.svc.job(W.org, W.jid)
     assert (j["status"], j["outcome"], j["attempts"], j["locked_by"]) == ("done", "verified", 1, None)
@@ -354,3 +355,74 @@ def test_codebuild_project_pins_the_docker_sandbox_and_scopes_startbuild():
     start = re.search(r'actions\s*=\s*\["codebuild:StartBuild"\]\s*\n\s*resources\s*=\s*\[(.*?)\]', tf)
     assert start and start.group(1).strip() == "aws_codebuild_project.fix_job.arn"
     assert "vpc_config" not in tf
+
+
+def test_the_build_refuses_local_path_projects(W, docker_recorder):
+    """A tenant-set local_path would copytree build-container files (docker config, /proc) into the sandbox."""
+    cb = FakeCodeBuild()
+    CodeBuildDispatcher(W.svc, PROJECT, codebuild=cb).dispatch_one()
+    assert codebuild_job.main(env={**env_of(cb.calls[0]), **SANDBOX_ENV}, build=lambda env: W.svc,
+                              getuid=lambda: 10001, argv=[]) == 1
+    j = W.svc.job(W.org, W.jid)
+    assert j["status"] == "queued" and "local_path" in j["error"] and not docker_recorder
+
+
+class FullCodeBuild(FakeCodeBuild):
+    def __init__(self, in_flight: int, fail_list: bool = False):
+        super().__init__(); self.in_flight, self.fail_list = in_flight, fail_list
+
+    def list_builds_for_project(self, **kw):
+        if self.fail_list: raise RuntimeError("AccessDenied")
+        return {"ids": [f"b{i}" for i in range(5)]}
+
+    def batch_get_builds(self, ids):
+        return {"builds": [{"id": b, "buildComplete": i >= self.in_flight} for i, b in enumerate(ids)]}
+
+
+@pytest.mark.parametrize("in_flight, fail_list, expected", [(2, False, 0), (1, False, 1), (0, False, 2), (0, True, 0)])
+def test_dispatcher_leaves_jobs_queued_when_the_project_is_full(W, no_in_process_execution, worker_env, monkeypatch,
+                                                                 in_flight, fail_list, expected):
+    for k in ("k2", "k3"):
+        W.svc.submit(W.org, W.svc.projects(W.org)[0]["id"], "u", k)
+    monkeypatch.setenv("FIX_JOB_PROJECT", PROJECT)
+    mod = _fresh_worker_module()
+    cb = FullCodeBuild(in_flight, fail_list)
+    mod.dispatcher = CodeBuildDispatcher(W.svc, PROJECT, codebuild=cb, max_builds=2)
+    monkeypatch.setattr(W.svc, "reap_usage", lambda *a, **k: 0)
+    assert mod.handler({"max_jobs": 5}, None) == {"jobs_dispatched": expected}
+    assert len(cb.calls) == expected
+    jobs = [W.svc.job(W.org, j["id"]) for j in W.svc.jobs(W.org)]
+    assert sum(j["status"] == "queued" for j in jobs) == 3 - expected and all(j["attempts"] <= 1 for j in jobs)
+    assert all(not j["error"] for j in jobs)                      # nobody burned an attempt on a rejected start
+
+
+def test_proxy_connects_through_to_the_next_safe_address(monkeypatch):
+    """Allow path: blocked and unreachable addresses are skipped, the tunnel reaches the first live safe one."""
+    import remediation.egress_proxy as ep
+
+    async def go():
+        async def echo(r, w):
+            w.write(b"pong:" + await r.read(4)); await w.drain(); w.close()
+        up = await asyncio.start_server(echo, "127.0.0.1", 0)
+        port = up.sockets[0].getsockname()[1]
+
+        async def fake_resolve(host, p):
+            return [(None, None, None, "", (ip, p)) for ip in ("169.254.170.2", "127.0.0.2", "127.0.0.1")]
+        monkeypatch.setattr(ep, "_getaddrinfo", fake_resolve)
+        monkeypatch.setattr(ep, "blocked_address", lambda ip: ip.startswith("169.254."))   # loopback stands in for public
+        refused = []
+        real_open = asyncio.open_connection
+        async def open_conn(ip, p):
+            if ip == "127.0.0.2": refused.append(ip); raise ConnectionRefusedError(ip)
+            return await real_open(ip, p)
+        monkeypatch.setattr(ep.asyncio, "open_connection", open_conn)
+        proxy = await asyncio.start_server(lambda r, w: ep.handle(r, w, ["registry.example"], ports=(port,)), "127.0.0.1", 0)
+        r, w = await real_open("127.0.0.1", proxy.sockets[0].getsockname()[1])
+        w.write(f"CONNECT registry.example:{port} HTTP/1.1\r\n\r\n".encode()); await w.drain()
+        status = await r.readuntil(b"\r\n\r\n")
+        w.write(b"ping"); await w.drain()
+        body = await asyncio.wait_for(r.read(100), 5)
+        w.close(); proxy.close(); up.close()
+        return status, body, refused
+    status, body, refused = asyncio.run(go())
+    assert status.startswith(b"HTTP/1.1 200") and body == b"pong:ping" and refused == ["127.0.0.2"]

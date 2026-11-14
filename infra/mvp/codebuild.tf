@@ -6,7 +6,8 @@
 #     up the --internal sandbox network + allowlisting egress proxy, then `remediation.codebuild_job` as uid 10001 runs
 #     the pipeline with a strict DockerSandbox factory and writes the result through the storage ports (DynamoDB).
 # No VPC/NAT: the build container keeps normal egress (ECR, DynamoDB, GitHub clone); the toolchain containers have no
-# route out except the proxy. NOT WIRED YET: the dispatcher function + schedule are a later task (role below).
+# route out except the proxy. NOT WIRED YET: the dispatcher function + schedule are a later task (role below); it
+# must set FIX_JOB_PROJECT = aws_codebuild_project.fix_job.name and FIX_JOB_MAX_BUILDS = var.fix_job_concurrency.
 #
 # Images (push BEFORE the first build; the project itself can be created without them):
 #   docker build -f docker/Dockerfile.codebuild -t <fix_job_runner_repository_url>:<tag> . && docker push ...
@@ -75,12 +76,10 @@ resource "aws_iam_role" "fix_job" {
 }
 
 locals {
-  # build_service under PROFILE=prod reads only the identity-hash salt; the GitHub token only with SCM=github
-  # (checkout's clone header). Not the session key, OIDC client, origin-verify or webhook secrets.
-  fix_job_secret_arns = concat(
-    [aws_secretsmanager_secret.app["account_identity_salt"].arn],
-    var.enable_github_scm ? ["arn:aws:secretsmanager:${var.region}:${var.account_id}:secret:github_token-??????"] : [],
-  )
+  # build_service under PROFILE=prod reads only the identity-hash salt. Not github_token: execute_job's checkout passes
+  # no token provider (unauthenticated clone of public repos; private-repo checkout is a follow-up that adds it back).
+  # Not the session key, OIDC client, origin-verify or webhook secrets.
+  fix_job_secret_arns = [aws_secretsmanager_secret.app["account_identity_salt"].arn]
 }
 
 data "aws_iam_policy_document" "fix_job" {
@@ -215,8 +214,13 @@ data "aws_iam_policy_document" "dispatcher" {
     resources = [aws_secretsmanager_secret.app["account_identity_salt"].arn]
   }
   statement {
-    sid       = "StartFixJob" # this one project only; no BatchGetBuilds/StopBuild/UpdateProject, no env-type override
+    sid       = "StartFixJob" # this one project only; no StopBuild/UpdateProject
     actions   = ["codebuild:StartBuild"]
+    resources = [aws_codebuild_project.fix_job.arn]
+  }
+  statement {
+    sid       = "FixJobCapacity" # in-flight builds vs FIX_JOB_MAX_BUILDS before claiming (dispatcher.capacity)
+    actions   = ["codebuild:ListBuildsForProject", "codebuild:BatchGetBuilds"]
     resources = [aws_codebuild_project.fix_job.arn]
   }
   statement {
