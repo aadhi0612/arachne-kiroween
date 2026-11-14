@@ -112,9 +112,17 @@ The dependencies include psycopg-binary, cryptography and cffi (C extensions), a
 - **`secrets.tf`:** new `origin_verify` secret (`random_password`, alphanumeric).
 - **`variables.tf` and `outputs.tf`:**
   - New variables: `image_tag` (required, no default), `arachne_env`, `lambda_memory_mb`, `api_throttle_rate`, `api_throttle_burst`, `enable_github_scm`.
-  - New outputs: `mcp_url`, `cloudfront_domain`, `api_gateway_endpoint`, `ecr_repository_url`, `api_function_name`, `dynamodb_tables`.
+  - New outputs: `mcp_url`, `cloudfront_domain`, `ecr_repository_url`, `api_function_name`, `dynamodb_tables`.
 
-**Deviation from the brief:** there is no API Gateway custom domain. The apex can alias only one target, and it has to be CloudFront for the cookie to work. CloudFront uses the ACM cert and reaches the API on its execute-api host, which the origin secret protects.
+**Origin hardening (review finding 1c, Medium):** the default execute-api endpoint is now disabled (`disable_execute_api_endpoint = true`). Before, a direct caller with no secret still invoked the Lambda and used up the shared stage throttle. API Gateway is now served on a **regional** custom domain named `var.domain_name`, the apex. It reuses the existing apex ACM cert from `dns.tf`, which works because the region is us-east-1. No DNS record points at it: the apex still aliases CloudFront.
+
+CloudFront's API origin dials the regional target (`d-xxxx.execute-api…`) directly. The API behaviours now use `Managed-AllViewer`, so the viewer Host (the apex) is forwarded. CloudFront uses that Host for the origin's SNI and cert match, as the AWS docs describe. The `api_gateway_endpoint` output is removed.
+
+- **Residual risk:** the regional target is still an internet endpoint. Anyone who learns the `d-xxxx` hostname and sends SNI/Host set to the apex reaches API Gateway. The endpoint is unpublished, not network-blocked. The Lambda's `x-origin-verify` check stays as defense in depth.
+- **Fully closing it:** that needs a REST API with a resource policy or WAF.
+- **Untested:** none of this has been checked live.
+
+**Low finding 2:** the tenant `GetSecretValue` grant is narrowed to `remediation/tenants/*/github_webhook-??????`, the only purpose the code reads. The tenant segment has to stay a wildcard because tenants are created at runtime.
 
 **Lambda env:**
 - `PROFILE=prod`, `REMEDIATION_STORE=dynamodb`, `ARACHNE_ENV`, `SECRET_PROVIDER=aws`.
@@ -160,4 +168,4 @@ The dependencies include psycopg-binary, cryptography and cffi (C extensions), a
 - **Registry URL.** `REGISTRY_URL` defaults to `http://mirror:4873`, which does not exist on AWS. Scans and jobs that need registry metadata will fail until it points at a real registry or mirror. It is not set in Terraform because the right value is an owner decision.
 - **Blob store not wired.** `BLOB_BUCKET` and `BLOB_KMS_KEY_ID` are unset, so job results too large for an item dead-letter (`OversizedResult`). The S3 bucket, CMK and S3/KMS grants are a follow-up.
 - **No alarms.** No CloudWatch alarms or access logs on the API or CloudFront yet. These are cost-conscious omissions.
-- **Duplicate UI files.** `/` and `/static/app.css` are served from Amplify, while FastAPI still has its own copies at the same paths, which is only reachable through the execute-api host. Both come from the same files in the repo.
+- **Duplicate UI files.** `/` and `/static/app.css` are served from Amplify, while FastAPI still has its own copies at the same paths, which is only reachable by going around CloudFront to the regional API Gateway target. Both come from the same files in the repo.
