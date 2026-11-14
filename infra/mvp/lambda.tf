@@ -158,6 +158,9 @@ resource "aws_lambda_function" "api" {
 
       LLM_PROVIDER = "mock"
       SCM          = var.enable_github_scm ? "github" : "local"
+      # GitHubGuard: writes only to this one repo; GITHUB_LIVE_WRITES=1 turns dry-run off (demo: real PRs)
+      GITHUB_ALLOWED_REPO = "aadhi0612/vulnerabilities"
+      GITHUB_LIVE_WRITES  = var.enable_github_scm ? "1" : "0"
     }
   }
 
