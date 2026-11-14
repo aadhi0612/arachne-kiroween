@@ -1,5 +1,7 @@
 # Amplify Hosting for the static UI only (public page, /app shell, /static/app.css), decoupled from FastAPI.
-# No build tool: the build just copies the three files into the layout the pages already reference by absolute path.
+# No build tool: the build copies the two pages and the whole static/ tree (app.css, landing.css, arachne3d.js,
+# vendor/three/*) into the layout the pages reference by absolute path. The repo-root amplify.yml mirrors this spec and
+# takes precedence on a push, so the two must stay in step.
 # Served to users only through CloudFront on var.domain_name (cloudfront.tf), which sends /api, /auth, /v1, /mcp,
 # /webhooks, /.well-known, /healthz, /readyz and /app (FastAPI's session-gated shell) to the API Lambda. On Amplify's
 # own *.amplifyapp.com host the pages' same-origin API calls still 404: use the site URL.
@@ -32,7 +34,7 @@ resource "aws_amplify_app" "ui" {
             - rm -rf dist && mkdir -p dist/app dist/static
             - cp ${local.ui_src}/public/index.html dist/index.html
             - cp ${local.ui_src}/app/index.html dist/app/index.html
-            - cp ${local.ui_src}/static/app.css dist/static/app.css
+            - cp -R ${local.ui_src}/static/. dist/static/
       artifacts:
         baseDirectory: dist
         files:
