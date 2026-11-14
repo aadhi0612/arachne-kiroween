@@ -1,0 +1,233 @@
+# Fix jobs run in CodeBuild, one build per job (spec 4.3; Appendix C: never in Lambda, which cannot restrict which
+# package registries a job reaches). Flow:
+#   dispatcher Lambda (remediation.lambda_worker -> remediation.dispatcher): reap, claim a job under a fresh lease
+#     owner, codebuild:StartBuild with TENANT_ID / JOB_ID / LEASE_OWNER overrides, return. It never runs the job.
+#   this project (docker/Dockerfile.codebuild, buildspec/fix-job.yml): privileged build, starts its own dockerd, brings
+#     up the --internal sandbox network + allowlisting egress proxy, then `remediation.codebuild_job` as uid 10001 runs
+#     the pipeline with a strict DockerSandbox factory and writes the result through the storage ports (DynamoDB).
+# No VPC/NAT: the build container keeps normal egress (ECR, DynamoDB, GitHub clone); the toolchain containers have no
+# route out except the proxy. NOT WIRED YET: the dispatcher function + schedule are a later task (role below).
+#
+# Images (push BEFORE the first build; the project itself can be created without them):
+#   docker build -f docker/Dockerfile.codebuild -t <fix_job_runner_repository_url>:<tag> . && docker push ...
+#   for t in python-node go maven rust php ruby dotnet meteor; do
+#     docker build -f docker/toolchains/$t.Dockerfile -t <toolchains_repository_url>:$t-<toolchain_tag> docker/toolchains
+#     docker push <toolchains_repository_url>:$t-<toolchain_tag>; done
+
+locals {
+  fix_job_project = "${local.p}-fix-job"
+  job_image_tag   = coalesce(var.job_image_tag, var.image_tag)
+}
+
+############ Image registries ############
+resource "aws_ecr_repository" "job_runner" {
+  name                 = "${local.p}-job-runner"
+  image_tag_mutability = "MUTABLE" # MVP convenience, as the app repo
+  image_scanning_configuration { scan_on_push = true }
+}
+
+resource "aws_ecr_repository" "toolchains" {
+  name                 = "${local.p}-toolchains"
+  image_tag_mutability = "MUTABLE"
+  image_scanning_configuration { scan_on_push = true }
+}
+
+resource "aws_ecr_lifecycle_policy" "job_images" {
+  for_each   = { runner = aws_ecr_repository.job_runner.name, toolchains = aws_ecr_repository.toolchains.name }
+  repository = each.value
+  policy = jsonencode({ rules = [{
+    rulePriority = 1, description = "keep last 30 images (8 toolchains per release)"
+    selection    = { tagStatus = "any", countType = "imageCountMoreThan", countNumber = 30 }
+    action       = { type = "expire" }
+  }] })
+}
+
+############ Logs ############
+resource "aws_cloudwatch_log_group" "fix_job" {
+  name              = "/aws/codebuild/${local.fix_job_project}"
+  retention_in_days = 14
+}
+
+resource "aws_cloudwatch_log_group" "dispatcher" {
+  name              = "/aws/lambda/${local.p}-dispatcher"
+  retention_in_days = 14
+}
+
+############ IAM: the fix-job build ############
+data "aws_iam_policy_document" "codebuild_assume" {
+  statement {
+    actions = ["sts:AssumeRole"]
+    principals {
+      type        = "Service"
+      identifiers = ["codebuild.amazonaws.com"]
+    }
+    condition { # confused deputy: only builds of this account's fix-job project
+      test     = "StringEquals"
+      variable = "aws:SourceArn"
+      values   = ["arn:aws:codebuild:${var.region}:${var.account_id}:project/${local.fix_job_project}"]
+    }
+  }
+}
+
+resource "aws_iam_role" "fix_job" {
+  name               = "${local.p}-fix-job"
+  assume_role_policy = data.aws_iam_policy_document.codebuild_assume.json
+}
+
+locals {
+  # build_service under PROFILE=prod reads only the identity-hash salt; the GitHub token only with SCM=github
+  # (checkout's clone header). Not the session key, OIDC client, origin-verify or webhook secrets.
+  fix_job_secret_arns = concat(
+    [aws_secretsmanager_secret.app["account_identity_salt"].arn],
+    var.enable_github_scm ? ["arn:aws:secretsmanager:${var.region}:${var.account_id}:secret:github_token-??????"] : [],
+  )
+}
+
+data "aws_iam_policy_document" "fix_job" {
+  # The job's own storage-port calls: job get/heartbeat/complete/fail/event, project read, approvals insert, usage
+  # settle (ledger), all through store/dynamo_items.py's GetItem/Query/Put/Update/Delete + transactions. Same table
+  # set and actions as the API role (one shared table design; tenant isolation is the app's scopes, see report).
+  statement {
+    sid = "AppTables"
+    actions = [
+      "dynamodb:GetItem",
+      "dynamodb:Query",
+      "dynamodb:PutItem",
+      "dynamodb:UpdateItem",
+      "dynamodb:DeleteItem",
+      "dynamodb:ConditionCheckItem",
+    ]
+    resources = concat(local.table_arns, [for a in local.table_arns : "${a}/index/*"])
+  }
+  statement {
+    sid       = "AppSecrets"
+    actions   = ["secretsmanager:GetSecretValue"]
+    resources = local.fix_job_secret_arns
+  }
+  statement {
+    sid       = "EcrToken" # GetAuthorizationToken has no resource-level permissions
+    actions   = ["ecr:GetAuthorizationToken"]
+    resources = ["*"]
+  }
+  statement {
+    sid       = "EcrPull" # the build image (service-role pull) and the toolchain images (in-build docker pull)
+    actions   = ["ecr:BatchGetImage", "ecr:GetDownloadUrlForLayer", "ecr:BatchCheckLayerAvailability"]
+    resources = [aws_ecr_repository.job_runner.arn, aws_ecr_repository.toolchains.arn]
+  }
+  statement {
+    sid       = "Logs"
+    actions   = ["logs:CreateLogStream", "logs:PutLogEvents"]
+    resources = ["${aws_cloudwatch_log_group.fix_job.arn}:log-stream:*"]
+  }
+}
+
+resource "aws_iam_role_policy" "fix_job" {
+  name   = "fix-job"
+  role   = aws_iam_role.fix_job.id
+  policy = data.aws_iam_policy_document.fix_job.json
+}
+
+############ The project ############
+resource "aws_codebuild_project" "fix_job" {
+  name          = local.fix_job_project
+  description   = "One remediation fix job per build (DockerSandbox + allowlisting egress proxy)"
+  service_role  = aws_iam_role.fix_job.arn
+  build_timeout = 40 # minutes; the pipeline's own wall-clock budget is 30
+  # Shorter than the dispatcher's 15-minute claim lease: a build still queued when the lease would expire is dropped
+  # by CodeBuild instead of starting after the reaper has requeued (and maybe re-dispatched) the job. A late build
+  # would be a no-op anyway (codebuild_job checks it still holds the lease).
+  queued_timeout         = 10
+  concurrent_build_limit = var.fix_job_concurrency
+
+  source {
+    type      = "NO_SOURCE"
+    buildspec = file("${path.module}/buildspec/fix-job.yml")
+  }
+
+  artifacts { type = "NO_ARTIFACTS" }
+
+  environment {
+    type                        = "LINUX_CONTAINER"
+    compute_type                = var.fix_job_compute_type
+    image                       = "${aws_ecr_repository.job_runner.repository_url}:${local.job_image_tag}"
+    image_pull_credentials_type = "SERVICE_ROLE"
+    privileged_mode             = true # the build runs its own dockerd for the sandbox containers
+
+    dynamic "environment_variable" {
+      for_each = {
+        PROFILE              = "prod"
+        LOG_LEVEL            = "INFO"
+        REMEDIATION_STORE    = "dynamodb"
+        ARACHNE_ENV          = var.arachne_env
+        SECRET_PROVIDER      = "aws"
+        ACCOUNT_SALT_SECRET  = local.secret_name.account_identity_salt
+        BILLING_PROVIDER     = "none"
+        LLM_PROVIDER         = "mock"
+        SCM                  = var.enable_github_scm ? "github" : "local"
+        JOB_SANDBOX          = "docker" # mandatory: remediation.codebuild_job exits 2 without it (no local fallback)
+        TOOLCHAIN_IMAGE_REPO = aws_ecr_repository.toolchains.repository_url
+        TOOLCHAIN_TAG        = var.toolchain_tag
+        SANDBOX_NETWORK      = "remediation-sandbox"
+        SANDBOX_PROXY_URL    = "http://egress-proxy:3128"
+        JOB_REGISTRIES       = "public"
+        LEASE_SECONDS        = "300"
+      }
+      content {
+        name  = environment_variable.key
+        value = environment_variable.value
+      }
+    }
+  }
+
+  logs_config {
+    cloudwatch_logs {
+      group_name = aws_cloudwatch_log_group.fix_job.name
+    }
+    s3_logs { status = "DISABLED" }
+  }
+
+  depends_on = [aws_iam_role_policy.fix_job]
+}
+
+############ IAM: the dispatcher Lambda (function + schedule: later task) ############
+resource "aws_iam_role" "dispatcher" {
+  name               = "${local.p}-dispatcher"
+  assume_role_policy = data.aws_iam_policy_document.lambda_assume.json
+}
+
+data "aws_iam_policy_document" "dispatcher" {
+  # reap (job leases, usage reservations, billing sweep) and claim: the queue, ledger and billing items
+  statement {
+    sid = "AppTables"
+    actions = [
+      "dynamodb:GetItem",
+      "dynamodb:Query",
+      "dynamodb:PutItem",
+      "dynamodb:UpdateItem",
+      "dynamodb:DeleteItem",
+      "dynamodb:ConditionCheckItem",
+    ]
+    resources = concat(local.table_arns, [for a in local.table_arns : "${a}/index/*"])
+  }
+  statement {
+    sid       = "AppSecrets"
+    actions   = ["secretsmanager:GetSecretValue"]
+    resources = [aws_secretsmanager_secret.app["account_identity_salt"].arn]
+  }
+  statement {
+    sid       = "StartFixJob" # this one project only; no BatchGetBuilds/StopBuild/UpdateProject, no env-type override
+    actions   = ["codebuild:StartBuild"]
+    resources = [aws_codebuild_project.fix_job.arn]
+  }
+  statement {
+    sid       = "Logs"
+    actions   = ["logs:CreateLogStream", "logs:PutLogEvents"]
+    resources = ["${aws_cloudwatch_log_group.dispatcher.arn}:log-stream:*"]
+  }
+}
+
+resource "aws_iam_role_policy" "dispatcher" {
+  name   = "dispatcher"
+  role   = aws_iam_role.dispatcher.id
+  policy = data.aws_iam_policy_document.dispatcher.json
+}

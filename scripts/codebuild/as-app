@@ -1,0 +1,5 @@
+#!/bin/sh
+# Run a command as the unprivileged `app` user (uid 10001, the toolchain images' runner uid) inside the CodeBuild
+# fix-job build, keeping the build's environment (job ids, AWS_CONTAINER_CREDENTIALS_RELATIVE_URI, config) but with
+# its own HOME and docker client config. `app` is in the `docker` group: it drives the build's own dockerd.
+exec setpriv --reuid=app --regid=app --init-groups env HOME=/tmp/app-home DOCKER_CONFIG=/tmp/app-home/.docker "$@"

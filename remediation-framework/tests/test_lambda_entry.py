@@ -230,17 +230,18 @@ def test_prod_refuses_to_start_without_the_origin_secret(deploy_env, monkeypatch
 
 
 def test_worker_entrypoint_runs_one_discrete_pass(deploy_env, monkeypatch):
+    """The worker Lambda reaps and dispatches to CodeBuild; it never runs a job (tests/test_codebuild_dispatch.py)."""
+    monkeypatch.setenv("FIX_JOB_PROJECT", "arachne-mvp-fix-job")
     mod = _fresh("remediation.lambda_worker")
     reaps = []
-    monkeypatch.setattr(mod.worker.svc, "reap_usage", lambda *a, **k: reaps.append(1) or 0)
-    assert mod.handler({}, Ctx()) == {"jobs_run": 0}          # empty queue: reapers still ran, nothing claimed
-    assert mod.handler({"max_jobs": 5}, Ctx()) == {"jobs_run": 0}
-    assert len(reaps) == 2                                     # usage reap (+ billing sweep) on every invocation
-    assert mod.worker.id.startswith("lambda-")
-    claimed = []
-    monkeypatch.setattr(mod.worker, "run_once", lambda: claimed.append(1) or True)
-    assert mod.handler({"max_jobs": 3}, Ctx()) == {"jobs_run": 3}
-    assert mod.handler({"max_jobs": 3}, Ctx(remaining_ms=1_000)) == {"jobs_run": 0}   # no time left for a job
+    monkeypatch.setattr(mod.dispatcher.svc, "reap_usage", lambda *a, **k: reaps.append(1) or 0)
+    assert mod.handler({}, Ctx()) == {"jobs_dispatched": 0}     # empty queue: reapers still ran, nothing claimed
+    assert mod.handler({"max_jobs": 5}, Ctx()) == {"jobs_dispatched": 0}
+    assert len(reaps) == 2                                       # usage reap (+ billing sweep) on every invocation
+    sent = []
+    monkeypatch.setattr(mod.dispatcher, "dispatch_one", lambda: sent.append(1) or "dispatched")
+    assert mod.handler({"max_jobs": 3}, Ctx()) == {"jobs_dispatched": 3}
+    assert mod.handler({"max_jobs": 3}, Ctx(remaining_ms=1_000)) == {"jobs_dispatched": 0}   # no time left
 
 
 @pytest.mark.needs_docker

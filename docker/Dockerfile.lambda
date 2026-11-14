@@ -1,7 +1,7 @@
 # Lambda container image (infra/mvp/lambda.tf). One image, two entrypoints:
 #   remediation.lambda_entry.handler   API Gateway HTTP API -> Workbench API/UI + MCP (the default CMD)
-#   remediation.lambda_worker.handler  one worker pass for a scheduled/queue-triggered function (command override;
-#                                      not wired yet)
+#   remediation.lambda_worker.handler  reap + dispatch fix jobs to CodeBuild for a scheduled function (command
+#                                      override; not wired yet). Jobs never execute in Lambda: see Dockerfile.codebuild
 # AWS's Python base image (Amazon Linux 2023) carries the Lambda runtime interface client and the local emulator.
 # Container image rather than zip+layer: psycopg-binary/cryptography/cffi wheels plus node/npm/git for the job
 # pipeline are well past the 250 MB unzipped zip limit, and the image builds the same way as docker/Dockerfile.
