@@ -7,6 +7,12 @@ set -e
 NET=remediation-sandbox; PROXY=egress-proxy
 PROXY_IMAGE=${PROXY_IMAGE:-python:3.13-slim-bookworm}
 PROXY_SRC=${PROXY_SRC:-$(cd "$(dirname "$0")/.." && pwd)/remediation-framework/src}
+# ALLOW is matched EXACTLY (egress_proxy.host_allowed): list every host a registry redirects to.
+# github.com / codeload.github.com: git dependencies (npm, Go without GOPROXY, Cargo, Bundler). api.github.com stays:
+# Composer's dist URLs for GitHub-hosted packages are https://api.github.com/repos/<o>/<r>/zipball/<ref> (redirect to
+# codeload). Accepted residual risk (codebuild-review.md Finding 2): any allowed host with a write API (git push,
+# npm/crates/rubygems/NuGet publish, the GitHub API) can carry the work tree out for a script holding its own token;
+# a hostname allowlist cannot prevent that.
 ALLOW=${ALLOW:-repo1.maven.org,repo.maven.apache.org,crates.io,static.crates.io,index.crates.io,packagist.org,repo.packagist.org,github.com,api.github.com,codeload.github.com,rubygems.org,index.rubygems.org,api.nuget.org,nuget.org,registry.npmjs.org,proxy.golang.org,sum.golang.org,pypi.org,files.pythonhosted.org,packages.meteor.com,warehouse.meteor.com,static-meteor.netdna-ssl.com}
 case "$1" in
 up)

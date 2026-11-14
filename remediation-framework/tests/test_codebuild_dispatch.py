@@ -13,6 +13,7 @@ that runs the argv locally, so the pipeline's real gates still execute).
 from __future__ import annotations
 
 import asyncio
+import json
 import base64
 import importlib
 import logging
@@ -426,3 +427,209 @@ def test_proxy_connects_through_to_the_next_safe_address(monkeypatch):
         return status, body, refused
     status, body, refused = asyncio.run(go())
     assert status.startswith(b"HTTP/1.1 200") and body == b"pong:ping" and refused == ["127.0.0.2"]
+
+
+# ---- fix round (codebuild-review.md) -------------------------------------------------------------------------------
+@pytest.mark.parametrize("override", [{"SANDBOX_NETWORK": "bridge"}, {"SANDBOX_NETWORK": "host"},
+                                      {"SANDBOX_PROXY_URL": "http://evil.example:3128"},
+                                      {"SANDBOX_PROXY_URL": "http://egress-proxy:3128@evil"}])
+def test_sandbox_network_and_proxy_are_pinned(override):
+    """Finding 3: a StartBuild env override cannot move gate containers onto a routable network or another proxy."""
+    with pytest.raises(SandboxConfigError):
+        factory_from_env({**SANDBOX_ENV, **override})
+    env = {"TENANT_ID": str(uuid.uuid4()), "JOB_ID": str(uuid.uuid4()), "LEASE_OWNER": "codebuild-abc", **SANDBOX_ENV,
+           **override}
+    def build(env): raise AssertionError("store opened with an unpinned sandbox network/proxy")
+    assert codebuild_job.main(env=env, build=build, getuid=lambda: 10001, argv=[]) == 2
+
+
+# Finding 1b: the checkout root is the trust boundary for symlinks, inbound and outbound.
+def test_safe_copytree_drops_symlinks_that_leave_the_tree(tmp_path):
+    # Link targets are small dedicated dirs, never / or an ancestor: a regression that dereferences links must fail
+    # this test, not copy the filesystem into /tmp.
+    outside = tmp_path / "outside"; outside.mkdir(); (outside / "f").write_text("host")
+    src = tmp_path / "src"; src.mkdir()
+    (src / "a.txt").write_text("a")
+    (src / "inner").symlink_to("a.txt")                       # stays inside: kept, as a symlink
+    (src / "hostname").symlink_to("/etc/hostname")            # absolute, outside
+    (src / "etc").symlink_to(outside)                         # directory, outside
+    (src / "up").symlink_to("../outside")                     # relative, outside
+    (src / "chain").symlink_to("hostname")                    # inside link to an outside link
+    dropped = pipeline.safe_copytree(src, tmp_path / "dst")
+    dst = tmp_path / "dst"
+    assert sorted(dropped) == ["chain", "etc", "hostname", "up"]
+    assert (dst / "inner").is_symlink() and (dst / "inner").read_text() == "a"
+    assert not any(p.is_file() and not p.is_symlink() and p.name in ("hostname", "chain") for p in dst.iterdir())
+
+
+def test_diff_never_reads_through_a_symlink(tmp_path):
+    secret = tmp_path / "secret.txt"; secret.write_text("TOPSECRET-diff\n")
+    a, b = tmp_path / "a", tmp_path / "b"; a.mkdir(); b.mkdir()
+    (a / "x.txt").write_text("1\n"); (b / "x.txt").write_text("2\n")
+    (b / "leak.txt").symlink_to(secret)                       # planted by a sandboxed step
+    outside = tmp_path / "outside"; outside.mkdir(); (outside / "s.txt").write_text("TOPSECRET-dir\n")
+    (b / "d").symlink_to(outside)                             # dir symlink: rglob must not walk it, reads must not follow
+    d = pipeline._diff(a, b)
+    assert "TOPSECRET" not in d and "leak.txt" not in d and "b/x.txt" in d
+    assert pipeline._changed_files(a, b) == ["x.txt"]
+
+
+@pytest.fixture
+def symlinked_project(W, tmp_path):
+    """A copy of py-yamlish carrying symlinks to a host file outside the repo (and /etc/hostname)."""
+    import shutil
+    secret = tmp_path / "host-secret.txt"; secret.write_text("TOPSECRET-host-file\n")
+    repo = tmp_path / "evil-repo"
+    shutil.copytree(REPOS / "py-yamlish", repo)
+    (repo / "notes.txt").symlink_to(secret)
+    (repo / "hostname.txt").symlink_to("/etc/hostname")
+    hostdir = tmp_path / "hostdir"; hostdir.mkdir(); (hostdir / "k.txt").write_text("TOPSECRET-host-dir\n")
+    (repo / "hostdir").symlink_to(hostdir)
+    pid = W.svc.add_project(W.org, "test", "evil", "org/evil", str(repo))
+    jid, _ = W.svc.submit(W.org, pid, "u", "evil-" + uuid.uuid4().hex[:6])
+    return SimpleNamespace(jid=jid, secret="TOPSECRET-host-file")
+
+
+def test_host_files_never_reach_the_work_tree_or_the_stored_result(W, symlinked_project, docker_recorder, monkeypatch):
+    hostname = Path("/etc/hostname").read_text().strip() if Path("/etc/hostname").exists() else None
+    seen_trees = []
+    real_run = DockerSandbox.run
+    def run(self, argv, cwd, env=None, timeout=None):
+        work = Path(cwd)
+        for p in work.rglob("*"):                             # what the gate container would see
+            if p.is_file() and not p.is_symlink() and "TOPSECRET" in p.read_text(errors="ignore"):
+                seen_trees.append(str(p))
+        if not (work / "planted.txt").exists():               # a sandboxed step plants an outbound symlink
+            (work / "planted.txt").symlink_to("/etc/hostname")
+            (work / "planted2.txt").symlink_to(work.parent.parent / "host-secret.txt")
+        return real_run(self, argv, cwd, env, timeout)
+    monkeypatch.setattr(DockerSandbox, "run", run)
+    cb = FakeCodeBuild()
+    d = CodeBuildDispatcher(W.svc, PROJECT, codebuild=cb)
+    W.q.claim("someone-else", 600)                            # W's original job: not this test's
+    d.dispatch_one()
+    env = {**env_of(cb.calls[0]), **SANDBOX_ENV}
+    assert env["JOB_ID"] == symlinked_project.jid
+    assert codebuild_job.main(env=env, build=lambda e: W.svc, getuid=lambda: 10001, argv=[], allow_local_path=True) == 0
+    j = W.svc.job(W.org, symlinked_project.jid)
+    stored = json.dumps(j["result"])
+    assert j["status"] == "done" and not seen_trees
+    assert "TOPSECRET" not in stored and "planted" not in stored and "notes.txt" not in j["result"]["diff"]
+    if hostname:
+        assert hostname not in j["result"]["diff"] and hostname not in json.dumps(j["result"].get("changed_files", {}))
+
+
+# Finding 1 stop-gap: every store call the build makes is inside the narrowed fix-job policy, and the policy grants
+# nothing the build does not use. A small evaluator of the Terraform statements (Allow only, StringLike = fnmatch);
+# it is NOT the AWS policy simulator (dynamodb:LeadingKeys wildcard support stays UNVERIFIED until simulated).
+def _fix_job_table_policy() -> list[dict]:
+    tf = (INFRA / "codebuild.tf").read_text()
+    block = tf[tf.index("# FIX_JOB_TABLE_ACTIONS_BEGIN"):tf.index("# FIX_JOB_TABLE_ACTIONS_END")]
+    out = []
+    for st in block.split("statement {")[1:]:
+        out.append({"table": re.search(r'aws_dynamodb_table\.app\["(\w+)"\]', st).group(1),
+                    "actions": set(re.findall(r'"dynamodb:(\w+)"', re.search(r"actions\s*=\s*\[(.*?)\]", st, re.S).group(1))),
+                    "leading": re.search(r'variable = "dynamodb:LeadingKeys"\s*values\s*=\s*\[(.*?)\]', st, re.S).group(1),
+                    "index": "/index/" in st})
+        out[-1]["leading"] = re.findall(r'"([^"]+)"', out[-1]["leading"])
+    return out
+
+
+@pytest.fixture
+def metered(store, mirror, tmp_path, monkeypatch):
+    """A metered Service on a recording memory store (so the usage settle / release paths run)."""
+    from remediation.metering.entitlements import Entitlements
+    from remediation.store.items import Check, Delete, Put, Update
+    from remediation.store.memory_items import MemoryItemStore
+    from remediation.store.scopes import PersonScope
+    from store_contract import ItemHooks
+    rec, on = [], [False]
+    kinds = {Put: "PutItem", Update: "UpdateItem", Delete: "DeleteItem", Check: "ConditionCheckItem"}
+
+    class Rec(MemoryItemStore):
+        def get(self, key, consistent=True):
+            if on[0]: rec.append(("GetItem", key.table, key.pk, None))
+            return super().get(key, consistent)
+        def transact_get(self, ks):
+            if on[0]: rec.extend(("GetItem", k.table, k.pk, None) for k in ks)
+            return super().transact_get(ks)
+        def query(self, table, pk, **kw):
+            if on[0]: rec.append(("Query", table, pk, kw.get("index")))
+            return super().query(table, pk, **kw)
+        def write(self, a):
+            if on[0]: rec.append((kinds[type(a)], a.key.table, a.key.pk, None))
+            return super().write(a)
+        def transact(self, actions, token=None):
+            if on[0]: rec.extend((kinds[type(a)], a.key.table, a.key.pk, None) for a in actions)
+            return super().transact(actions, token)
+    monkeypatch.setenv("PROFILE", "test")
+    items = Rec()
+    ports = open_store("memory", salt=SALT, backoff_base=0, items=items)
+    ItemHooks("memory", ports).seed_plans()
+    svc = Service(ports, store, MirrorMetaClient(mirror.url), mirror.url, KB, MockLLM(), LocalSCM(tmp_path / "scm"),
+                  workspace_root=str(tmp_path), entitlements=Entitlements(ports))
+    a = Acc(ports).sign_in("github", "1", "m@example.com", True, "M")
+    t = ports.bind(PersonScope(a.id)).sessions.principal(a.id, None).tenant
+    pid = svc.add_project(t, "test", "py-yamlish", "org/py-yamlish", str(REPOS / "py-yamlish"), account_id=a.id)
+    return SimpleNamespace(svc=svc, items=items, rec=rec, on=on, t=t, pid=pid, aid=a.id)
+
+
+def test_build_store_calls_fit_the_fix_job_policy(metered, docker_recorder, monkeypatch):
+    from remediation.store import keys as K
+    from remediation.store.items import Set, Update
+    M = metered
+    def build_once(key, label):
+        jid, _ = M.svc.submit(M.t, M.pid, "u", key, account_id=M.aid)
+        cb = FakeCodeBuild(); CodeBuildDispatcher(M.svc, PROJECT, codebuild=cb).dispatch_one()
+        M.on[0] = True
+        codebuild_job.main(env={**env_of(cb.calls[0]), **SANDBOX_ENV}, build=lambda e: M.svc, getuid=lambda: 10001,
+                           argv=[], allow_local_path=True)
+        M.on[0] = False
+        return jid
+    outcomes = {}
+    outcomes["verified"] = M.svc.job(M.t, build_once("k1", "verified"))["outcome"]
+    real = pipeline._run
+    monkeypatch.setattr(pipeline, "_run", lambda repo, ctx, s, ev, stage: (ev.update(outcome="failed", confidence="none"), ev)[1])
+    outcomes["failed"] = M.svc.job(M.t, build_once("k2", "failed"))["outcome"]
+    monkeypatch.setattr(pipeline, "_run", real)
+    monkeypatch.setattr(Service, "execute_job", lambda self, job, sandbox_factory=None: (_ for _ in ()).throw(ConnectionError("x")))
+    jid = build_once("k3", "crash")
+    for _ in range(2):                                       # retry to dead: q.fail + release_usage on the last one
+        M.items.write(Update(K.job_key(M.t, jid), [Set("run_after", "2000-01-01T00:00:00.000000Z")])) \
+            if M.svc.job(M.t, jid)["status"] == "queued" else None
+        M.items.flush_indexes()
+        cb = FakeCodeBuild(); CodeBuildDispatcher(M.svc, PROJECT, codebuild=cb).dispatch_one()
+        M.on[0] = True
+        codebuild_job.main(env={**env_of(cb.calls[0]), **SANDBOX_ENV}, build=lambda e: M.svc, getuid=lambda: 10001,
+                           argv=[], allow_local_path=True)
+        M.on[0] = False
+    assert outcomes == {"verified": "verified", "failed": "failed"} and M.svc.job(M.t, jid)["status"] == "dead"
+    assert M.rec
+    policy = _fix_job_table_policy()
+    assert {p["table"] for p in policy} == {"main", "ledger"} and not any(p["index"] for p in policy)
+    import fnmatch
+    used = {p["table"]: set() for p in policy}
+    for op, table, pk, index in M.rec:
+        ok = [p for p in policy if p["table"] == table and op in p["actions"] and index is None
+              and any(fnmatch.fnmatchcase(pk, pat) for pat in p["leading"])]
+        assert ok, f"build call outside the fix-job policy: {op} {table} {pk[:12]} index={index}"
+        used[table].add(op)
+    for p in policy:                                          # nothing granted that the build does not use
+        assert p["actions"] == used[p["table"]], (p["table"], p["actions"] - used[p["table"]])
+    for denied in ("A#x", "EMAIL#x", "IDENT#x", "SESS#x", "TOMB#x", "INVTOK#x"):
+        assert not any(fnmatch.fnmatchcase(denied, pat) for p in policy for pat in p["leading"])
+
+
+def test_git_checkout_strips_symlinks_that_leave_the_checkout(W, tmp_path):
+    """git clone keeps symlinks; the checkout (also read by find_affected) must not keep one leading out."""
+    import subprocess
+    origin = tmp_path / "scm" / "org" / "linky"; origin.mkdir(parents=True)
+    (origin / "requirements.txt").write_text("acme-yamlish==1.0.0\n")
+    (origin / "package.json").symlink_to("/etc/hostname")
+    (origin / "ok").symlink_to("requirements.txt")
+    g = ["git", "-C", str(origin), "-c", "user.email=t@e", "-c", "user.name=t"]
+    for argv in (["init", "-q"], ["add", "-A"], ["commit", "-qm", "x"]):
+        subprocess.run(g + argv, check=True, capture_output=True)
+    dest = W.svc.checkout({"repo": "org/linky"}, tmp_path / "co")
+    assert not (dest / "package.json").exists() and not (dest / "package.json").is_symlink()
+    assert (dest / "ok").is_symlink() and (dest / "requirements.txt").is_file()

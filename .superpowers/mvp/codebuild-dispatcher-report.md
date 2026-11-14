@@ -183,3 +183,107 @@ test images afterwards. Docker-in-Docker was not run.
 - **The API Lambda still defaults `REGISTRY_URL` to `http://mirror:4873`.** This predates my change and is not touched
   here. The fix-job build uses `JOB_REGISTRIES=public`.
 - **No CloudWatch alarm on FailedBuilds.** monitoring.tf has no SNS target yet.
+
+## Fix round (codebuild-review.md)
+
+### Finding 1 (stop-gap): narrowed fix-job role. This is the interim state; it is not tenant isolation.
+
+**Tracing method.** I recorded every store call that the build's job path makes, across all paths: verified, failed
+outcome, and crash through retry to dead (which calls `q.fail` plus `release_usage`). I used a metered memory store,
+which runs the same item repositories as the DynamoDB adapter. Result:
+- **main, `T#<tenant>`:** GetItem, PutItem, UpdateItem, ConditionCheckItem. These cover job get, heartbeat, complete,
+  fail and events, project read, approvals insert and the `running` counter.
+- **ledger:** GetItem, PutItem, UpdateItem on `U#E#` (email-key reservations and counters), `U#I#` (identity counters)
+  and `U#P#` (pair counters). The release path needs `U#I#` and `U#P#`, so the brief's `T#*` + `U#E#*` alone would
+  break a usage release.
+- **Not used:** no Query, no index, no DeleteItem, and no audit, billing or advisories table. VulnStore is loaded from
+  the KB on disk.
+
+**New role.** Statement `JobTenantItems` covers `main` only, with `ForAllValues:StringLike dynamodb:LeadingKeys =
+["T#*"]`. Statement `JobUsageLedger` covers `ledger` only, with `["U#E#*","U#I#*","U#P#*"]` and only GetItem, PutItem
+and UpdateItem. The A#, EMAIL#, IDENT#, SESS#, TOMB#, INVTOK# and PAT# partitions are excluded.
+
+**Test.** `test_build_store_calls_fit_the_fix_job_policy` parses these statements out of `codebuild.tf` and checks
+both directions:
+- every recorded call is allowed by them;
+- every granted action is used, so the grant cannot creep wider unnoticed.
+
+**Caveat.** The test uses a small fnmatch evaluator, **not** the AWS policy simulator. Whether `dynamodb:LeadingKeys`
+honours `StringLike` wildcards is still UNVERIFIED (spec 3.2), and I made no AWS call. Run
+`iam simulate-custom-policy` before relying on it.
+
+**Identity salt (kept).** The job path never hashes anything: settles use the job's stored `email_key`. But
+`build_service` refuses to start in prod without the salt, so it is load-bearing for bootstrap only. Dropping it needs
+a bootstrap mode whose store refuses to hash; that is left as a follow-up.
+
+**Accepted interim state.**
+- This is still ONE role for every tenant. A compromised build can read and write any tenant's `T#` data and any
+  person's usage ledger.
+- It can no longer reach sessions, identities, accounts, audit or billing.
+- **Ruling 31 blocks a real multi-tenant launch** until the full fix exists: the dispatcher mints per-job,
+  tenant-scoped credentials (review Option B).
+
+### Finding 1b: symlinks (fixed)
+
+The checkout root is now the trust boundary. All of this is in `pipeline.py`:
+- **`inside()`** checks a path's realpath against the root.
+- **`strip_escaping_symlinks()`** removes every symlink whose target leaves the root. It decides for all links first,
+  so a link to an escaping link cannot survive because of walk order.
+- **`safe_copytree()`** copies with `symlinks=True`, so links are never dereferenced into host content, then strips
+  the escaping ones. It is used for both orig and work copies and for `local_path`.
+- **`git clone`** is followed by a strip in `checkout`, which also covers `find_affected` on the API.
+- **The diff side** (`_files`, `_diff`, `changed_files`) reads only regular, non-symlink files inside the root, so a
+  symlink planted by a sandboxed step is never followed.
+
+**Tests:**
+- copytree drops absolute, directory, relative and chained escaping links and keeps internal ones;
+- the diff ignores planted links;
+- git checkout strips a link to `/etc/hostname`;
+- **end to end:** a repo has links to a host file and to `/etc/hostname`, and a gate plants more links mid-run. No host
+  content appears in any tree a gate container sees, or in the stored result (diff, changed_files, the whole result
+  JSON).
+
+**Residual.**
+- Ecosystem parsers (lockfile, junit and pom reads) can still follow a link planted mid-run.
+- What they produce is structured fields (names and versions) or parse errors without content, and none of it is
+  stored verbatim.
+- Hardening every parser read is a follow-up.
+
+### Finding 2: egress allowlist (partial mitigation)
+
+**Exact-host matching.** `egress_proxy.host_allowed` now matches exactly. `github.com` no longer admits
+`gist.github.com` or `uploads.github.com`, and `nuget.org` no longer admits `www.nuget.org`. The `ALLOW` list already
+names every subdomain explicitly.
+
+**`api.github.com` was kept, deliberately.** Composer's dist URLs for GitHub-hosted packages are
+`https://api.github.com/repos/<o>/<r>/zipball/<ref>`, so removing it would break PHP jobs. Cloning itself does not
+need it.
+
+**Not exfiltration-proof.** Comments in `egress_proxy.py` and `sandbox_net.sh` record this as an accepted residual
+risk: any allowed host with a write API (git push, npm/crates/rubygems/NuGet publish, the GitHub API) can carry the
+work tree out. Closing that needs TLS inspection.
+
+### Finding 3: pinned sandbox settings
+
+`job_sandbox.factory_from_env` now accepts only `SANDBOX_NETWORK=remediation-sandbox` and
+`SANDBOX_PROXY_URL=http://egress-proxy:3128`. It applies this in every profile, because the runner exists only for
+the CodeBuild job. Any other value exits 2 before the store opens; the tests include `bridge`, `host`, another proxy
+host and a userinfo trick.
+
+### Fix-round verification
+
+**Suite:** 2053 passed, 5 skipped (observed). ruff is clean, `bandit -ll` is clean, and `terraform fmt -check` and
+`validate` pass.
+
+**Mutation checks.** Each of these mutations made a test fail:
+- dereferencing copytree;
+- a `_regular` that follows links;
+- no strip after clone;
+- unpinned network;
+- an extra DeleteItem grant;
+- ledger keys narrowed to `U#E#*`;
+- suffix host matching.
+
+**Incident during mutation testing.** The deref mutation dereferenced the test's `../../..` link and filled /tmp's
+inodes. I removed only that test directory. The symlink tests now point their links at small dedicated directories,
+never at `/` or an ancestor, so a future regression fails the test instead of copying the filesystem.
