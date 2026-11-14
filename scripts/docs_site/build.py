@@ -9,10 +9,13 @@ Each page is a body fragment in pages/<slug>.html whose first line is an HTML co
 prev/next links in NAV order. Inside `<pre><code class="lang-x">` and `<pre class="mermaid">` the fragment holds RAW
 text; it is HTML-escaped here, so sources stay readable. No third-party dependency, no network: output is plain files
 that need only /docs/assets/docs.{css,js} and, on pages with diagrams, /static/vendor/mermaid/mermaid.min.js.
+Every asset URL is stamped ?v=<content hash> and every page carries the shared theme bootstrap (one inline <head>
+script, localStorage key `arachne-theme`, same as the landing page and /app), both from api/web_assets.py.
 """
 from __future__ import annotations
 
 import html
+import importlib.util
 import json
 import re
 import sys
@@ -21,6 +24,17 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 PAGES = HERE / "pages"
 OUT = HERE.parents[1] / "remediation-framework" / "src" / "remediation" / "api" / "web" / "docs"
+
+
+def _web_assets():
+    """api/web_assets.py by path (stdlib only): cache-busting stamps + the shared theme script and toggle."""
+    spec = importlib.util.spec_from_file_location("arachne_web_assets", OUT.parent.parent / "web_assets.py")
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+WA = _web_assets()
 
 # (section, [(url path under /docs/, source fragment, sidebar label)])
 NAV: list[tuple[str, list[tuple[str, str, str]]]] = [
@@ -103,13 +117,16 @@ def render(i: int) -> str:
     title = html.escape(meta["title"])
     scripts = ('<script src="/static/vendor/mermaid/mermaid.min.js" defer></script>\n' if mermaid else "") + \
         '<script src="/docs/assets/docs.js" defer></script>'
-    return f"""<!doctype html>
+    page = f"""<!doctype html>
 <html lang="en">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>{title} · Arachne docs</title>
 <meta name="description" content="{html.escape(meta["description"])}">
+<meta name="color-scheme" content="light dark">
+<meta name="theme-color" content="#f4fbfb">
+{WA.THEME_HEAD}
 <link rel="icon" href="/docs/assets/favicon.svg" type="image/svg+xml">
 <link rel="stylesheet" href="/docs/assets/docs.css">
 {scripts}
@@ -124,7 +141,7 @@ def render(i: int) -> str:
   <span class="spacer"></span>
   <a class="top-link" href="/">Home</a>
   <a class="top-link" href="/app">Open app</a>
-  <button class="theme-btn" id="theme-btn" type="button" aria-label="Toggle colour theme">◐</button>
+  {WA.THEME_BUTTON}
 </header>
 <div class="layout">
 {_sidebar(path)}
@@ -141,6 +158,7 @@ def render(i: int) -> str:
 </body>
 </html>
 """
+    return WA.version_refs(page, OUT.parent)
 
 
 def outputs() -> dict[Path, str]:

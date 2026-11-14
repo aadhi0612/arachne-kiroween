@@ -4,8 +4,11 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="theme-color" content="#eef7f6">
+<meta name="color-scheme" content="light dark">
+<meta name="arachne-version" content="4a2d19aecb">
 <title>Arachne — Work mode</title>
-<link rel="stylesheet" href="/static/app.css">
+<script id="theme-init">(function(){var d=document.documentElement,K='arachne-theme',E='arachne-themechange',m=window.matchMedia?window.matchMedia('(prefers-color-scheme: dark)'):null;function g(k){try{return localStorage.getItem(k)}catch(e){return null}}function s(k,v){try{localStorage.setItem(k,v)}catch(e){}}function ok(v){return v==='light'||v==='dark'}var t=g(K);if(!ok(t)){t=g('arachne-docs-theme');if(ok(t))s(K,t);else t=null}if(t)d.setAttribute('data-theme',t);function dark(){var a=d.getAttribute('data-theme');return a?a==='dark':!!(m&&m.matches)}function paint(){var on=dark(),i,b=document.querySelectorAll('[data-theme-toggle]'),c=document.querySelector('meta[name=theme-color]');d.setAttribute('data-scheme',on?'dark':'light');for(i=0;i<b.length;i++)b[i].setAttribute('aria-pressed',on?'true':'false');if(c)c.setAttribute('content',on?'#0a1819':'#eef7f6')}function apply(v,save){if(ok(v))d.setAttribute('data-theme',v);else d.removeAttribute('data-theme');if(save&&ok(v))s(K,v);paint();try{window.dispatchEvent(new CustomEvent(E,{detail:{theme:dark()?'dark':'light'}}))}catch(e){}}window.arachneTheme={isDark:dark,set:function(v){apply(v,true)},toggle:function(){apply(dark()?'light':'dark',true)}};if(m){var f=function(){if(!d.getAttribute('data-theme'))apply(null)};if(m.addEventListener)m.addEventListener('change',f);else if(m.addListener)m.addListener(f)}window.addEventListener('storage',function(e){if(e.key===K&&ok(e.newValue))apply(e.newValue)});document.addEventListener('click',function(e){var x=e.target&&e.target.closest?e.target.closest('[data-theme-toggle]'):null;if(x){e.preventDefault();window.arachneTheme.toggle()}});document.addEventListener('DOMContentLoaded',paint);paint()})();</script>
+<link rel="stylesheet" href="/static/app.css?v=b57e64338d">
 </head>
 <body class="app">
 <header class="bar glass">
@@ -14,6 +17,7 @@
     <nav id="nav" class="tabs" aria-label="Sections"></nav>
     <span class="hlinks"><a href="/docs/" target="_blank" rel="noopener">Docs</a><a href="/">Home</a></span>
     <span id="meter" class="chip glass" title="Fixes used this month"></span>
+    <button type="button" class="theme-toggle" data-theme-toggle aria-pressed="false" aria-label="Dark mode" title="Dark mode"><svg class="ico-moon" viewBox="0 0 24 24" aria-hidden="true"><path d="M20.5 14.2A8.5 8.5 0 1 1 9.8 3.5a7 7 0 0 0 10.7 10.7z"/></svg><svg class="ico-sun" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="4.2"/><path d="M12 2.5v2.2M12 19.3v2.2M4.6 4.6l1.6 1.6M17.8 17.8l1.6 1.6M2.5 12h2.2M19.3 12h2.2M4.6 19.4l1.6-1.6M17.8 6.2l1.6-1.6"/></svg><span class="theme-txt">Dark</span></button>
     <div class="acct">
       <button id="acctBtn" class="acct-btn" type="button" aria-haspopup="true" aria-expanded="false" aria-controls="acctMenu">
         <span class="ava" id="ava" aria-hidden="true">·</span><span id="who"></span><span class="caret" aria-hidden="true"></span><span class="sr">Account menu</span>
@@ -121,6 +125,43 @@ async function guarded(fn) {
   try { await fn(); } catch (e) { handleError(e); }
 }
 window.addEventListener('unhandledrejection', ev => { ev.preventDefault(); handleError(ev.reason); });
+// a synchronous throw inside a click handler: say so calmly instead of failing silently (never a blocking dialog)
+window.addEventListener('error', ev => {
+  if (!ev || !ev.error) return;                    // resource load errors and cross-origin noise carry no .error
+  notify('Something went wrong on this page. Reload if it keeps happening.');
+});
+
+// ---- "a new version is available": the page knows the version it was built from; /static/version.json is what is
+// deployed now (written by scripts/web_build.py, fetched past every cache). Checked every 5 minutes and whenever the
+// tab becomes visible again, so a phone that kept an old tab open for days is told to reload.
+const APP_VERSION = (document.querySelector('meta[name="arachne-version"]') || {}).content || '';
+const VERSION_RE = /^[0-9a-f]{10}$/;
+let updateToast = null, dismissedFor = '';
+async function checkVersion() {
+  if (!VERSION_RE.test(APP_VERSION) || (updateToast && updateToast.isConnected)) return;
+  let v = '';
+  try {
+    const r = await fetch('/static/version.json?t=' + Date.now(), { cache: 'no-store', credentials: 'same-origin' });
+    if (!r.ok) return;
+    v = String(((await r.json()) || {}).version || '');
+  } catch (_) { return; }                          // offline or not deployed: nothing to say
+  if (!VERSION_RE.test(v) || v === APP_VERSION || v === dismissedFor) return;
+  let tried = null;
+  try { tried = sessionStorage.getItem('arachne-reloaded-for'); } catch (_) { /* storage blocked */ }
+  if (tried === v) return;                         // already reloaded once for this version and still got the old page
+  const box = $('#toasts');
+  updateToast = h('div', { class: 'toast glass info update', role: 'status' },
+    h('div', { class: 'txt' }, 'A new version is available.'),
+    h('button', { class: 'btn sm primary', type: 'button', onclick: () => {
+      try { sessionStorage.setItem('arachne-reloaded-for', v); } catch (_) { /* reload anyway */ }
+      location.reload();
+    } }, 'Reload'),
+    h('button', { class: 'x', type: 'button', 'aria-label': 'Dismiss', onclick: () => { dismissedFor = v; updateToast.remove(); } }, '×'));
+  box.append(updateToast);
+}
+setInterval(checkVersion, 5 * 60 * 1000);
+document.addEventListener('visibilitychange', () => { if (!document.hidden) checkVersion(); });
+window.addEventListener('focus', checkVersion);
 
 function fmtDate(iso) {
   if (!iso) return '';
@@ -575,6 +616,7 @@ document.addEventListener('keydown', e => { if (e.key === 'Escape') closeMenu();
     routeFromHash();
   } catch (e) { location.href = '/auth/login'; return; }
   fetch('/readyz').then(r => r.json()).then(j => paintDataBanner(j && j.data)).catch(() => {});
+  checkVersion();
 })();
 </script>
 </body>
