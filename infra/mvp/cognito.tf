@@ -136,3 +136,13 @@ locals {
   oidc_authorize_url = "${local.cognito_base_url}/oauth2/authorize"
   oidc_token_url     = "${local.cognito_base_url}/oauth2/token"
 }
+
+# Branded hosted sign-in page (managed_login_version = 1, the classic hosted UI). Applies to every app client.
+# Only the classes in cognito/login.css are customizable; the logo must be a PNG/JPG under 100 KB.
+resource "aws_cognito_user_pool_ui_customization" "brand" {
+  user_pool_id = aws_cognito_user_pool.this.id
+  css          = file("${path.module}/cognito/login.css")
+  image_file   = filebase64("${path.module}/cognito/logo.png")
+
+  depends_on = [aws_cognito_user_pool_domain.this]
+}
