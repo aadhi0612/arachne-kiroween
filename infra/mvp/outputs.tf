@@ -95,6 +95,11 @@ output "toolchains_repository_url" {
 }
 
 output "dispatcher_role_arn" {
-  description = "Role for the (not yet created) dispatcher Lambda: queue + StartBuild on the fix-job project only."
+  description = "Role of the worker Lambda (worker.tf): queue/sweeps + StartBuild on the fix-job project only."
   value       = aws_iam_role.dispatcher.arn
+}
+
+output "worker_function_name" {
+  description = "The scheduled worker Lambda (reap, dispatch, sweeps). Smoke-test: invoke with {\"units\": [\"reap_jobs\"]}."
+  value       = aws_lambda_function.worker.function_name
 }

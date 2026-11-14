@@ -234,14 +234,14 @@ def test_worker_entrypoint_runs_one_discrete_pass(deploy_env, monkeypatch):
     monkeypatch.setenv("FIX_JOB_PROJECT", "arachne-mvp-fix-job")
     mod = _fresh("remediation.lambda_worker")
     reaps = []
-    monkeypatch.setattr(mod.dispatcher.svc, "reap_usage", lambda *a, **k: reaps.append(1) or 0)
-    assert mod.handler({}, Ctx()) == {"jobs_dispatched": 0}     # empty queue: reapers still ran, nothing claimed
-    assert mod.handler({"max_jobs": 5}, Ctx()) == {"jobs_dispatched": 0}
-    assert len(reaps) == 2                                       # usage reap (+ billing sweep) on every invocation
+    monkeypatch.setattr(mod.dispatcher.q, "reap", lambda: reaps.append(1) or 0)
+    assert mod.handler({}, Ctx())["jobs_dispatched"] == 0        # empty queue: the tick still reaped, nothing claimed
+    assert mod.handler({"max_jobs": 5}, Ctx())["jobs_dispatched"] == 0
+    assert len(reaps) == 2                                       # job-lease reap on every tick (sweeps: own schedules)
     sent = []
     monkeypatch.setattr(mod.dispatcher, "dispatch_one", lambda: sent.append(1) or "dispatched")
-    assert mod.handler({"max_jobs": 3}, Ctx()) == {"jobs_dispatched": 3}
-    assert mod.handler({"max_jobs": 3}, Ctx(remaining_ms=1_000)) == {"jobs_dispatched": 0}   # no time left
+    assert mod.handler({"max_jobs": 3}, Ctx())["jobs_dispatched"] == 3
+    assert mod.handler({"max_jobs": 3}, Ctx(remaining_ms=1_000))["jobs_dispatched"] == 0   # no time left
 
 
 @pytest.mark.needs_docker
