@@ -1,7 +1,8 @@
 # Amplify Hosting for the static UI only (public page, /app shell, /static/app.css), decoupled from FastAPI.
 # No build tool: the build just copies the three files into the layout the pages already reference by absolute path.
-# Not replicated here: FastAPI's session gate on /app (api/app.py:114-119) and every /auth, /api, /v1, /readyz route.
-# The pages call those SAME-ORIGIN, so on Amplify's host they 404 until the API's new home is wired (see report).
+# Served to users only through CloudFront on var.domain_name (cloudfront.tf), which sends /api, /auth, /v1, /mcp,
+# /webhooks, /.well-known, /healthz, /readyz and /app (FastAPI's session-gated shell) to the API Lambda. On Amplify's
+# own *.amplifyapp.com host the pages' same-origin API calls still 404: use the site URL.
 #
 # MANUAL STEP (Terraform cannot do it): install the Amplify GitHub App for this region on the repo owner's account,
 #   https://github.com/apps/aws-amplify-us-east-1/installations/new  (All repos, or select remediation-ai)

@@ -12,6 +12,10 @@ Any MCP client that can send a bearer header to a remote HTTP server can use it.
 `<MCP_PUBLIC_URL>/mcp` (for example `https://mcp.example.com/mcp`) and add the `Authorization` header (in most clients this is a "headers" setting on a
 remote/HTTP server entry).
 
+On the AWS deployment (infra/mvp: one Lambda behind CloudFront, `MCP_PUBLIC_URL=<site>/mcp`) the MCP server shares
+the site's hostname and its endpoint is simply `<site>/mcp` (e.g. `https://arachne.withaadhi.com/mcp`), which is also
+its OAuth resource identifier; `<site>/mcp/mcp` is routed there too.
+
 ## Personal access token (recommended)
 
 Most MCP clients take a static bearer token in a JSON config, so this is the usual way to connect.

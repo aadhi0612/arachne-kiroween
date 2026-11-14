@@ -1,5 +1,6 @@
-# MVP shared, pay-per-use pieces only: Cognito, ACM/Route53, Secrets Manager, Amplify Hosting (static UI), budget.
-# Compute (VPC/ECS/ALB/Aurora/ECR) was removed for cost; the serverless API (API Gateway/Lambda/DynamoDB) is separate.
+# MVP, pay-per-use only: Cognito, ACM/Route53, Secrets Manager, Amplify Hosting (static UI), DynamoDB (on-demand),
+# one container-image Lambda behind an API Gateway HTTP API, one CloudFront distribution unifying UI + API on
+# var.domain_name, ECR for the image, alert-only budget. No VPC/NAT/ALB/RDS.
 # OWNER-GATED: nothing here has been applied. See .superpowers/mvp/infra-report.md.
 terraform {
   required_version = ">= 1.6"
@@ -27,7 +28,7 @@ provider "aws" {
 
 locals {
   p = var.name
-  # Planned single public origin. NO TARGET YET: no DNS record points here (see dns.tf); Cognito callback/logout URLs
-  # and the MCP resource-server identifier are built from it.
+  # The single public origin: CloudFront (cloudfront.tf, apex record in dns.tf). Cognito callback/logout URLs, the MCP
+  # resource-server identifier and the Lambda's PUBLIC_URL are built from it.
   public_url = "https://${var.domain_name}"
 }

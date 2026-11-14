@@ -1,0 +1,107 @@
+# ONE hostname (var.domain_name) for the UI, the API and MCP, so the __Host-sid / __Host-oidc cookies (origin-bound by
+# spec) and the UI's same-origin relative fetches work: CloudFront routes the app's route prefixes to API Gateway and
+# everything else to the Amplify-hosted static UI.
+#
+# API behaviours: CachingDisabled + AllViewerExceptHostHeader = nothing cached, every method, and all viewer headers,
+# cookies and query strings forwarded (Authorization included) EXCEPT Host (API Gateway's execute-api endpoint
+# answers 403 to a foreign Host), plus CloudFront's own headers (cloudfront-viewer-address -> the client IP the app's
+# per-IP limiters use). The origin gets the secret x-origin-verify header the Lambda requires.
+# Amplify: CachingDisabled (Amplify's own CDN caches; no stale UI after a deploy) and NO origin request policy, so
+# the Host is the Amplify branch domain, which is what Amplify routes on.
+
+data "aws_cloudfront_cache_policy" "disabled" {
+  name = "Managed-CachingDisabled"
+}
+
+data "aws_cloudfront_origin_request_policy" "all_viewer_except_host" {
+  name = "Managed-AllViewerExceptHostHeader"
+}
+
+locals {
+  api_origin_id     = "api"
+  amplify_origin_id = "amplify-ui"
+  # Amplify's per-branch host: "<branch with / as ->.<app default domain>"
+  amplify_branch_host = "${replace(aws_amplify_branch.ui.branch_name, "/", "-")}.${aws_amplify_app.ui.default_domain}"
+  # Route prefixes served by the Lambda (api/app.py, auth/usage/billing/token routers, MCP). "/app" is the signed-in
+  # shell: served by FastAPI so its session gate (redirect to /auth/login) applies. "/metrics" is deliberately NOT
+  # routed (internal Prometheus text; it falls through to Amplify -> 404).
+  api_paths = ["/api/*", "/auth/*", "/v1/*", "/webhooks/*", "/mcp", "/mcp/*", "/.well-known/*", "/app", "/healthz",
+  "/readyz"]
+}
+
+resource "aws_cloudfront_distribution" "site" {
+  enabled         = true
+  is_ipv6_enabled = true
+  http_version    = "http2and3"
+  price_class     = "PriceClass_100" # NA + EU edges only: cheapest
+  aliases         = [var.domain_name]
+  comment         = "${local.p}: Amplify UI + API Gateway (API/MCP) on one hostname"
+
+  origin {
+    origin_id   = local.amplify_origin_id
+    domain_name = local.amplify_branch_host
+    custom_origin_config {
+      http_port              = 80
+      https_port             = 443
+      origin_protocol_policy = "https-only"
+      origin_ssl_protocols   = ["TLSv1.2"]
+    }
+  }
+
+  origin {
+    origin_id   = local.api_origin_id
+    domain_name = replace(aws_apigatewayv2_api.http.api_endpoint, "https://", "")
+    custom_origin_config {
+      http_port              = 80
+      https_port             = 443
+      origin_protocol_policy = "https-only"
+      origin_ssl_protocols   = ["TLSv1.2"]
+      origin_read_timeout    = 30
+    }
+    custom_header {
+      name  = "x-origin-verify"
+      value = random_password.origin_verify.result
+    }
+  }
+
+  default_cache_behavior {
+    target_origin_id       = local.amplify_origin_id
+    viewer_protocol_policy = "redirect-to-https"
+    allowed_methods        = ["GET", "HEAD", "OPTIONS"]
+    cached_methods         = ["GET", "HEAD"]
+    cache_policy_id        = data.aws_cloudfront_cache_policy.disabled.id
+    compress               = true
+  }
+
+  dynamic "ordered_cache_behavior" {
+    for_each = local.api_paths
+    content {
+      path_pattern             = ordered_cache_behavior.value
+      target_origin_id         = local.api_origin_id
+      viewer_protocol_policy   = "redirect-to-https"
+      allowed_methods          = ["GET", "HEAD", "OPTIONS", "PUT", "POST", "PATCH", "DELETE"]
+      cached_methods           = ["GET", "HEAD"]
+      cache_policy_id          = data.aws_cloudfront_cache_policy.disabled.id
+      origin_request_policy_id = data.aws_cloudfront_origin_request_policy.all_viewer_except_host.id
+      compress                 = true
+    }
+  }
+
+  restrictions {
+    geo_restriction { restriction_type = "none" }
+  }
+
+  # CloudFront only accepts us-east-1 certs: var.region is us-east-1, so the existing site cert is used as is.
+  lifecycle {
+    precondition {
+      condition     = var.region == "us-east-1"
+      error_message = "CloudFront needs the ACM cert in us-east-1; with another region add a us-east-1 provider + cert."
+    }
+  }
+
+  viewer_certificate {
+    acm_certificate_arn      = aws_acm_certificate_validation.site.certificate_arn
+    ssl_support_method       = "sni-only"
+    minimum_protocol_version = "TLSv1.2_2021"
+  }
+}
