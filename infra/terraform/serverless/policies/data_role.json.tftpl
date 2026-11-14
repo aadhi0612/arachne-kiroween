@@ -1,0 +1,55 @@
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    {
+      "Sid": "DataItems",
+      "Effect": "Allow",
+      "Action": [
+        "dynamodb:GetItem",
+        "dynamodb:Query",
+        "dynamodb:PutItem",
+        "dynamodb:UpdateItem",
+        "dynamodb:DeleteItem",
+        "dynamodb:ConditionCheckItem"
+      ],
+      "Resource": [
+        "arn:aws:dynamodb:${region}:${account_id}:table/arachne-${env}-main",
+        "arn:aws:dynamodb:${region}:${account_id}:table/arachne-${env}-ledger"
+      ],
+      "Condition": {
+        "ForAllValues:StringLike": {
+          "dynamodb:LeadingKeys": [
+            "T#$${aws:PrincipalTag/tenant_id}*",
+            "A#$${aws:PrincipalTag/account_id}*",
+            "U#E#$${aws:PrincipalTag/email_key}*",
+            "U#I#$${aws:PrincipalTag/identity_key}*",
+            "U#P#$${aws:PrincipalTag/email_key}#$${aws:PrincipalTag/identity_key}*"
+          ]
+        },
+        "Null": {
+          "dynamodb:LeadingKeys": "false"
+        }
+      }
+    },
+    {
+      "Sid": "DataTenantIndex",
+      "Effect": "Allow",
+      "Action": [
+        "dynamodb:Query"
+      ],
+      "Resource": [
+        "arn:aws:dynamodb:${region}:${account_id}:table/arachne-${env}-main/index/GSI2"
+      ],
+      "Condition": {
+        "ForAllValues:StringLike": {
+          "dynamodb:LeadingKeys": [
+            "T#$${aws:PrincipalTag/tenant_id}*"
+          ]
+        },
+        "Null": {
+          "dynamodb:LeadingKeys": "false"
+        }
+      }
+    }
+  ]
+}
