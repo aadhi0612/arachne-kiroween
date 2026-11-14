@@ -1,0 +1,165 @@
+<!-- {"title": "Install & connect", "description": "Add the Arachne MCP server to Claude Code, Claude Desktop, Cursor, VS Code or any MCP client with a personal access token, then check it works with curl."} -->
+<!-- Client syntax checked against the vendors' docs on 2026-11-14:
+       Claude Code:     https://code.claude.com/docs/en/mcp  (claude mcp add --transport http ... --header; .mcp.json ${VAR} expansion)
+       Claude Desktop:  https://claude.com/docs/connectors/custom/add-unlisted  (custom connector, Request headers beta)
+                        https://modelcontextprotocol.io/docs/develop/build-server (claude_desktop_config.json locations)
+                        https://github.com/geelen/mcp-remote (community stdio bridge: --header, env var in header value)
+       Cursor:          https://cursor.com/docs/context/mcp  (mcpServers.url + headers, ${env:NAME})
+       VS Code:         https://code.visualstudio.com/docs/agents/reference/mcp-configuration (servers.type http, headers, inputs promptString password) -->
+<p>Every client needs the same two things: the server URL and an <code>Authorization</code> header carrying your token.</p>
+<table>
+  <thead><tr><th>Setting</th><th>Value</th></tr></thead>
+  <tbody>
+    <tr><td>URL</td><td><code>https://arachne.withaadhi.com/mcp</code></td></tr>
+    <tr><td>Transport</td><td>Streamable HTTP (sometimes labelled "HTTP" or "remote")</td></tr>
+    <tr><td>Header</td><td><code>Authorization: Bearer arpat_…</code></td></tr>
+  </tbody>
+</table>
+
+<h2 id="create-a-token">1. Create a token</h2>
+<ol class="steps">
+  <li><strong>Sign in</strong>Open <a href="/app">the app</a> and stay on the Dashboard.</li>
+  <li><strong>Find "MCP access tokens"</strong>At the bottom of the dashboard. Type a label that names the client, for example <em>Claude Code laptop</em>.</li>
+  <li><strong>Create token and copy it</strong>Click <strong>Create token</strong>. The token (<code>arpat_</code> followed by 43 characters) is shown <strong>once</strong>. Copy it now; Arachne keeps only a hash and cannot show it again.</li>
+</ol>
+<div class="callout warning"><p class="callout-title">Warning</p>
+<p>The token acts as you. Keep it in an environment variable or your client's secret store, never in a file you commit.
+The examples below read it from <code>ARACHNE_TOKEN</code>. Details in <a href="/docs/mcp/authentication/">Authentication</a>.</p></div>
+<pre><code class="lang-bash"># macOS / Linux: put this in your shell profile or a secrets manager, not in a repo
+export ARACHNE_TOKEN="arpat_REPLACE_WITH_YOUR_TOKEN"</code></pre>
+
+<h2 id="add-to-your-client">2. Add the server to your client</h2>
+<div class="tabs" data-group="client">
+<div class="tab-panel" data-label="Claude Code">
+<p>One command. The shell expands <code>$ARACHNE_TOKEN</code> when you run it, and Claude Code stores the header in its local
+(per-project, private) configuration.</p>
+<pre><code class="lang-bash">claude mcp add --transport http arachne https://arachne.withaadhi.com/mcp \
+  --header "Authorization: Bearer $ARACHNE_TOKEN"</code></pre>
+<p>To share the server with your team without sharing a token, check in a project <code>.mcp.json</code> that references an
+environment variable; each person sets their own <code>ARACHNE_TOKEN</code>:</p>
+<pre><code class="lang-json">{
+  "mcpServers": {
+    "arachne": {
+      "type": "http",
+      "url": "https://arachne.withaadhi.com/mcp",
+      "headers": { "Authorization": "Bearer ${ARACHNE_TOKEN}" }
+    }
+  }
+}</code></pre>
+<p>Check it with <code>claude mcp list</code>, or run <code>/mcp</code> inside a session: <em>arachne</em> should show as connected with 8 tools (fewer if your role is member or viewer).</p>
+</div>
+<div class="tab-panel" data-label="Claude Desktop">
+<p><strong>Option A: custom connector with a request header.</strong> In Claude, go to <strong>Customize → Connectors →
+Add → Add custom connector</strong>, enter the name <em>Arachne</em> and the URL <code>https://arachne.withaadhi.com/mcp</code>.
+Under authentication choose <strong>No sign-in</strong>, open <strong>Request headers</strong>, pick <code>authorization</code> and
+enter the value <code>Bearer arpat_…</code> (include the word <code>Bearer</code> and the space). Anthropic documents request-header
+authentication as a beta that only some organisations have; if you do not see <strong>Request headers</strong>, use option B.</p>
+<p><strong>Option B: the <code>mcp-remote</code> bridge.</strong> <code>mcp-remote</code> is a community package (not made by Anthropic or
+Arachne) that runs locally as a stdio server and forwards to a remote HTTP server with your header. It needs Node.js.
+Open the config file from <strong>Settings → Developer → Edit Config</strong>, or directly:</p>
+<ul>
+  <li>macOS: <code>~/Library/Application Support/Claude/claude_desktop_config.json</code></li>
+  <li>Windows: <code>%APPDATA%\Claude\claude_desktop_config.json</code></li>
+</ul>
+<pre><code class="lang-json">{
+  "mcpServers": {
+    "arachne": {
+      "command": "npx",
+      "args": [
+        "-y", "mcp-remote",
+        "https://arachne.withaadhi.com/mcp",
+        "--header", "Authorization:${ARACHNE_AUTH}"
+      ],
+      "env": { "ARACHNE_AUTH": "Bearer arpat_REPLACE_WITH_YOUR_TOKEN" }
+    }
+  }
+}</code></pre>
+<p>The header value goes through <code>env</code> with no space after the colon in <code>args</code>: that is the workaround the
+<code>mcp-remote</code> README gives for Claude Desktop on Windows splitting arguments at spaces, and it works everywhere. Restart
+Claude Desktop afterwards. This file holds the token in plain text, so keep it out of backups you share.</p>
+</div>
+<div class="tab-panel" data-label="Cursor">
+<p>Add the server to <code>~/.cursor/mcp.json</code> (all projects) or <code>.cursor/mcp.json</code> (one project). Cursor
+expands <code>${env:NAME}</code> in <code>url</code> and <code>headers</code>, so the token stays in your environment:</p>
+<pre><code class="lang-json">{
+  "mcpServers": {
+    "arachne": {
+      "url": "https://arachne.withaadhi.com/mcp",
+      "headers": { "Authorization": "Bearer ${env:ARACHNE_TOKEN}" }
+    }
+  }
+}</code></pre>
+<p>Start Cursor from a shell where <code>ARACHNE_TOKEN</code> is set, then check <strong>Settings → MCP</strong>: <em>arachne</em> should list its tools.</p>
+</div>
+<div class="tab-panel" data-label="VS Code">
+<p>Create <code>.vscode/mcp.json</code> in your workspace (or run <strong>MCP: Open User Configuration</strong> for all
+workspaces). An <code>inputs</code> entry with <code>"password": true</code> makes VS Code prompt for the token once and store it securely,
+so the file itself is safe to commit:</p>
+<pre><code class="lang-json">{
+  "inputs": [
+    {
+      "type": "promptString",
+      "id": "arachne-token",
+      "description": "Arachne MCP token (arpat_...)",
+      "password": true
+    }
+  ],
+  "servers": {
+    "arachne": {
+      "type": "http",
+      "url": "https://arachne.withaadhi.com/mcp",
+      "headers": { "Authorization": "Bearer ${input:arachne-token}" }
+    }
+  }
+}</code></pre>
+<p>Start the server from the <code>mcp.json</code> editor (or <strong>MCP: List Servers</strong>), enter the token when asked, and the tools appear in Copilot Chat's agent mode tool picker.</p>
+</div>
+<div class="tab-panel" data-label="Other / curl">
+<p>Any MCP client that can send a custom header to a remote Streamable-HTTP server works. Configure:</p>
+<pre><code class="lang-json">{
+  "url": "https://arachne.withaadhi.com/mcp",
+  "headers": { "Authorization": "Bearer arpat_REPLACE_WITH_YOUR_TOKEN" }
+}</code></pre>
+<p>If your client only speaks stdio, put the <code>mcp-remote</code> bridge from the Claude Desktop tab in front of it. To
+call the server by hand, see the next section.</p>
+</div>
+</div>
+
+<h2 id="verify">3. Verify it works</h2>
+<p>These three calls are what every client does on connect. Run them with your token in <code>ARACHNE_TOKEN</code>.</p>
+<pre><code class="lang-bash">MCP=https://arachne.withaadhi.com/mcp
+AUTH="Authorization: Bearer $ARACHNE_TOKEN"
+
+curl -s "$MCP" -H "$AUTH" -H 'Content-Type: application/json' \
+  -d '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}'</code></pre>
+<p>Expected:</p>
+<pre><code class="lang-json">{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":"2025-06-18","capabilities":{"tools":{}},"serverInfo":{"name":"remediation-mcp","version":"1.1"}}}</code></pre>
+<pre><code class="lang-bash">curl -s "$MCP" -H "$AUTH" -H 'Content-Type: application/json' \
+  -d '{"jsonrpc":"2.0","id":2,"method":"tools/list"}'</code></pre>
+<p>Expected shape (abbreviated; an owner or admin sees all eight tools):</p>
+<pre><code class="lang-json">{"jsonrpc":"2.0","id":2,"result":{"tools":[
+  {"name":"advisories_latest","description":"Newest advisories in the local database, ...",
+   "inputSchema":{"type":"object","properties":{"since_cursor":{"type":"string"},"ecosystem":{"type":"string"},
+     "limit":{"type":"integer","minimum":1,"maximum":100}},"required":[],"additionalProperties":false},
+   "annotations":{"readOnlyHint":true,"destructiveHint":false}},
+  {"name":"advisories_search", ...}, {"name":"advisory_explain", ...}, {"name":"repos_affected", ...},
+  {"name":"propose_version", ...}, {"name":"job_status", ...}, {"name":"fix_submit", ...}, {"name":"pr_open", ...}]}}</code></pre>
+<p>And a real tool call, free and read-only:</p>
+<pre><code class="lang-bash">curl -s "$MCP" -H "$AUTH" -H 'Content-Type: application/json' -d '{
+  "jsonrpc":"2.0","id":3,"method":"tools/call",
+  "params":{"name":"advisories_search","arguments":{"ecosystem":"PyPI","package":"requests","version":"2.30.0"}}}'</code></pre>
+<p>The answer is a JSON document inside <code>result.content[0].text</code>; with <code>jq</code>:
+<code>… | jq -r '.result.content[0].text' | jq .</code></p>
+<div class="callout note"><p class="callout-title">If something is off</p>
+<ul>
+  <li><code>401 {"error":"invalid_token","detail":"missing bearer token"}</code>: the header did not arrive (check quoting and the variable).</li>
+  <li><code>401 … "invalid or revoked access token"</code>: wrong, truncated or revoked token.</li>
+  <li>The client connects but shows fewer than 8 tools: your role in the organisation does not allow the others (see <a href="/docs/concepts/#organisations-and-roles">roles</a>).</li>
+</ul>
+<p>More in <a href="/docs/troubleshooting/">Troubleshooting</a>.</p></div>
+
+<h2 id="oauth-clients">Clients that prefer OAuth</h2>
+<p>Arachne also accepts OAuth access tokens from its Cognito user pool, through a pre-registered public client. Because
+Cognito does not offer dynamic client registration, "just sign in" auto-discovery does not complete in most clients; use a
+personal access token unless your client lets you supply a client id, a fixed callback port and scopes. The details are in
+<a href="/docs/mcp/authentication/#oauth">Authentication → OAuth</a>.</p>

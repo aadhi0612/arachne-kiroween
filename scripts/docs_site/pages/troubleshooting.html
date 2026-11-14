@@ -1,0 +1,86 @@
+<!-- {"title": "Troubleshooting & FAQ", "description": "What each error means and how to fix it, plus answers about data handling and what leaves your repository."} -->
+<h2 id="errors">Errors</h2>
+
+<h3 id="401-invalid-token">401 invalid_token</h3>
+<pre><code class="lang-json">{"error": "invalid_token", "detail": "missing bearer token"}</code></pre>
+<ul>
+  <li><strong>"missing bearer token"</strong>: no <code>Authorization</code> header arrived. Check the header name, the word <code>Bearer</code> and the space, and that your environment variable is set in the process that runs the client (GUI apps often do not see variables from your shell profile).</li>
+  <li><strong>"invalid or revoked access token"</strong>: the PAT is wrong, cut short when copying, or revoked. Tokens are <code>arpat_</code> plus exactly 43 characters. Create a new one.</li>
+  <li><strong>OAuth tokens</strong>: expired (they last 60 minutes), issued for another audience, or missing the <code>…/mcp/invoke</code> scope.</li>
+</ul>
+<p>Thirty failed authentications from one IP within 5 minutes lock that IP out for the rest of the window, so fix the config before retrying in a loop.</p>
+
+<h3 id="403-scope-role">403 insufficient_scope</h3>
+<p>On <code>tools/call</code>: your role in the organisation does not allow that tool (for example a member calling
+<code>pr_open</code>, or a viewer calling <code>fix_submit</code>). The JSON-RPC error message names the scope and the role permission
+needed. On any request: you were removed from the token's organisation. Ask an owner or admin; your existing tokens pick
+up a new role immediately.</p>
+
+<h3 id="402-quota">402 / quota_exhausted</h3>
+<p>Your monthly allowance is used up. The web API answers HTTP <code>402</code>; over MCP it is a tool result with
+<code>isError: true</code>. Both carry <code>resets_at</code> and <code>options</code>:</p>
+<ul>
+  <li><strong>request_more</strong>: in the app, "Request more uses" (one pending request at a time).</li>
+  <li><strong>wait</strong>: the allowance resets at 00:00 UTC on the 1st.</li>
+  <li><strong>upgrade</strong>: payments are not enabled yet, so this is not available today.</li>
+</ul>
+<p>Uses held by jobs that end without a PR come back automatically. A reservation whose job never finished is released by
+the reaper within about an hour; a verified fix waiting for your approval holds its use for up to 7 days, so approve or
+reject waiting fixes to free it sooner.</p>
+
+<h3 id="429-rate-limited">429 rate_limited</h3>
+<p>Per IP: 120 requests a minute. Per person (all your tokens together): 60 requests a minute. <code>fix_submit</code> plus
+<code>pr_open</code>: 10 an hour. Wait for <code>Retry-After</code> (HTTP) or <code>retry_after_seconds</code> (tool error). A model polling
+<code>job_status</code> in a tight loop is the usual cause; ask it to wait between checks.</p>
+
+<h3 id="scan-failed">scan_failed, or a fix job that fails at checkout</h3>
+<p>The repository could not be cloned. The usual reasons:</p>
+<ul>
+  <li><strong>It is private.</strong> Fix jobs run in a build that has no GitHub token by design and only clone public repositories. Scans of private repositories work only for the one repository the deployment holds a token for.</li>
+  <li>The <code>owner/name</code> is misspelled, or the repository was renamed or deleted.</li>
+</ul>
+<p>The rest of a multi-project <code>repos_affected</code> call still succeeds; failed projects are listed under <code>errors</code>.</p>
+
+<h3 id="not-approved">not_approved</h3>
+<p><code>pr_open</code> needs a <code>verified</code> job <em>and</em> an approved <code>open_pr</code> decision. Open the job in
+<a href="/app">the app</a>, read the evidence, click <strong>Approve PR</strong>, then retry. Jobs that ended <code>failed</code>,
+<code>unverifiable</code> or <code>needs_approval</code> cannot open a PR.</p>
+
+<h3 id="data-stale">"Vulnerability data is stale" banner</h3>
+<p>The advisory sources have not synced within 48 hours (or never). Arachne keeps serving the last good data rather than
+nothing, so results may miss very recent advisories. Automatic feed sync is not scheduled yet; the banner clears after the
+next successful sync.</p>
+
+<h3 id="client-cannot-connect">My client can't connect</h3>
+<ol>
+  <li>Run the <a href="/docs/mcp/install/#verify">curl checks</a>. If curl works, the problem is the client's config.</li>
+  <li>Make sure the URL is exactly <code>https://arachne.withaadhi.com/mcp</code> and the transport is HTTP / Streamable HTTP, not SSE or stdio.</li>
+  <li>Arachne does not offer an SSE stream on <code>GET /mcp</code> (it answers <code>405</code>); clients should fall back to plain POST responses. A client that insists on SSE-only transport will not work.</li>
+  <li>Claude Desktop without request headers: use the <code>mcp-remote</code> bridge (needs Node.js), and run the same <code>npx mcp-remote …</code> command in a terminal to see errors the app hides.</li>
+  <li>Client tries to "sign in" and fails: it is attempting OAuth discovery. Configure the PAT header instead.</li>
+</ol>
+
+<h2 id="faq">FAQ</h2>
+
+<h3 id="faq-what-leaves">What leaves my repository?</h3>
+<p>Arachne clones the repository (shallow, no git history kept) into a temporary directory to read manifests and, for a fix,
+to build and test it in the sandbox. What it <strong>stores</strong>: the project record (name, <code>owner/name</code>), the dependency
+inventory (ecosystem, package, version), findings, and each job's evidence (plan, gate results with short log tails, the diff
+of the dependency files it changed). The working copy is deleted when the scan or job finishes. Your source code is not
+sent to any language model: the fixer model is not enabled in production.</p>
+
+<h3 id="faq-model">Does my AI assistant's model see my code?</h3>
+<p>Only what Arachne's tools return: advisory data, findings (package names and versions), version proposals and job
+status. None of the tools return your source files.</p>
+
+<h3 id="faq-pr-without-me">Can Arachne open a PR without me?</h3>
+<p>No. Every PR needs a verified job and a person's approval in the web app; no MCP tool can approve. Writes are further
+limited to an allowlisted repository and to <code>remediation/…</code> branches, never the default branch.</p>
+
+<h3 id="faq-delete">How do I remove my data?</h3>
+<p>Revoke your MCP tokens from the dashboard at any time. There is no self-service account deletion in the app yet; ask
+the operator, who can run the deletion (the service finishes interrupted deletions on a schedule).</p>
+
+<h3 id="faq-llm-cost">Do I pay for model usage?</h3>
+<p>Arachne does not run a model in your conversation, so it does not bill for tokens. Your own model provider does, for
+whatever your assistant processes, including the tool results it reads.</p>

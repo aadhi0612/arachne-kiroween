@@ -1,0 +1,71 @@
+<!-- {"title": "Security & data handling", "description": "How Arachne isolates tenants, sandboxes fix jobs, stores and protects tokens, and records an audit trail, and the limits it has today."} -->
+<h2 id="tenant-isolation">Tenant isolation</h2>
+<ul>
+  <li><strong>Every storage call carries exactly one scope</strong>: a tenant (organisation), a person, pre-authentication, or a named system purpose. The storage adapters check that every key a call touches belongs to that scope and refuse anything else, so a bug in a route cannot read another organisation's items.</li>
+  <li><strong>The organisation comes from your credential</strong>, never from a request parameter: from your browser session, or from your token's organisation. An id that belongs to someone else is answered as <code>not_found</code>, without saying whether it exists.</li>
+  <li><strong>Permissions are your live role</strong>, read on every request, for the web app and MCP alike.</li>
+  <li><strong>Shared caches never hold tenant data.</strong> The advisory-explanation cache is written only through a system scope with the advisory's public fields; your project findings are added per call and never cached.</li>
+</ul>
+
+<h2 id="sandbox">The fix-job sandbox and egress</h2>
+<p>Fix jobs never run in the API or worker Lambdas. Each job is one CodeBuild build:</p>
+<ol>
+  <li>The worker Lambda claims the job and starts the build with only three values: tenant id, job id and lease owner. No credential is passed.</li>
+  <li>The build starts its own Docker daemon, an <code>--internal</code> Docker network with <strong>no route out</strong>, and an allowlisting forward proxy attached to both that network and the outside.</li>
+  <li>The job runner (orchestrator) refuses to run as root, clones the repository anonymously, and runs every install, build and test step in toolchain containers on the internal network, as an unprivileged user.</li>
+  <li>The containers can reach only the package registries on the proxy's allowlist (exact host match: npm, PyPI, Maven Central, crates.io, RubyGems, NuGet, Packagist, the Go proxy, GitHub for git dependencies, Meteor). The proxy refuses link-local, loopback and other reserved addresses whatever a name resolves to, which blocks the cloud metadata and container-credential endpoints.</li>
+  <li>The result is written back through the same storage ports, and the job runs only while it still holds the dispatcher's lease, so a late duplicate build does nothing.</li>
+</ol>
+<p>Pushing the branch and opening the PR happen later, in the API, only for an approved verified job, and only with the
+reviewed file map.</p>
+
+<h2 id="what-is-stored">What is stored</h2>
+<table>
+  <thead><tr><th>Data</th><th>Where</th><th>Notes</th></tr></thead>
+  <tbody>
+    <tr><td>Account: email, display name, identity provider subject</td><td>DynamoDB</td><td>Email must be verified to sign in.</td></tr>
+    <tr><td>Organisations, memberships, roles</td><td>DynamoDB</td><td></td></tr>
+    <tr><td>Projects: name, <code>owner/name</code>, settings</td><td>DynamoDB</td><td>No source code.</td></tr>
+    <tr><td>Dependency inventory and findings</td><td>DynamoDB</td><td>Package names, versions, advisory ids.</td></tr>
+    <tr><td>Jobs and evidence</td><td>DynamoDB</td><td>Plan, gate results with short log tails, the diff of changed dependency files.</td></tr>
+    <tr><td>Usage ledger</td><td>DynamoDB</td><td>Keyed by salted hashes of your email and identity, so usage follows a person across accounts.</td></tr>
+    <tr><td>MCP tokens</td><td>DynamoDB</td><td>SHA-256 hash, label, created / last used / revoked times. Never the token.</td></tr>
+    <tr><td>Audit log</td><td>DynamoDB</td><td>Hash-chained, append-only.</td></tr>
+  </tbody>
+</table>
+<p>DynamoDB point-in-time recovery is enabled. Repository working copies exist only in temporary directories for the
+duration of a scan or job.</p>
+
+<h2 id="tokens">Tokens</h2>
+<ul>
+  <li><strong>PATs</strong> are 256-bit random values with an <code>arpat_</code> prefix (for secret scanners). Only their SHA-256 hash is stored; lookup is by hash, so the raw value is never stored, logged or audited. A PAT prefix is never parsed as a JWT.</li>
+  <li><strong>OAuth tokens</strong> are verified for signature (issuer keys, an algorithm allowlist with no <code>none</code> and no HMAC), issuer, expiry and audience or resource scope. A token minted for the web API is refused by MCP.</li>
+  <li><strong>No token passthrough.</strong> Inbound tokens are never forwarded. GitHub calls use the deployment's own credential, held in Secrets Manager and limited in code: one allowlisted repository, an endpoint allowlist (no delete, merge, force-push, admin or workflow calls), branches only under <code>remediation/</code>, never the default branch, no <code>.github/</code> writes, and caps on writes and open PRs.</li>
+  <li><strong>Secrets</strong> are read at runtime from AWS Secrets Manager by name; there is no environment-variable secret backend.</li>
+</ul>
+
+<h2 id="audit-log">Audit log</h2>
+<p>Security-relevant actions are appended to a hash-chained audit log: project changes, job submissions, approvals and
+rejections, PR openings, MCP token creation and revocation, every MCP tool call (with its arguments, after validation) and
+every denied call. MCP calls are chained per person. Arguments are validated <em>before</em> they are audited, so oversized or
+malformed input is never persisted.</p>
+
+<h2 id="request-protection">Request protection</h2>
+<ul>
+  <li>One public hostname behind CloudFront. The API rejects any request that does not carry CloudFront's secret origin header, and API Gateway's default endpoint is disabled.</li>
+  <li>Per-IP limits (with lockout after repeated auth failures) apply before any token work; per-person limits after.</li>
+  <li>MCP request bodies are capped at 256 KiB; auth and tool work run off the event loop.</li>
+  <li>Application responses carry a strict Content-Security-Policy (same-origin scripts and styles only), <code>nosniff</code> and <code>frame-ancestors 'none'</code>; the static site (including these docs) is served with HSTS, <code>nosniff</code> and <code>X-Frame-Options: DENY</code>. Browser sessions use <code>__Host-</code> cookies and a CSRF token on every mutation.</li>
+</ul>
+
+<h2 id="limits">Honest limits</h2>
+<div class="callout limits"><p class="callout-title">Known gaps</p>
+<ul>
+  <li><strong>The egress proxy is not exfiltration-proof.</strong> It sees only <code>host:port</code> (HTTPS CONNECT), so code running during an install that holds its own credential could still push data to an allowed host such as github.com or a package registry. Closing this needs TLS inspection.</li>
+  <li><strong>The fix-job build runs on one shared role.</strong> Per-job, tenant-scoped build credentials are designed but not built; the build container (not the sandbox containers) can reach the application tables.</li>
+  <li><strong>No S3 evidence store or audit anchor yet.</strong> The audit chain is not yet anchored to Object Lock storage, and very large job results cannot be offloaded.</li>
+  <li><strong>Tokens do not expire</strong>; rotation is up to you.</li>
+  <li><strong>No MFA</strong> on the Cognito user pool yet, and email/password is the only sign-in method.</li>
+  <li><strong>Cognito's built-in email sender</strong> is rate limited (about 50 emails a day account-wide) until SES is configured, which can delay verification codes.</li>
+</ul></div>
+<p>Found a security issue? Please report it privately to the project owner rather than opening a public issue.</p>

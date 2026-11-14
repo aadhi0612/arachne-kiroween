@@ -1,0 +1,75 @@
+<!-- {"title": "Quickstart", "description": "Sign in, connect a repository, scan it, run a verified fix and open the pull request: the whole loop on the public demo repository in about ten minutes."} -->
+<p>This walkthrough uses the public demo repository <code>aadhi0612/arachne-demo</code>, which pins
+<code>requests==2.30.0</code>. That version is affected by <strong>GHSA-j8r2-6x86-q33q</strong> (CVE-2023-32681: requests can leak
+<code>Proxy-Authorization</code> headers to the destination server on redirect), fixed in <strong>2.31.0</strong>. The same steps
+work for your own public repositories once they are on the allowlist (see <a href="/docs/how-it-works/#current-limits">Current limits</a>).</p>
+
+<div class="callout note"><p class="callout-title">What you need</p>
+<ul>
+  <li>An email address you can receive a verification code at.</li>
+  <li>About ten minutes. A fix job usually starts within a minute and runs for a few minutes in CodeBuild.</li>
+  <li>One of your three free monthly uses. It is only consumed if you actually open the PR.</li>
+</ul></div>
+
+<h2 id="sign-in">1. Sign in</h2>
+<ol class="steps">
+  <li><strong>Open the app</strong>Go to <a href="/app">arachne.withaadhi.com/app</a>. You are sent to the sign-in page.</li>
+  <li><strong>Create an account or sign in</strong>Sign-in is email and password (Cognito hosted login). New accounts verify their email with a code before the first sign-in; Arachne refuses an unverified email.</li>
+  <li><strong>Land on the dashboard</strong>You get a personal organisation automatically. The header shows your usage meter, for example <em>0 of 3 used this month (resets Dec 1, 2026)</em>.</li>
+</ol>
+
+<h2 id="connect">2. Connect a repository</h2>
+<ol class="steps">
+  <li><strong>Open the Connect tab</strong>Enter a display name and the repository as <code>owner/name</code>, for example <code>aadhi0612/arachne-demo</code>.</li>
+  <li><strong>Click Connect</strong>The repo becomes a <em>project</em> in your organisation. Connecting reads nothing yet and never writes. Hatchling allows 3 connected repos.</li>
+</ol>
+
+<h2 id="scan">3. Scan it</h2>
+<p>On the dashboard, click <strong>Findings</strong> next to the project, then <strong>Scan now</strong>. Arachne clones the
+repository, detects the ecosystem, reads the declared dependencies and matches each against the advisory database.
+Scans are free and never count against your allowance.</p>
+<p>For the demo you should see a row like:</p>
+<table>
+  <thead><tr><th>Package</th><th>Version</th><th>Advisory</th><th>Fix</th><th>KEV</th><th>EPSS</th></tr></thead>
+  <tbody><tr><td><code>requests</code></td><td>2.30.0</td><td>GHSA-j8r2-6x86-q33q</td><td>2.31.0</td><td></td><td>(a small probability)</td></tr></tbody>
+</table>
+<div class="callout tip"><p class="callout-title">Tip</p>
+<p>Findings are sorted most urgent first: anything in CISA's Known Exploited Vulnerabilities list, then by EPSS (the
+probability of exploitation in the next 30 days).</p></div>
+
+<h2 id="fix">4. Click "Fix this"</h2>
+<p><strong>Fix this</strong> appears on findings that have a known fixed version. It queues one fix job for the
+<em>project</em>: the job plans upgrades for every fixable vulnerable dependency it finds, not only the row you clicked.</p>
+<ul>
+  <li>Your allowance is checked and one use is <strong>reserved</strong> (not spent).</li>
+  <li>The job page opens and refreshes every few seconds: <code>queued</code> → <code>running</code> → <code>done</code>.</li>
+  <li>The scheduled worker claims the job within about a minute and starts a CodeBuild build for it.</li>
+</ul>
+
+<h2 id="evidence">5. Read the evidence</h2>
+<p>When the job is done, the page shows the outcome, a confidence label and three sections:</p>
+<table>
+  <thead><tr><th>Section</th><th>What to check (demo values)</th></tr></thead>
+  <tbody>
+    <tr><td>Plan</td><td>One row per package: <code>requests 2.30.0 -&gt; 2.31.0</code> with status <code>fix_found</code>. The resolver picks the <em>lowest</em> version that fixes every known advisory, respects the package-age cooldown and does not jump a major version without asking.</td></tr>
+    <tr><td>Gates</td><td>Five rows, each with a status: <code>clean_room_reinstall</code>, <code>build</code>, <code>independent_rescan</code>, <code>test_delta</code>, <code>policy</code>. All <code>pass</code> means the outcome is <code>verified</code>.</td></tr>
+    <tr><td>Diff</td><td>The exact change that would be pushed. For the demo it is a small edit to the dependency manifest (and lockfile, where there is one).</td></tr>
+  </tbody>
+</table>
+<p>The outcome reads <code>verified</code> with confidence <em>high: deterministic dependency-only change</em>. If you see
+<code>failed</code> or <code>unverifiable</code> instead, nothing can be opened and your use has already been returned.
+<a href="/docs/how-it-works/#gates">What each gate checks</a>.</p>
+
+<h2 id="approve">6. Approve, then open the PR</h2>
+<ol class="steps">
+  <li><strong>Approve PR</strong>Records your decision on the job's <code>open_pr</code> approval. (Reject instead and the reserved use goes back.)</li>
+  <li><strong>Open PR</strong>Arachne re-checks that the job is <code>verified</code> and approved, pushes a branch named <code>remediation/&lt;job-id-prefix&gt;-&lt;project&gt;</code> with exactly the reviewed files, and opens the pull request. The PR body is the evidence bundle: plan, gate results and confidence.</li>
+  <li><strong>Done</strong>A "Pull request opened" card links to the PR, and the meter now reads <em>1 of 3 used</em>. Review and merge it on GitHub as you would any PR.</li>
+</ol>
+<div class="callout warning"><p class="callout-title">Warning</p>
+<p>Opening the PR is the step that spends a use. Opening the same job's PR again returns the existing PR and does not count twice.</p></div>
+
+<h2 id="from-your-assistant">Do the same from your AI assistant</h2>
+<p>Everything above except the approval can be driven over MCP: <code>repos_affected</code> scans,
+<code>fix_submit</code> queues the job, <code>job_status</code> shows the gates, and <code>pr_open</code> opens the PR once you have
+approved it in the web app. Start with <a href="/docs/mcp/install/">Install &amp; connect</a>.</p>

@@ -10,6 +10,9 @@ frontend:
         - cp remediation-framework/src/remediation/api/web/public/index.html dist/index.html
         - cp remediation-framework/src/remediation/api/web/app/index.html dist/app/index.html
         - cp -R remediation-framework/src/remediation/api/web/static/. dist/static/
+        - mkdir -p dist/docs dist/static/vendor/mermaid
+        - cp -R remediation-framework/src/remediation/api/web/docs/. dist/docs/
+        - cp remediation-framework/src/remediation/api/web/static/vendor/mermaid/mermaid.min.js remediation-framework/src/remediation/api/web/static/vendor/mermaid/LICENSE.txt dist/static/vendor/mermaid/
   artifacts:
     baseDirectory: dist
     files:
