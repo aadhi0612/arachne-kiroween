@@ -67,6 +67,11 @@ def build_service(env=os.environ) -> Service:
     if (feed := feed_from_env(env)) is not None:      # ADVISORY_BUCKET: the daily synced feed on top of the bundled set
         vulns.attach_feed(feed)
     reg_url = env.get("REGISTRY_URL", "http://mirror:4873")
+    registry = MirrorMetaClient(reg_url)
+    if env.get("REGISTRY_MODE") == "public":   # serverless: there is no mirror host, read the public registries directly
+        from .codebuild_job import public_registries
+        from .registry import MultiRegistry
+        registry, reg_url = MultiRegistry(), public_registries()
     llm_kind = env.get("LLM_PROVIDER", "mock")
     llm = {"mock": lambda: MockLLM(),
            "anthropic": lambda: AnthropicLLM(secrets.get("anthropic_api_key"), env["ANTHROPIC_MODEL"]),
@@ -78,7 +83,7 @@ def build_service(env=os.environ) -> Service:
     else:
         scm = LocalSCM(Path(env.get("LOCAL_SCM_DIR") or (Path(tempfile.gettempdir()) / "local-scm")))
     entitlements = Entitlements(store) if metered else None
-    svc = Service(store, vulns, MirrorMetaClient(reg_url), reg_url, kb, llm, scm, secrets=secrets,
+    svc = Service(store, vulns, registry, reg_url, kb, llm, scm, secrets=secrets,
                   workspace_root=env.get("WORKSPACE_ROOT"), blobs=getattr(store, "blobs", None), entitlements=entitlements)
     # repository-connection tokens (write-only, remediation/tenants/<t>/scm/<id>): the same provider, when it can write
     svc.secret_store = secrets if hasattr(secrets, "put") and hasattr(secrets, "delete") else None

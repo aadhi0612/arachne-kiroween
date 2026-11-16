@@ -296,3 +296,12 @@ def test_feed_from_env_needs_the_bucket():
     f = F.feed_from_env({"ADVISORY_BUCKET": "bk", "ADVISORY_REFRESH_SECONDS": "90"}, client=FakeS3())
     assert f.ttl == 90 and f.reader.objects.bucket == "bk"
     assert F.feed_from_env({"ADVISORY_BUCKET": "bk", "ADVISORY_REFRESH_SECONDS": "x"}, client=FakeS3()).ttl == F.DEFAULT_TTL
+
+
+def test_registry_mode_public_uses_public_registries_not_the_mirror_host(tmp_path):
+    """Serverless has no `mirror` host: REGISTRY_MODE=public must give the Service real registries (propose_version bug)."""
+    from remediation.bootstrap import build_service
+    from remediation.registry import MirrorMetaClient, MultiRegistry
+    base = {"REMEDIATION_STORE": "memory", "SECRET_PROVIDER": "file", "SECRETS_DIR": str(tmp_path), "PROFILE": "dev"}
+    assert isinstance(build_service(base).registry, MirrorMetaClient)
+    assert isinstance(build_service({**base, "REGISTRY_MODE": "public"}).registry, MultiRegistry)
