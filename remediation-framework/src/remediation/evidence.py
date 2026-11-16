@@ -20,6 +20,14 @@ def render_markdown(ev: dict, job_id: str = "") -> str:
         d = td["detail"]; L += ["", "### Test delta", ""]
         if "lost" in d: L += [f"- baseline: {d['baseline']}", f"- after: {d['after']}", f"- lost: {d['lost']}"]
         else: L += [f"- {td['status']}: {d.get('reason', td.get('summary', ''))}"]
+    gt = ev.get("generated_tests") or []
+    if gt or ev.get("generated_tests_note"):
+        L += ["", "### Generated tests", "",
+              "_Deterministic smoke tests (installed version, importability, names this project uses). Not behavioural coverage._", ""]
+        for t in gt:
+            L.append(f"- `{t['path']}` ({t['runner']}): {str(t.get('state', 'passed' if t.get('passed') else 'failed')).upper()}"
+                     + (" (not auto-discovered; run `node --test arachne-tests/`)" if t["runner"] == "node:test" else ""))
+        if ev.get("generated_tests_note"): L.append(f"- {ev['generated_tests_note']}")
     rs = next((g for g in ev.get("gates", []) if g["name"] == "independent_rescan"), None)
     if rs and rs["status"] != "skipped":
         L += ["", "### Independent rescan", "", f"- inventory source: {rs['detail'].get('path')}",

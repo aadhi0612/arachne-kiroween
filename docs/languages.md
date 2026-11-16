@@ -22,6 +22,18 @@ It does NOT mean the agent (LLM) path was exercised: every run used the determin
 For every stack, a missing toolchain makes the clean-room gate return `unverifiable` with the reason; it never reports a pass.
 The eval harness skips non-stable or toolchain-less repos and lists them under "Not evaluated".
 
+## Generated smoke tests per ecosystem
+The fix pipeline writes a deterministic smoke test per upgraded package (see [architecture](architecture.md)); it proves version, importability and (Python/JS) used names, not behaviour.
+
+| Stack | Generated file | Runner | Executed in this repo's tests |
+|---|---|---|---|
+| pip, Poetry | `tests/test_arachne_<pkg>_smoke.py` | pytest | yes (and end to end in the pipeline) |
+| npm, yarn, Meteor | `arachne-tests/arachne_<pkg>.smoke.cjs` (not auto-discovered) | `node --test arachne-tests/` | yes (and end to end in the pipeline) |
+| Go | `arachnesmoke/<module>/arachne_<module>_smoke_test.go` | `go test` | yes (file:// module proxy); only when the project imports the module |
+| Cargo | `tests/arachne_<crate>_smoke.rs` (Cargo.lock check only) | `cargo test` | golden output only (no cargo here) |
+| Bundler | `test/arachne_<gem>_smoke_test.rb` (only if `test/**/*_test.rb` already exists) | minitest | golden output only (no ruby here) |
+| Maven, Composer, NuGet | none (explicit "no generator") | - | - |
+
 ## Meteor: assumption flagged
 The user's message said "we can also do meteor run cli command". This was **interpreted** as "treat Meteor as a supported stack". It may not be what was meant.
 `meteor run` starts a dev server, so it is never used as a gate. Meteor's docs list `meteor test-packages` for package tests (there is no `meteor test`
