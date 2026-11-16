@@ -92,7 +92,7 @@ class LooseVer:
 
 
 def parse(ecosystem: str, raw: str):
-    if ecosystem.lower() in ("npm", "go", "crates.io"):
+    if ecosystem.lower() in ("npm", "go", "crates.io", "pub", "hex", "swifturl"):
         return SemVer(raw)
     if ecosystem in ("Maven", "Packagist", "RubyGems", "NuGet"):
         return LooseVer(raw)

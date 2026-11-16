@@ -1,0 +1,14 @@
+.build/
+.swiftpm/
+*.xcodeproj/
+DerivedData/
+
+# editors and OS
+.idea/
+.vscode/
+*.swp
+.DS_Store
+
+# secrets
+.env
+.env.*

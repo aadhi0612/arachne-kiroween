@@ -1,0 +1,12 @@
+/vendor/
+.phpunit.result.cache
+
+# editors and OS
+.idea/
+.vscode/
+*.swp
+.DS_Store
+
+# secrets
+.env
+.env.*

@@ -1,0 +1,14 @@
+_build/
+*.beam
+erl_crash.dump
+rebar3.crashdump
+
+# editors and OS
+.idea/
+.vscode/
+*.swp
+.DS_Store
+
+# secrets
+.env
+.env.*

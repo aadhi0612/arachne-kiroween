@@ -5,10 +5,10 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="theme-color" content="#eef7f6">
 <meta name="color-scheme" content="light dark">
-<meta name="arachne-version" content="7bcf480afb">
+<meta name="arachne-version" content="da3f4a2647">
 <title>Arachne — Work mode</title>
 <script id="theme-init">(function(){var d=document.documentElement,K='arachne-theme',E='arachne-themechange',m=window.matchMedia?window.matchMedia('(prefers-color-scheme: dark)'):null;function g(k){try{return localStorage.getItem(k)}catch(e){return null}}function s(k,v){try{localStorage.setItem(k,v)}catch(e){}}function ok(v){return v==='light'||v==='dark'}var t=g(K);if(!ok(t)){t=g('arachne-docs-theme');if(ok(t))s(K,t);else t=null}if(t)d.setAttribute('data-theme',t);function dark(){var a=d.getAttribute('data-theme');return a?a==='dark':!!(m&&m.matches)}function paint(){var on=dark(),i,b=document.querySelectorAll('[data-theme-toggle]'),c=document.querySelector('meta[name=theme-color]');d.setAttribute('data-scheme',on?'dark':'light');for(i=0;i<b.length;i++)b[i].setAttribute('aria-pressed',on?'true':'false');if(c)c.setAttribute('content',on?'#0a1819':'#eef7f6')}function apply(v,save){if(ok(v))d.setAttribute('data-theme',v);else d.removeAttribute('data-theme');if(save&&ok(v))s(K,v);paint();try{window.dispatchEvent(new CustomEvent(E,{detail:{theme:dark()?'dark':'light'}}))}catch(e){}}window.arachneTheme={isDark:dark,set:function(v){apply(v,true)},toggle:function(){apply(dark()?'light':'dark',true)}};if(m){var f=function(){if(!d.getAttribute('data-theme'))apply(null)};if(m.addEventListener)m.addEventListener('change',f);else if(m.addListener)m.addListener(f)}window.addEventListener('storage',function(e){if(e.key===K&&ok(e.newValue))apply(e.newValue)});document.addEventListener('click',function(e){var x=e.target&&e.target.closest?e.target.closest('[data-theme-toggle]'):null;if(x){e.preventDefault();window.arachneTheme.toggle()}});document.addEventListener('DOMContentLoaded',paint);paint()})();</script>
-<link rel="stylesheet" href="/static/app.css?v=27ae979c60">
+<link rel="stylesheet" href="/static/app.css?v=6a6ebf09dc">
 </head>
 <body class="app">
 <header class="bar glass">
@@ -538,6 +538,96 @@ function connBadges(c) {
     : c.pr === 'operator' ? pill('legacy', 'Scan & fix') : pill('patch', c.fix_jobs ? 'Scan & fix only · patch export' : 'PRs only');
   return h('div', { class: 'badges' }, pill('prov-badge', c.provider_label || c.provider), vis, pr);
 }
+// ---- Connect, second card: start a NEW project. Language + packages -> the basic setup files (manifest pinned to safe
+// versions, README, .gitignore). Nothing is stored and nothing is pushed; the files are only shown, copied or zipped.
+function newProjectPanel() {
+  let langs = [], files = [], active = 0, project = 'project', sent = null;
+  const lang = h('select', { id: 'np-lang', 'aria-label': 'Language' }, h('option', { value: '' }, 'Loading…'));
+  const name = h('input', { id: 'np-name', placeholder: 'my-new-project', autocomplete: 'off', maxlength: '100', spellcheck: 'false' });
+  const pk = h('textarea', { id: 'np-pkgs', rows: '6', autocomplete: 'off', autocapitalize: 'off', spellcheck: 'false', 'aria-describedby': 'np-hint np-err',
+    placeholder: 'requests\nflask==3.0.0' });
+  const hint = h('p', { class: 'hint', id: 'np-hint' }, 'One package per line. Add ==version to choose one; without it Arachne picks the newest release with no known advisory.');
+  const err = h('p', { class: 'ferr', id: 'np-err', role: 'alert' }, '');
+  const msg = h('p', { class: 'formmsg', role: 'status' }, '');
+  const out = h('div', { class: 'scf-out', hidden: true });
+  lang.addEventListener('change', () => {
+    const l = langs.find(x => x.language === lang.value);
+    if (l) hint.textContent = `One package per line, ${l.name_format}. Add ==version to choose one; without it Arachne picks the newest release with no known advisory. Creates ${l.manifest}.`;
+  });
+  guarded(async () => {
+    langs = (await api('/v1/scaffold/languages')).languages;
+    lang.replaceChildren(...langs.map(l => h('option', { value: l.language }, l.label)));
+    lang.dispatchEvent(new Event('change'));
+  }).then(() => { if (!langs.length) lang.replaceChildren(h('option', { value: '' }, 'Unavailable right now')); });
+
+  function parse() {
+    const pkgs = [];
+    for (const raw of pk.value.split('\n')) {
+      const line = raw.trim();
+      if (!line || line.startsWith('#')) continue;
+      const parts = line.split('==').map(s => s.trim());
+      if (parts.length > 2 || !parts[0] || (parts.length === 2 && !parts[1])) return { error: `Can't read "${line.slice(0, 40)}". Write name or name==version.` };
+      pkgs.push(parts.length === 2 ? { name: parts[0], version: parts[1] } : { name: parts[0] });
+    }
+    if (pkgs.length > 50) return { error: 'At most 50 packages per project.' };
+    return { pkgs };
+  }
+  const body = () => ({ language: lang.value, project_name: name.value.trim() || undefined, packages: parse().pkgs });
+  const why = e => (e instanceof ApiError && e.status === 422 && typeof e.body.detail === 'string' && e.body.detail) ? e.body.detail : humanError(e);
+
+  function showFile() {
+    out.querySelectorAll('.scf-tab').forEach((t, i) => t.setAttribute('aria-selected', String(i === active)));
+    out.querySelector('.scf-pre').textContent = files[active] ? files[active].content : '';
+  }
+  function paint(res) {
+    files = res.files; project = res.project_name;
+    const man = langs.find(l => l.language === res.language);
+    const first = files.findIndex(f => man && f.path === man.manifest.replace('<project-name>', project));
+    active = first >= 0 ? first : 0;
+    const tabs = h('div', { class: 'scf-tabs', role: 'tablist', 'aria-label': 'Generated files' }, files.map((f, i) =>
+      h('button', { class: 'scf-tab', type: 'button', role: 'tab', 'aria-selected': 'false', onclick: () => { active = i; showFile(); } }, f.path)));
+    const pre = h('pre', { class: 'scf-pre', tabindex: '0', 'aria-label': 'File preview (read only)' });
+    const copy = actBtn('Copy', 'sm', async () => {
+      try { await navigator.clipboard.writeText(files[active].content); notify(`Copied ${files[active].path}.`, { kind: 'info' }); }
+      catch (_) { notify('Copy is blocked in this browser. Select the text in the preview and copy it by hand.'); }
+    });
+    const zip = actBtn('Download .zip', 'sm primary', async () => {
+      const r = await fetch('/v1/scaffold/zip', { method: 'POST', credentials: 'same-origin', body: JSON.stringify(sent),
+        headers: { 'content-type': 'application/json', 'x-csrf-token': csrf } });
+      if (!r.ok) { let b = {}; try { b = await r.json(); } catch (_) { /* no body */ } throw new ApiError(r.status, b); }
+      const url = URL.createObjectURL(await r.blob());
+      const a = h('a', { href: url, download: project + '.zip' }); document.body.append(a); a.click(); a.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 4000);
+    });
+    out.replaceChildren(h('p', { class: 'hint' }, `${files.length} files for "${project}". Read-only preview: nothing was saved or pushed.`), tabs, pre,
+      h('div', { class: 'row scf-acts' }, copy, zip),
+      res.notes.length ? h('ul', { class: 'scf-notes' }, res.notes.map(n => h('li', {}, n))) : '');
+    out.hidden = false; showFile();
+  }
+  const gen = actBtn('Generate project files', 'primary', async () => {
+    msg.className = 'formmsg'; msg.textContent = ''; err.textContent = ''; pk.removeAttribute('aria-invalid');
+    const p = parse();
+    if (p.error) { err.textContent = p.error; pk.setAttribute('aria-invalid', 'true'); pk.focus(); return; }
+    if (!lang.value) { msg.className = 'formmsg err'; msg.textContent = 'Pick a language first.'; return; }
+    msg.textContent = 'Checking versions…';
+    try { const b = body(); const res = await api('/v1/scaffold', { method: 'POST', body: JSON.stringify(b) }); sent = b; paint(res); msg.textContent = ''; }
+    catch (e) {
+      if (isQuota(e)) { msg.textContent = ''; showQuotaModal(e.body); return; }
+      msg.textContent = ''; const t = why(e);
+      if (e instanceof ApiError && e.body.field === 'packages') { err.textContent = t; pk.setAttribute('aria-invalid', 'true'); pk.focus(); }
+      else { msg.className = 'formmsg err'; msg.textContent = t; }
+    }
+  });
+  const form = h('form', { novalidate: true, onsubmit: e => { e.preventDefault(); gen.click(); } },
+    h('div', { class: 'scf-cols' },
+      h('div', {}, h('div', { class: 'field' }, h('label', { for: 'np-lang' }, 'Language'), lang),
+        h('div', { class: 'field' }, h('label', { for: 'np-name' }, 'Project name'), name)),
+      h('div', {}, h('div', { class: 'field' }, h('label', { for: 'np-pkgs' }, 'Packages'), pk, hint, err))),
+    h('div', { class: 'row' }, gen), msg, out);
+  return h('div', { class: 'scf' }, panel('Start a new project', h('span', { class: 'n' }, 'no repository yet'),
+    h('p', { class: 'scf-intro' }, 'Starting from scratch? Pick a language and the packages you need. Arachne writes only the basic setup: the dependency manifest with safe versions, a README and a .gitignore. No application code, and nothing is pushed anywhere.'),
+    form));
+}
 VIEWS.connect = async function renderConnect() {
   let prov = 'github', access = 'public';
   const repo = h('input', { id: 'c-repo', autocomplete: 'off', autocapitalize: 'off', spellcheck: 'false', 'aria-describedby': 'c-repo-hint c-repo-err' });
@@ -691,6 +781,7 @@ VIEWS.connect = async function renderConnect() {
             h('li', {}, h('span', {}, h('b', {}, 'Scan'), 'Arachne reads your lockfiles and matches them against advisories. Free.')),
             h('li', {}, h('span', {}, h('b', {}, 'Fix'), 'It picks the smallest safe upgrade and proves it with your tests in a sandbox.')),
             h('li', {}, h('span', {}, h('b', {}, 'Approve'), 'Nothing is pushed until you approve. With a token Arachne opens the PR; without one, download the verified patch.')))))),
+    newProjectPanel(),
   ];
 };
 
