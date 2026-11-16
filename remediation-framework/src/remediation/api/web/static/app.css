@@ -435,3 +435,30 @@ html[data-scheme="dark"] .prov.on{box-shadow:0 0 0 3px var(--coral-soft),0 0 22p
 .scf-notes{margin:14px 0 0;padding-left:18px;font-size:13px;color:var(--mid)}
 .scf-notes li{margin:3px 0}
 .scf-acts{margin-top:12px}
+
+/* ---------- Connect view: Continue with GitHub (repository picker), vulnerability check, create repository ---------- */
+.gh{margin:0 0 18px}
+.gh .row{align-items:center;gap:12px;margin:10px 0}
+.gh .hint{margin:0 0 10px}
+.linkbtn{background:none;border:0;padding:6px 2px;min-height:36px;color:var(--teal);font:inherit;font-size:13.5px;text-decoration:underline;cursor:pointer}
+.linkbtn:hover{color:var(--ink)}
+.ghbar{display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;margin-bottom:10px}
+.gh input[type="search"]{width:100%;min-height:44px;margin:0 0 10px}
+.ghlist{max-height:440px;overflow:auto;padding:2px}
+.ghrepo{padding:0}
+.ghrepo.done{opacity:.72}
+.ghrow{display:grid;grid-template-columns:22px minmax(0,1fr);gap:4px 12px;align-items:center;padding:12px;cursor:pointer;min-height:48px}
+.ghrow input{width:18px;height:18px;min-height:0;margin:0;accent-color:var(--coral)}
+.ghrow .nm{min-width:0}
+.ghrow .nm b{display:block;font-size:14px;overflow-wrap:anywhere}
+.ghrow .nm span{font:12px var(--mono);color:var(--mid)}
+.ghrow .badges{grid-column:2}
+.vc{margin-top:18px;border-top:1px solid var(--line);padding-top:16px}
+.vc-h{display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin-bottom:10px}
+.vc-row{padding:8px 0;border-bottom:1px solid var(--line)}
+.vc-pk{display:flex;align-items:center;gap:8px;flex-wrap:wrap;font-size:13px}
+.vc-adv{list-style:none;margin:6px 0 0;padding:0;display:grid;gap:6px}
+.vc-adv li{display:flex;align-items:center;gap:8px;flex-wrap:wrap;font-size:12.5px}
+.pub{margin-top:18px;border-top:1px solid var(--line);padding-top:16px}
+.pub .access{display:grid;gap:4px;margin:6px 0 12px}
+.pub-res{margin-top:12px}
