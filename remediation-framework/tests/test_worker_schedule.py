@@ -284,6 +284,8 @@ def test_terraform_schedules_every_unit_exactly_once(worker_env, monkeypatch):
     assert sorted(units) == sorted(lw.UNITS) and len(units) == len(set(units))
     assert sched["tick"] == ("rate(1 minute)", list(lw.TICK))
     assert sched["anchor"][0].startswith("cron(") and " * * ? *)" in sched["anchor"][0]     # hourly
+    assert sched["advisory"] == ("rate(1 day)", ["advisory_sync"])                              # the daily advisory feed
+    assert "ADVISORY_BUCKET" in tf and "var.worker_timeout_seconds" in tf and "var.worker_memory_mb" in tf
     assert re.search(r'command\s*=\s*\["remediation\.lambda_worker\.handler"\]', tf)
     assert re.search(r"reserved_concurrent_executions\s*=\s*var\.worker_reserved_concurrency", tf)
     assert re.search(r'variable "worker_reserved_concurrency"[^}]*default\s*=\s*1\b', (INFRA / "variables.tf").read_text(), re.S)
@@ -291,6 +293,27 @@ def test_terraform_schedules_every_unit_exactly_once(worker_env, monkeypatch):
     assert re.search(r"for_each\s*=\s*local\.worker_schedules", tf)
     assert 'input    = jsonencode({ units = each.value.units })' in tf
     assert "aws_lambda_function.worker.arn" in tf and '"lambda:InvokeFunction"' in tf
+
+
+def test_advisory_sync_is_skipped_without_a_bucket(world, monkeypatch):
+    monkeypatch.delenv("ADVISORY_BUCKET", raising=False)
+    assert run_units(world, ["advisory_sync"])["advisory_sync"] == "skipped: ADVISORY_BUCKET unset"
+
+
+def test_advisory_sync_unit_publishes_through_the_feed_writer(world, monkeypatch):
+    """The unit wires env -> S3Objects(bucket) -> run_feed_sync with the invocation's time budget; no AWS, no network."""
+    import remediation.aws as aws
+    import remediation.sync.advisory_feed as af
+    seen = {}
+    monkeypatch.setenv("ADVISORY_BUCKET", "bk"); monkeypatch.setenv("ADVISORY_ECOSYSTEMS", "PyPI, npm")
+    monkeypatch.setattr(aws, "client", lambda svc: ("client", svc))
+    monkeypatch.setattr(af, "run_feed_sync", lambda objects, http, **kw: seen.update(objects=objects, **kw) or {"ok": True})
+
+    class Ctx:
+        def get_remaining_time_in_millis(self): return 600_000
+    assert world.mod.handler({"units": ["advisory_sync"]}, Ctx())["units"]["advisory_sync"] == {"ok": True}
+    assert seen["objects"].bucket == "bk" and seen["objects"].client == ("client", "s3")
+    assert seen["ecosystems"] == ["PyPI", "npm"] and 500 < seen["time_left"]() <= 570
 
 
 def test_the_worker_never_executes_a_job():

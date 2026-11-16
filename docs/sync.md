@@ -19,7 +19,24 @@ Default deny by OSV id prefix: admitted GHSA, PYSEC (CC-BY-4.0), RUSTSEC (CC0-1.
 - **Safe degradation**: shards are replaced atomically and marks advance only after a durable merge; a failing source keeps last-good data, is recorded, and does not stop other sources. `/readyz` stays 200 and reports `data.stale` (default 48h, `SYNC_STALE_HOURS`); the Workbench shows a banner.
 - **API drift watch** `.github/workflows/osv-api-drift.yml` (weekly + on PRs touching the client): `scripts/check_osv_swagger.py` compares the live swagger to `enterprise-security-kb/vulndb/osv_swagger.snapshot.json`; on drift it opens an issue and fails.
 
+## Daily advisory feed (no redeploy)
+The deployed app used to know only the advisories bundled in the image. The worker unit **`advisory_sync`** (EventBridge Scheduler `rate(1 day)`, `infra/mvp/worker.tf`) now publishes OSV (per ecosystem `all.zip`, licence-filtered like the CI path), CISA KEV and EPSS to the private S3 bucket `ADVISORY_BUCKET` (`infra/mvp/advisories.tf`):
+
+```
+manifest.json                              version, fetched_at, counts, per-source status; sha256 + ETag per shard
+versions/<version>/osv/<Eco>.jsonl.gz      admitted OSV records
+versions/<version>/kev.json.gz  epss.json.gz
+```
+- **Write order**: every changed shard first, `manifest.json` LAST. A sync that dies half-way leaves the previous manifest (and so the previous complete feed) visible; its orphan shards expire.
+- **ETag skip**: each source is fetched with `If-None-Match` from the ETag stored in the manifest; a 304 costs nothing and the shard is copied forward server-side, so every version prefix is self-contained and the 14-day lifecycle expiry (`versions/` only) never removes a shard a live manifest names.
+- **Partial failure**: one failing source (HTTP error, empty or less-than-half-size shard, no time left) keeps its last good shard, is recorded under `status` in the manifest and does not stop the others. If no source could be checked at all, no manifest is written and the unit fails.
+- **Runtime**: with `ADVISORY_BUCKET` set, `VulnStore` loads the synced shards on top of the bundled set (synced wins by advisory id; bundled stays as fallback), keeps them in memory, re-checks only `manifest.json` every `ADVISORY_REFRESH_SECONDS` (default 3600) and reloads shards only when `version` changed. A refresh error (S3 down, bad sha256, bad manifest) keeps the last loaded data and retries after 60 s. The first lookup after a cold start loads the shards. EPSS scores are kept only for CVEs present in the loaded advisories.
+- **UI**: `/readyz` carries `feed` (`enabled`, `fetched_at`, `version`, `counts`, `error`); the app banner reads "Advisory feed: last updated 3 hours ago" (warning style after 48 h), and "using the built-in advisory set" only while no feed has been published.
+- Config: worker `ADVISORY_BUCKET`, optional `ADVISORY_ECOSYSTEMS` (comma list; default = the sync set); API `ADVISORY_BUCKET`, `ADVISORY_REFRESH_SECONDS`. Worker timeout 900 s and memory 2048 MB (`worker_timeout_seconds`, `worker_memory_mb`).
+- Tests: fake S3 + mocked HTTP (`tests/test_advisory_feed.py`). Not yet run against real S3 or the real OSV bucket from Lambda.
+
 ## Not done / caveats
+- The daily feed re-downloads each ecosystem's whole `all.zip` (no incremental path: Lambda has no persistent high-water mark); the worker has reserved concurrency 1, so the minutes-long run delays the 1-minute dispatch ticks queued behind it (they wait in Lambda's async queue up to 10 min).
 - Full-data synced shards live in `SYNC_DATA_DIR` (not committed; npm/PyPI-scale sets are large) and are loaded fully into memory by `VulnStore`; no database-backed advisory store yet.
 - The GraphQL ">" lower bound is treated as ">=" (may over-report one version). Maven/Go/etc. ecosystems are synced by default but only some are consumed by adapters.
 - The sync workflow and PR step have never run on GitHub. GitHub rate-limit handling in the GraphQL path is the generic retry helper only.

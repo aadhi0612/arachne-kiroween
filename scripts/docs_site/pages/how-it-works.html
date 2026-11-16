@@ -206,6 +206,6 @@ flowchart TB
   <li><strong>No LLM fixer in production.</strong> The fixer model is configured as a mock, so live fixes are dependency-only; residual breakage in your own code is not patched.</li>
   <li><strong>Billing is off.</strong> The billing provider is <code>none</code>; "Upgrade" cannot take payment. Use "Request more uses" or wait for the reset.</li>
   <li><strong>Email and password sign-in only.</strong> Google sign-in is not configured.</li>
-  <li><strong>Advisory feed sync is not scheduled.</strong> The database serves its last good data; a "data stale" banner appears when sources are older than 48 hours.</li>
+  <li><strong>Advisory feed is daily, not live.</strong> OSV, CISA KEV and EPSS are published once a day and the app re-checks the feed hourly; a source that fails keeps its last good data, and a "data stale" banner appears when sources are older than 48 hours.</li>
   <li><strong>No S3 evidence store or audit anchor yet</strong>; very large job results that cannot be stored inline are dead-lettered rather than offloaded.</li>
 </ul></div>

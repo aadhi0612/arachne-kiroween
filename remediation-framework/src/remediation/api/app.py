@@ -137,7 +137,9 @@ def create_app(svc: Service, validator: TokenValidator, resource: str, secrets, 
         except Exception: return JSONResponse({"status": "db_unavailable"}, 503)
         try: data = svc.data_status(float(__import__("os").environ.get("SYNC_STALE_HOURS", "48")))
         except Exception: data = {"stale": True, "error": "status unavailable"}
-        return {"status": "ready", "data": data}      # stale data degrades to a warning, never to 503
+        try: feed = svc.vulns.feed_info()
+        except Exception: feed = {"enabled": False}
+        return {"status": "ready", "data": data, "feed": feed}      # stale data degrades to a warning, never to 503
 
     @app.get("/metrics")
     def metrics(): return Response(obs.metrics_text(), media_type="text/plain; version=0.0.4")

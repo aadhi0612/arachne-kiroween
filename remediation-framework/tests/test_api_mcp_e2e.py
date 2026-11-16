@@ -212,6 +212,27 @@ def test_sync_runs_recorded_audited_and_staleness_reported_in_readyz(env, monkey
     assert sum(a in ("sync.ok", "sync.failed") for a in audit_actions(env["ports"])) >= 3
 
 
+def test_readyz_says_when_the_advisory_feed_was_last_updated(env):
+    from test_advisory_feed import FakeS3, Upstream, sync, up as _up  # noqa: F401
+    from remediation.vulndb import feed as F
+    svc, api = env["svc"], env["api"]
+    assert api.get("/readyz").json()["feed"] == {"enabled": False}
+    u = Upstream()
+    import json as _j
+    from test_advisory_feed import BASE, KEV, EPSS, zip_of, rec, epss_csv
+    u.set(f"{BASE}/PyPI/all.zip", zip_of(rec("GHSA-aaaa-0001")), "e1")
+    u.set(f"{BASE}/npm/all.zip", zip_of(rec("GHSA-bbbb-0001", eco="npm")), "e2")
+    u.set(KEV, _j.dumps({"vulnerabilities": [{"cveID": "CVE-1"}]}).encode(), "e3")
+    u.set(EPSS, epss_csv([("CVE-1", "0.5")]), "e4")
+    s3 = FakeS3(); sync(s3, u)
+    svc.vulns.attach_feed(F.AdvisoryFeed(F.FeedReader(F.S3Objects(s3, "b"))))
+    try:
+        d = api.get("/readyz").json()
+        assert d["status"] == "ready" and d["feed"]["enabled"] and d["feed"]["fetched_at"].startswith("2026-11-16T02:00")
+    finally:
+        svc.vulns._remote = None
+
+
 def test_scheduled_sync_runs_once_per_interval(env):
     w = Worker(env["svc"], "sync-worker"); calls = []
     env["svc"].record_sync_run("seed", "ok", {}, None)        # a recent run exists

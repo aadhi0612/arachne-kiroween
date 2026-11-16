@@ -12,10 +12,12 @@ every requested unit ran, so the Lambda Errors metric sees it):
   billing_sweep      plans past grace / paid period reverted to Hatchling
   finish_deletions   account deletions whose cleanup a crash interrupted
   audit_anchor       each audit chain's head written to the blob store (skipped while no BLOB_BUCKET is configured)
+  advisory_sync      daily: OSV + CISA KEV + EPSS pulled, normalised and published as versioned shards + a manifest
+                     (written last) to ADVISORY_BUCKET (skipped while it is unset). The API Lambda loads them.
 No `units` in the event = TICK (reap_jobs, dispatch).
 
 Configuration: FIX_JOB_PROJECT (required: import fails without it), FIX_JOB_MAX_BUILDS, DISPATCH_LEASE_SECONDS,
-WORKER_MAX_JOBS_PER_INVOCATION (default 5). Ruling 31 (per-job tenant-scoped build credentials) is still OPEN.
+WORKER_MAX_JOBS_PER_INVOCATION (default 5), ADVISORY_BUCKET, ADVISORY_ECOSYSTEMS (comma list; default: the sync set). Ruling 31 (per-job tenant-scoped build credentials) is still OPEN.
 Bootstrap (the Service and its store) runs once per execution environment at import, as in lambda_entry.
 """
 from __future__ import annotations
@@ -33,7 +35,8 @@ from .store.scopes import SystemScope
 log = logging.getLogger("remediation.lambda_worker")
 UTC = dt.timezone.utc
 TICK = ("reap_jobs", "dispatch")
-UNITS = ("reap_jobs", "dispatch", "usage_reaper", "billing_sweep", "finish_deletions", "audit_anchor")
+UNITS = ("reap_jobs", "dispatch", "usage_reaper", "billing_sweep", "finish_deletions", "audit_anchor",
+         "advisory_sync")
 MIN_REMAINING_MS = 10_000      # a dispatch is a claim + one StartBuild call: seconds, not minutes
 
 
@@ -75,6 +78,23 @@ def _audit_anchor(event, context):
     return anchor_heads(svc.storage.bind(SystemScope("audit-anchor")).audit, svc.blobs, dt.datetime.now(UTC))
 
 
+def _advisory_sync(event, context):
+    bucket = os.environ.get("ADVISORY_BUCKET", "").strip()
+    if not bucket:
+        return "skipped: ADVISORY_BUCKET unset"
+    from .aws import client
+    from .sync.advisory_feed import run_feed_sync
+    from .sync.http import make_client
+    from .vulndb.feed import S3Objects
+    eco = [e.strip() for e in os.environ.get("ADVISORY_ECOSYSTEMS", "").split(",") if e.strip()] or None
+    left = (lambda: context.get_remaining_time_in_millis() / 1000 - 30) if context is not None else None
+    http = make_client(timeout=120.0)
+    try:
+        return run_feed_sync(S3Objects(client("s3"), bucket), http, ecosystems=eco, time_left=left)
+    finally:
+        http.close()
+
+
 RUNNERS = {
     "reap_jobs": lambda event, context: dispatcher.q.reap(),
     "dispatch": _dispatch,
@@ -83,6 +103,7 @@ RUNNERS = {
     "finish_deletions": lambda event, context: dispatcher.svc.storage.bind(
         SystemScope("account-deletions")).accounts.finish_deletions(),
     "audit_anchor": _audit_anchor,
+    "advisory_sync": _advisory_sync,
 }
 
 

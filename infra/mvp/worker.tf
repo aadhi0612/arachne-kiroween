@@ -14,6 +14,9 @@
 #   anchor    cron :05 hourly    audit_anchor: each audit chain head to the blob store (spec 2.7, hourly). SKIPPED
 #                                (returns "skipped: no blob store") until BLOB_BUCKET/BLOB_KMS_KEY_ID and the S3/KMS
 #                                grants exist: owner decision (Object Lock bucket + CMK).
+#   advisory  rate(1 day)        advisory_sync: OSV bulk + CISA KEV + EPSS -> versioned shards + manifest.json (last) in the
+#                                advisory bucket (advisories.tf). Skips unchanged sources by ETag; a failing source keeps its
+#                                last good shard. Minutes, not seconds: see the timeout/memory note on the function.
 #
 # Overlap: reserved concurrency 1 (var.worker_reserved_concurrency) serialises every unit. That is what guards the
 # dispatcher's capacity check (read in-flight builds, then StartBuild): two concurrent dispatchers could both see one
@@ -32,6 +35,7 @@ locals {
     billing   = { expression = "cron(15 * * * ? *)", units = ["billing_sweep"] }
     deletions = { expression = "rate(30 minutes)", units = ["finish_deletions"] }
     anchor    = { expression = "cron(5 * * * ? *)", units = ["audit_anchor"] }
+    advisory  = { expression = "rate(1 day)", units = ["advisory_sync"] }
   }
 }
 
@@ -47,10 +51,11 @@ resource "aws_lambda_function" "worker" {
   package_type  = "Image"
   image_uri     = "${aws_ecr_repository.app.repository_url}:${var.image_tag}"
   architectures = ["x86_64"]
-  memory_size   = var.lambda_memory_mb # bootstrap loads the same Service/KB as the API
-  # A pass is seconds (a dispatch is a claim + StartBuild); 300 s leaves room for a large
-  # deletion or anchor backlog. dispatch stops claiming with < 10 s left.
-  timeout                        = 300
+  memory_size   = var.worker_memory_mb # bootstrap loads the same Service/KB as the API; advisory_sync holds one OSV all.zip in memory
+  # A tick is seconds (a dispatch is a claim + StartBuild; it stops claiming with < 10 s left). The daily advisory_sync
+  # downloads and publishes the OSV bulk zips and stops starting new sources when < 45 s remain, so it needs minutes.
+  # Reserved concurrency 1 means ticks queue behind it (async queue, 600 s max age): a dispatch delay, never a loss.
+  timeout                        = var.worker_timeout_seconds
   reserved_concurrent_executions = var.worker_reserved_concurrency
 
   image_config {
@@ -78,10 +83,12 @@ resource "aws_lambda_function" "worker" {
       FIX_JOB_MAX_BUILDS             = tostring(var.fix_job_concurrency)
       DISPATCH_LEASE_SECONDS         = "900"
       WORKER_MAX_JOBS_PER_INVOCATION = "5"
+
+      ADVISORY_BUCKET = aws_s3_bucket.advisories.bucket
     }
   }
 
-  depends_on = [aws_iam_role_policy.dispatcher, aws_ecr_repository_policy.lambda_pull]
+  depends_on = [aws_iam_role_policy.dispatcher, aws_iam_role_policy.dispatcher_advisories, aws_ecr_repository_policy.lambda_pull]
 }
 
 # Scheduler invokes asynchronously. A failed pass is not retried (the next tick is the retry); an invocation
