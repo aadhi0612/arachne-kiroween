@@ -181,8 +181,8 @@ def feed_from_env(env, client=None) -> AdvisoryFeed | None:
     if not bucket:
         return None
     if client is None:
-        from ..aws import client as aws_client
-        client = aws_client("s3")
+        from ..aws import s3_reader_client
+        client = s3_reader_client()
     try:
         ttl = float(env.get("ADVISORY_REFRESH_SECONDS") or DEFAULT_TTL)
     except ValueError:

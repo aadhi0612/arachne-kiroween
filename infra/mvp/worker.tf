@@ -54,7 +54,7 @@ resource "aws_lambda_function" "worker" {
   memory_size   = var.worker_memory_mb # bootstrap loads the same Service/KB as the API; advisory_sync holds one OSV all.zip in memory
   # A tick is seconds (a dispatch is a claim + StartBuild; it stops claiming with < 10 s left). The daily advisory_sync
   # downloads and publishes the OSV bulk zips and stops starting new sources when < 45 s remain, so it needs minutes.
-  # Reserved concurrency 1 means ticks queue behind it (async queue, 600 s max age): a dispatch delay, never a loss.
+  # Reserved concurrency 1 means other invocations queue behind it (async queue, 600 s max age): dispatch is delayed and a queued invocation older than that is dropped (the next tick/hour replaces it).
   timeout                        = var.worker_timeout_seconds
   reserved_concurrent_executions = var.worker_reserved_concurrency
 

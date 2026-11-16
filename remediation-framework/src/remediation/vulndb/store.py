@@ -160,6 +160,7 @@ class VulnStore:
 
     def feed(self) -> list[Advisory]:
         """All advisories ordered by (modified, id): a stable order for cursor paging."""
+        self._maybe_refresh()
         if self._feed is None:
             self._feed = sorted(self.all_advisories(), key=lambda a: (a.modified, a.id))
         return self._feed

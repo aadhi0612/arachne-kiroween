@@ -19,7 +19,7 @@ import logging
 import zipfile
 
 from ..vulndb import feed as F
-from . import feeds, osv_bulk
+from . import feeds, licenses, osv_bulk
 from .http import get_with_retry
 from .runner import DEFAULT_ECOSYSTEMS
 
@@ -42,18 +42,24 @@ def fetch_osv(http, eco: str, etag, base: str = osv_bulk.BASE):
     if r.status_code == 304:
         return None
     r.raise_for_status()
-    recs = []
+    recs, total = [], 0
+    stats = {"withdrawn": 0, "rejected": collections.Counter()}
     with zipfile.ZipFile(io.BytesIO(r.content)) as zf:
         for n in zf.namelist():
-            if n.endswith(".json"):
-                recs.append(json.loads(zf.read(n)))
-    stats = {"withdrawn": 0, "rejected": collections.Counter()}
+            if not n.endswith(".json"):
+                continue
+            total += 1
+            vid = n.rsplit("/", 1)[-1][:-5]
+            if not licenses.admit(vid):                  # the entry name is the id: refused records are never parsed or held
+                stats["rejected"][licenses.refusal_reason(vid)] += 1
+                continue
+            recs.append(json.loads(zf.read(n)))
     keep, _ = osv_bulk._filter(recs, stats)
     if not keep:
         raise ValueError(f"{eco}: no admitted records in all.zip; refusing to publish an empty shard")
     keep.sort(key=lambda x: x["id"])
     body = "".join(json.dumps(x, separators=(",", ":")) + "\n" for x in keep).encode()
-    return _gz(body), len(keep), r.headers.get("etag"), {"fetched": len(recs), "withdrawn": stats["withdrawn"],
+    return _gz(body), len(keep), r.headers.get("etag"), {"fetched": total, "withdrawn": stats["withdrawn"],
                                                             "rejected": sum(stats["rejected"].values())}
 
 
