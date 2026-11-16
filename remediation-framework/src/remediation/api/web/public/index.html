@@ -8,7 +8,7 @@
 <meta name="theme-color" content="#eef7f6">
 <meta name="color-scheme" content="light dark">
 <script id="theme-init">(function(){var d=document.documentElement,K='arachne-theme',E='arachne-themechange',m=window.matchMedia?window.matchMedia('(prefers-color-scheme: dark)'):null;function g(k){try{return localStorage.getItem(k)}catch(e){return null}}function s(k,v){try{localStorage.setItem(k,v)}catch(e){}}function ok(v){return v==='light'||v==='dark'}var t=g(K);if(!ok(t)){t=g('arachne-docs-theme');if(ok(t))s(K,t);else t=null}if(t)d.setAttribute('data-theme',t);function dark(){var a=d.getAttribute('data-theme');return a?a==='dark':!!(m&&m.matches)}function paint(){var on=dark(),i,b=document.querySelectorAll('[data-theme-toggle]'),c=document.querySelector('meta[name=theme-color]');d.setAttribute('data-scheme',on?'dark':'light');for(i=0;i<b.length;i++)b[i].setAttribute('aria-pressed',on?'true':'false');if(c)c.setAttribute('content',on?'#0a1819':'#eef7f6')}function apply(v,save){if(ok(v))d.setAttribute('data-theme',v);else d.removeAttribute('data-theme');if(save&&ok(v))s(K,v);paint();try{window.dispatchEvent(new CustomEvent(E,{detail:{theme:dark()?'dark':'light'}}))}catch(e){}}window.arachneTheme={isDark:dark,set:function(v){apply(v,true)},toggle:function(){apply(dark()?'light':'dark',true)}};if(m){var f=function(){if(!d.getAttribute('data-theme'))apply(null)};if(m.addEventListener)m.addEventListener('change',f);else if(m.addListener)m.addListener(f)}window.addEventListener('storage',function(e){if(e.key===K&&ok(e.newValue))apply(e.newValue)});document.addEventListener('click',function(e){var x=e.target&&e.target.closest?e.target.closest('[data-theme-toggle]'):null;if(x){e.preventDefault();window.arachneTheme.toggle()}});document.addEventListener('DOMContentLoaded',paint);paint()})();</script>
-<link rel="stylesheet" href="/static/landing.css?v=73602e7848">
+<link rel="stylesheet" href="/static/landing.css?v=15ecee3d0b">
 <script type="importmap">
 { "imports": {
   "three": "/static/vendor/three/three.module.min.js?v=08fd7545d1",
@@ -152,20 +152,54 @@
 </section>
 
 <main class="below">
-  <section class="scene" id="how">
+  <section class="scene flow" id="how">
     <div class="sec-k">01 &middot; HOW IT WORKS</div>
-    <h2>How it works</h2>
-    <p class="mut">Four steps, one pull request.</p>
-    <div class="steps">
-      <div class="step"><div class="n">Step 1 &middot; CONNECT</div><h3>Connect your repo</h3>
-        <p class="mut">Sign in, then point Arachne at a repository. Read-only until you say otherwise.</p></div>
-      <div class="step"><div class="n">Step 2 &middot; SCAN</div><h3>Find vulnerabilities</h3>
-        <p class="mut">A scan checks your dependencies against known advisories &mdash; KEV and EPSS ranked first.</p></div>
-      <div class="step"><div class="n">Step 3 &middot; FIX</div><h3>Auto-fix</h3>
-        <p class="mut">A resolver agent proposes safe version bumps and runs your tests before anything ships.</p></div>
-      <div class="step"><div class="n">Step 4 &middot; PR</div><h3>PR with evidence</h3>
-        <p class="mut">Every PR carries the plan, the gates it passed, and the diff &mdash; proof, not alerts.</p></div>
-    </div>
+    <h2>From alert to pull request in seven steps</h2>
+    <p class="flow-lead">This is the same path the tour above follows. Each step says what Arachne does and what you get.</p>
+    <ol class="flow-steps">
+      <li class="flow-step">
+        <div class="flow-mark"><span class="flow-n">01</span><span class="flow-ico"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2v9"/><circle cx="12" cy="15" r="4"/><path d="M8.5 13 5 10.5M15.5 13 19 10.5M9 18l-3 3M15 18l3 3"/></svg></span></div>
+        <div class="flow-body"><div class="flow-k">DROP</div><h3>Meet AR-8</h3>
+          <p>Arachne is the agent that works through your vulnerable dependencies so you do not have to chase every alert by hand.</p>
+          <p class="flow-get"><b>You get</b> A clear picture of what is about to happen, and nothing touched yet.</p></div>
+      </li>
+      <li class="flow-step">
+        <div class="flow-mark"><span class="flow-n">02</span><span class="flow-ico"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M10 14a4 4 0 0 0 5.7 0l3-3a4 4 0 0 0-5.7-5.7l-1 1"/><path d="M14 10a4 4 0 0 0-5.7 0l-3 3a4 4 0 0 0 5.7 5.7l1-1"/></svg></span></div>
+        <div class="flow-body"><div class="flow-k">CONNECT</div><h3>Point it at a repository</h3>
+          <p>Sign in and add a repository by its owner and name. Arachne starts read-only and asks before it can do more.</p>
+          <p class="flow-get"><b>You get</b> A project in your organisation, ready to scan.</p></div>
+      </li>
+      <li class="flow-step">
+        <div class="flow-mark"><span class="flow-n">03</span><span class="flow-ico"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="6.5"/><path d="m16 16 5 5"/></svg></span></div>
+        <div class="flow-body"><div class="flow-k">SCAN</div><h3>See what is actually exposed</h3>
+          <p>Arachne reads the dependencies your manifests declare and matches them against known advisories, with actively exploited and most likely to be exploited issues first.</p>
+          <p class="flow-get"><b>You get</b> A short, ranked list instead of a wall of alerts.</p></div>
+      </li>
+      <li class="flow-step">
+        <div class="flow-mark"><span class="flow-n">04</span><span class="flow-ico"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M14.5 6.5a4 4 0 0 0-5 5L3 18l3 3 6.5-6.5a4 4 0 0 0 5-5L15 12l-3-3z"/></svg></span></div>
+        <div class="flow-body"><div class="flow-k">FIX</div><h3>Write the fix and prove it</h3>
+          <p>In a sandbox, a resolver picks the lowest safe version, patches your manifest and runs five gates: reinstall, build, independent rescan, tests and policy.</p>
+          <p class="flow-get"><b>You get</b> A verified fix, or an honest answer that it could not be verified.</p></div>
+      </li>
+      <li class="flow-step">
+        <div class="flow-mark"><span class="flow-n">05</span><span class="flow-ico"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="6" cy="6" r="2.5"/><circle cx="6" cy="18" r="2.5"/><circle cx="18" cy="18" r="2.5"/><path d="M6 8.5v7M18 15.5V10a3 3 0 0 0-3-3h-3"/><path d="m14 4-3 3 3 3"/></svg></span></div>
+        <div class="flow-body"><div class="flow-k">PR</div><h3>Open a pull request with evidence</h3>
+          <p>When you approve, Arachne pushes a branch and opens the pull request. It carries the plan, the gate results and the diff.</p>
+          <p class="flow-get"><b>You get</b> A pull request you can review with the proof attached.</p></div>
+      </li>
+      <li class="flow-step">
+        <div class="flow-mark"><span class="flow-n">06</span><span class="flow-ico"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="4" y="4" width="7" height="7" rx="1.5"/><rect x="13" y="4" width="7" height="7" rx="1.5"/><rect x="4" y="13" width="7" height="7" rx="1.5"/><rect x="13" y="13" width="7" height="7" rx="1.5"/></svg></span></div>
+        <div class="flow-body"><div class="flow-k">TEARDOWN</div><h3>Nothing is a black box</h3>
+          <p>The tour pulls AR-8 apart so you can see its parts. Every fix is just as open: the plan, each gate and the exact diff are there to inspect.</p>
+          <p class="flow-get"><b>You get</b> A reason to trust the change, not just a green tick.</p></div>
+      </li>
+      <li class="flow-step">
+        <div class="flow-mark"><span class="flow-n">07</span><span class="flow-ico"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3 5 6v5c0 4.5 3 8 7 10 4-2 7-5.5 7-10V6z"/><path d="m9 12 2 2 4-4"/></svg></span></div>
+        <div class="flow-body"><div class="flow-k">HOLD</div><h3>You stay in charge</h3>
+          <p>Arachne never merges anything and never opens a pull request without your approval. Merging is always yours.</p>
+          <p class="flow-get"><b>You get</b> Three free fixes every month, no card required.</p></div>
+      </li>
+    </ol>
   </section>
 
   <section class="scene" id="pricing">

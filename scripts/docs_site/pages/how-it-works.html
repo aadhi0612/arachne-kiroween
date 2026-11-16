@@ -54,26 +54,26 @@ sequenceDiagram
   participant W as Worker Lambda
   participant CB as CodeBuild job
   participant GH as GitHub
-  You->>API: Scan project (web) or repos_affected (MCP)
+  You->>API: Scan project or repos_affected
   API->>GH: shallow clone
   API->>DB: upsert findings
-  API-->>You: findings (KEV, EPSS, fixed versions)
-  You->>API: Fix this / fix_submit (idempotency key)
-  API->>DB: entitlement check, reserve 1 use, enqueue job (queued)
+  API-->>You: Findings, KEV, EPSS, fixed versions
+  You->>API: Fix this or fix_submit
+  API->>DB: Check plan, reserve 1 use, enqueue job
   API-->>You: job_id
   loop every minute
-    W->>DB: reap expired leases, claim job (running)
-    W->>CB: StartBuild (TENANT_ID, JOB_ID, LEASE_OWNER only)
+    W->>DB: Reap expired leases, claim job
+    W->>CB: StartBuild with job identifiers only
   end
-  CB->>GH: anonymous clone (public repos)
-  CB->>CB: resolve, patch, 5 gates in sandbox
-  CB->>DB: complete (done + outcome), approval pending
-  You->>API: read plan, gates, diff
+  CB->>GH: Anonymous clone, public repos
+  Note over CB: Resolve, patch, run 5 gates in the sandbox
+  CB->>DB: Complete with outcome, approval pending
+  You->>API: Read plan, gates, diff
   You->>API: Approve PR
   You->>API: Open PR / pr_open
   API->>DB: check verified + approved
-  API->>GH: push remediation branch, open PR with evidence
-  API->>DB: consume the reserved use
+  API->>GH: Push branch, open PR with evidence
+  API->>DB: Consume the reserved use
   API-->>You: PR URL
 </pre></div>
 <div class="callout tip"><p class="callout-title">Tip</p>
