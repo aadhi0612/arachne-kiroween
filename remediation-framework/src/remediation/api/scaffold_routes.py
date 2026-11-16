@@ -16,7 +16,7 @@ from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from fastapi.responses import JSONResponse
 
 from .. import scaffold as S
-from ..auth import Principal
+from ..auth import AuthError, Principal
 from .auth_routes import RateLimiter
 
 MAX_BODY = 65536
@@ -28,6 +28,7 @@ def scaffold_router(authenticate: Callable[[Request], Principal], svc=None, limi
 
     def person(request: Request) -> Principal:
         p = authenticate(request)
+        if not p.account_id: raise AuthError("this credential carries no person", 403, "account_required")
         p.require("projects:read")
         if not limiter.allow(f"{p.tenant}:{p.sub}"): raise HTTPException(429, "too many requests")
         return p
@@ -43,7 +44,7 @@ def scaffold_router(authenticate: Callable[[Request], Principal], svc=None, limi
 
     def run(data: dict) -> S.Plan:
         return S.plan(data.get("language"), data.get("packages", []), data.get("project_name"),
-                      registry=getattr(svc, "registry", None), vulns=getattr(svc, "vulns", None))
+                      registry=_registry(svc), vulns=getattr(svc, "vulns", None))
 
     @r.get("/languages")
     def languages(p: Principal = Depends(person)):
@@ -73,3 +74,20 @@ async def _in_thread(fn, *a):
     """Version lookups are blocking network calls: keep them off the event loop."""
     from starlette.concurrency import run_in_threadpool
     return await run_in_threadpool(fn, *a)
+
+
+class _Chain:
+    """The service's registry client first (the mirror serves PyPI and npm only), then the public registries for the rest."""
+    def __init__(self, first, fallback): self.first, self.fallback = first, fallback
+
+    def versions(self, eco, name):
+        try:
+            if self.first is not None: return self.first.versions(eco, name)
+        except KeyError:
+            pass
+        return self.fallback.versions(eco, name)
+
+
+def _registry(svc):
+    from ..registry import MultiRegistry
+    return _Chain(getattr(svc, "registry", None), MultiRegistry())

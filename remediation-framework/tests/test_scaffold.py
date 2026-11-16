@@ -213,7 +213,7 @@ def test_roundtrip_composer_gemfile_pubspec_rebar_package_swift(tmp_path):
     assert yaml.safe_load(f["pubspec.yaml"])["dependencies"] == {"http": "any"}
     f = S.scaffold("swift", [{"name": "apple/swift-argument-parser", "version": "1.3.0"}], "my-tool")
     assert '.package(url: "https://github.com/apple/swift-argument-parser.git", exact: "1.3.0")' in f["Package.swift"]
-    assert "Sources/MyTool/MyTool.swift" in f
+    assert set(f) == {"Package.swift", "README.md", ".gitignore"}
     f = S.scaffold("erlang", [{"name": "cowboy", "version": "2.10.0"}], "x")
     assert re.search(r'\{deps, \[\n    \{cowboy, "2\.10\.0"\}\n\]\}\.', f["rebar.config"])
     from remediation.ecosystems import detect_only
@@ -422,11 +422,14 @@ def test_api_read_only_scope_is_enough_and_other_scopes_are_not(ws):
     owner = person(ws)
     _org, viewer, _h = _org_member(ws, owner, "viewer")
     assert viewer.post("/v1/scaffold", json=BODY).status_code == 200
-    ro = bearer(ws, owner.tenant, ["projects:read"])
+    ro = bearer(ws, owner.tenant, ["projects:read"], account_id=owner.aid)
     assert ws.bearer.post("/v1/scaffold", json=BODY, headers=ro).status_code == 200      # a bearer token needs no CSRF
-    no = bearer(ws, owner.tenant, ["jobs:read"])
+    no = bearer(ws, owner.tenant, ["jobs:read"], account_id=owner.aid)
     assert ws.bearer.post("/v1/scaffold", json=BODY, headers=no).status_code == 403
     assert ws.bearer.get("/v1/scaffold/languages", headers=no).status_code == 403
+    svc_cred = bearer(ws, owner.tenant, ["projects:read"])                                # a service credential: no person
+    r = ws.bearer.post("/v1/scaffold", json=BODY, headers=svc_cred)
+    assert r.status_code == 403 and r.json()["error"] == "account_required"
 
 
 def test_api_stores_nothing_and_pushes_nothing(ws):
@@ -453,3 +456,32 @@ def test_connect_view_has_the_new_project_card_and_stays_self_contained(ws):
     assert "alert(" not in html and "innerHTML" not in html
     css = TestClient(ws.app, base_url=ws.bearer.base_url).get("/static/app.css").text
     assert ".scf-pre" in css and "http://" not in css.replace("http://www.w3.org", "")
+
+
+def test_swift_advisories_named_by_url_are_found():
+    st = VulnStore()
+    st.add(Advisory("FIX-SWIFT-1", [], "s", [Affected("SwiftURL", "github.com/apple/swift-argument-parser",
+           [{"type": "ECOSYSTEM", "events": [{"introduced": "0"}, {"fixed": "1.3.1"}]}])], license="fixture"))
+    p = S.plan("swift", [{"name": "apple/swift-argument-parser", "version": "1.0.0"}], "x", vulns=st)
+    assert "FIX-SWIFT-1" in p.pins[0].why and p.pins[0].checked
+
+
+def test_failed_check_of_a_given_version_is_said_and_claims_nothing():
+    class Boom:
+        def lookup(self, *a): raise RuntimeError("db down")
+    p = S.plan("python", [{"name": "requests", "version": "2.31.0"}], "x", vulns=Boom())
+    assert "Could not check" in p.pins[0].why and not p.pins[0].checked
+    assert "Pins were checked" not in p.files["README.md"]
+
+
+def test_registry_budget_degrades_to_unpinned(monkeypatch):
+    import threading
+    release = threading.Event()
+    class Slow:
+        def versions(self, e, n): release.wait(5); return []
+    monkeypatch.setattr(S, "FETCH_BUDGET_S", 0.2)
+    try:
+        p = S.plan("python", [{"name": "requests"}], "x", registry=Slow(), vulns=VulnStore(), now=NOW)
+    finally:
+        release.set()
+    assert p.pins[0].version is None and "did not answer in time" in p.pins[0].why
