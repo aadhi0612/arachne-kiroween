@@ -163,7 +163,8 @@ def test_callback_stores_the_token_write_only_and_the_popup_page_names_the_exact
     r = link(a, gw)
     assert r.status_code == 200 and r.headers["content-type"].startswith("text/html")
     assert 'window.opener.postMessage({"type":"arachne-github","ok":true},"https://wb.test")' in r.text
-    assert "window.close()" in r.text and "'*'" not in r.text and '"*"' not in r.text
+    assert "window.close()" in r.text and "},300);" in r.text and "ok?" not in r.text       # a literal JS identifier would throw
+    assert "'*'" not in r.text and '"*"' not in r.text
     assert secret_of(gw, a.tenant, a.aid) == {"token": TOKEN, "login": "octo"}
     assert G.link_secret_name(a.tenant, a.aid).startswith(f"remediation/tenants/{a.tenant}/scm/github-oauth-")
     exch = next(c for c in gw.gh.calls if c[1].endswith("/login/oauth/access_token"))
@@ -282,8 +283,8 @@ def test_connect_validates_input(gw):
     assert a.c.post("/v1/scm/github/connect", json={"repos": []}).status_code == 422
     assert a.c.post("/v1/scm/github/connect", json={"repos": "octo/app-01"}).status_code == 422
     assert a.c.post("/v1/scm/github/connect", json={"repos": [f"o/r{i}" for i in range(21)]}).status_code == 422
-    bad = a.c.post("/v1/scm/github/connect", json={"repos": ["../../etc/passwd", 5, "https://evil/x/y"]}).json()["results"]
-    assert [x["ok"] for x in bad] == [False] * 3 and all(x["error"] == "invalid_repo" for x in bad)
+    bad = a.c.post("/v1/scm/github/connect", json={"repos": ["../../etc/passwd", 5, "https://evil/x/y", "a/..", "../b", "./x"]}).json()["results"]
+    assert [x["ok"] for x in bad] == [False] * 6 and all(x["error"] == "invalid_repo" for x in bad)
     assert a.c.get("/v1/scm/connections").json() == []
 
 
@@ -297,11 +298,11 @@ def test_post_and_delete_need_the_csrf_token(gw):
     assert a.c.get("/v1/scm/github/status").json()["linked"] is True
 
 
-def test_a_viewer_cannot_connect_or_unlink(gw):
+def test_a_viewer_cannot_connect_but_can_remove_their_own_sign_in(gw):
     owner = person(gw)
     org, viewer, h = _org_member(gw, owner, "viewer")
     assert viewer.post("/v1/scm/github/connect", json={"repos": ["o/r"]}).status_code == 403
-    assert viewer.delete("/v1/scm/github").status_code == 403
+    assert viewer.delete("/v1/scm/github").status_code == 200
     assert viewer.post("/v1/scaffold/publish", json={"repo_name": "x"}).status_code == 403
 
 
@@ -322,7 +323,7 @@ def test_person_b_never_sees_person_a_token_or_repos(gw):
     assert G.link_secret_name(a.tenant, a.aid) != G.link_secret_name(b.tenant, b.aid)
     assert G.link_secret_name(a.tenant, a.aid) != G.link_secret_name(a.tenant, b.aid)      # per person, not per tenant
     # B unlinking does nothing to A
-    assert b.c.delete("/v1/scm/github").status_code == 204
+    assert b.c.delete("/v1/scm/github").status_code == 200
     assert a.c.get("/v1/scm/github/status").json()["linked"] is True
 
 
@@ -337,13 +338,30 @@ def test_the_same_person_has_a_separate_link_per_organisation(gw):
 def test_unlink_revokes_at_github_and_deletes_the_secret(gw):
     a = person(gw)
     link(a, gw)
-    assert a.c.delete("/v1/scm/github").status_code == 204
+    out = a.c.delete("/v1/scm/github")
+    assert out.status_code == 200 and out.json() == {"revoked": True, "connections_cleared": 0}
     with pytest.raises(Exception): gw.svc.secret_store.get(G.link_secret_name(a.tenant, a.aid))
     rev = next(c for c in gw.gh.calls if c[0] == "DELETE")
     assert rev[1] == f"https://api.github.com/applications/{CLIENT_ID}/token" and rev[3] == {"access_token": TOKEN}
     assert rev[2]["authorization"].startswith("Basic ")
     assert a.c.get("/v1/scm/github/status").json()["linked"] is False
-    assert a.c.delete("/v1/scm/github").status_code == 204                                # idempotent
+    assert a.c.delete("/v1/scm/github").json() == {"revoked": False, "connections_cleared": 0}   # idempotent
+
+
+def test_unlink_also_clears_connection_secrets_holding_a_copy_of_the_token(gw):
+    a = person(gw)
+    link(a, gw)
+    gw.svc.scm_net = probe_net(private_names=["octo/app-05"])
+    conn = a.c.post("/v1/scm/github/connect", json={"repos": ["octo/app-05", "octo/app-01"]}).json()["results"]
+    priv = next(x for x in conn if x["full_name"] == "octo/app-05")["connection"]
+    own = a.c.post("/v1/scm/connections", json={"provider": "github", "repo": "someone/else", "token": "ghp_ownpersonaltoken0123456789"}).json()
+    assert gw.svc.secret_store.get(scm_secret_name(a.tenant, priv["id"])) == TOKEN
+    out = a.c.delete("/v1/scm/github").json()
+    assert out["connections_cleared"] == 1
+    with pytest.raises(Exception): gw.svc.secret_store.get(scm_secret_name(a.tenant, priv["id"]))
+    assert gw.svc.secret_store.get(scm_secret_name(a.tenant, own["id"])) == "ghp_ownpersonaltoken0123456789"   # untouched
+    listed = {c["repo"]: c for c in a.c.get("/v1/scm/connections").json()}
+    assert listed["octo/app-05"]["token"] is False and listed["someone/else"]["token"] is True
 
 
 def test_a_revoked_token_asks_to_continue_with_github_again(gw):

@@ -35,7 +35,7 @@ MAX_CONNECT = 20
 SEARCH_PAGES, SEARCH_PAGE_SIZE = 5, 100            # a search looks at the 500 most recently pushed repositories
 
 _SEG = r"[A-Za-z0-9._-]{1,100}"
-FULL_NAME = re.compile(rf"^({_SEG})/({_SEG})\Z")
+FULL_NAME = re.compile(rf"^(?!\.{{1,2}}/)({_SEG})/(?!\.{{1,2}}\Z)({_SEG})\Z")
 REPO_NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,99}\Z")
 _BRANCH = r"[A-Za-z0-9][A-Za-z0-9._/-]{0,100}"
 # method -> allowed path shapes. Anything else raises before a request is made.
@@ -117,6 +117,27 @@ def read_link(svc, tenant: str, account_id: str) -> dict | None:
     except ValueError:
         return None
     return d if isinstance(d, dict) and isinstance(d.get("token"), str) and d["token"] else None
+
+
+def drop_token_copies(svc, tenant: str, actor: str, token: str) -> int:
+    """Delete every connection secret in this organisation that holds a copy of `token` (private repositories connected
+    through GitHub sign-in) and mark those connections token-less. Only an exact match is touched."""
+    store, n = getattr(svc, "secret_store", None), 0
+    if store is None: return 0
+    for p in svc.projects(tenant):
+        b = svc.scm_block(p) or {}
+        if not (b.get("token") and b.get("provider") == "github"): continue
+        name = scm_secret_name(tenant, str(p["id"]))
+        try:
+            if store.get(name) != token: continue
+        except SecretNotFound:
+            continue
+        store.delete(name)
+        svc.add_project(tenant, actor, p["name"], p["repo"], p.get("local_path"), p.get("params"),
+                        scm_block={**b, "token": False}, provider="github")
+        svc.audit(tenant, actor, "scm.token_delete", str(p["id"]), {"provider": "github", "repo": p["repo"]})
+        n += 1
+    return n
 
 
 def delete_link(svc, tenant: str, account_id: str) -> None:

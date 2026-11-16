@@ -27,7 +27,7 @@ import time
 
 import httpx
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
-from fastapi import APIRouter, Depends, HTTPException, Request, Response
+from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
 
 from .. import github_link as G
@@ -65,7 +65,8 @@ def popup_page(origin: str, ok: bool, title: str, text: str, reason: str = "") -
     if reason: msg["reason"] = reason
     js = ("(function(){try{if(window.opener&&!window.opener.closed){window.opener.postMessage("
           + json.dumps(msg, separators=(",", ":")) + "," + json.dumps(origin) + ");}}catch(e){}"
-          "setTimeout(function(){try{window.close();}catch(e){}},ok?300:60000);})();").replace("</", "<\\/")
+          "setTimeout(function(){try{window.close();}catch(e){}},"
+          + ("300" if ok else "60000") + ");})();").replace("</", "<\\/")
     esc = html.escape
     doc = f"""<!doctype html>
 <html lang="en">
@@ -277,19 +278,25 @@ def github_router(svc, browser, public_url: str, *, limiter: RateLimiter | None 
                                                                can_store_token="pr:open" in p.scopes))
         except G.GitHubError as e:
             return refused(e)
+        except PermissionError:
+            return _err("invalid_repo", "That is not an allowed repository name.", field="repos")
         return {"results": results, "connected": sum(1 for x in results if x["ok"])}
 
-    @r.delete("/v1/scm/github", status_code=204)
+    @r.delete("/v1/scm/github")
     async def unlink(p: Principal = Depends(person)):
-        p.require("projects:write")
+        """Their own sign-in, so any role may remove it: revoke at GitHub (best effort), delete the stored token and any
+        connection secret that holds a copy of the same token (a private repository's connection)."""
         link = G.read_link(svc, p.tenant, p.account_id)
+        revoked, removed = False, 0
         if link is not None:
             c = cfg()
-            if c is not None: await _in_thread(G.revoke_grant, http(), c, link["token"])
-            try: G.delete_link(svc, p.tenant, p.account_id)
+            if c is not None: revoked = await _in_thread(G.revoke_grant, http(), c, link["token"])
+            try:
+                removed = await _in_thread(G.drop_token_copies, svc, p.tenant, p.sub, link["token"])
+                G.delete_link(svc, p.tenant, p.account_id)
             except G.GitHubError as e: return refused(e)
-            svc.audit(p.tenant, p.sub, "scm.github_unlink", "github", {"login": link.get("login")})
-        return Response(status_code=204)
+            svc.audit(p.tenant, p.sub, "scm.github_unlink", "github", {"login": link.get("login"), "revoked": revoked, "connections": removed})
+        return {"revoked": revoked, "connections_cleared": removed}
 
     # ---------------------------------------------------------------- new project -> new GitHub repository
     @r.post("/v1/scaffold/publish")
