@@ -103,7 +103,7 @@ and package. Arachne keeps its own copy, licence-filtered and attributed, and en
   <li><strong>KEV</strong>: listed in CISA's Known Exploited Vulnerabilities catalogue, i.e. exploited in the wild. Treat these first.</li>
   <li><strong>EPSS</strong>: the Exploit Prediction Scoring System probability (0 to 1) that the CVE is exploited in the next 30 days. Arachne reports the highest EPSS among an advisory's CVE aliases.</li>
 </ul>
-<p>The database is served from its last good sync. When sources have not synced for 48 hours the app shows a "data stale" banner.</p>
+<p>The database is the bundled advisory set plus a feed that updates itself daily (OSV, CISA KEV, EPSS), with no redeploy; the feed wins when both hold the same advisory. It is served from its last good sync, and the app shows when the feed was last updated. When sources have not synced for 48 hours the app shows a "data stale" banner.</p>
 
 <h2 id="jobs">Jobs<a class="anchor" href="#jobs" aria-label="Link to this section">#</a></h2>
 <p>A <strong>job</strong> is one sandboxed fix attempt for a project. It has a <strong>status</strong>

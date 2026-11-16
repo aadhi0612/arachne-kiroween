@@ -63,6 +63,9 @@ def build_service(env=os.environ) -> Service:
         from .vulndb.providers import OSVLiveProvider
         providers.append(OSVLiveProvider())
     vulns = VulnStore.load(kb, providers, synced_dir=Path(env["SYNC_DATA_DIR"]) if env.get("SYNC_DATA_DIR") else None)
+    from .vulndb.feed import feed_from_env
+    if (feed := feed_from_env(env)) is not None:      # ADVISORY_BUCKET: the daily synced feed on top of the bundled set
+        vulns.attach_feed(feed)
     reg_url = env.get("REGISTRY_URL", "http://mirror:4873")
     llm_kind = env.get("LLM_PROVIDER", "mock")
     llm = {"mock": lambda: MockLLM(),

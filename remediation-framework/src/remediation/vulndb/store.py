@@ -29,25 +29,80 @@ class VulnStore:
     def __init__(self, advisories: Iterable[Advisory] = (), kev: set[str] | None = None,
                  epss: dict[str, float] | None = None, providers: list | None = None):
         self._idx: dict[tuple[str, str], list[Advisory]] = defaultdict(list)
-        self.kev = kev or set()
-        self.epss = epss or {}
+        self._kev_base: set[str] = kev or set()
+        self._epss_base: dict[str, float] = epss or {}
+        self._kev, self._epss = self._kev_base, self._epss_base
         self.providers = providers or []
+        self._own: list[Advisory] = []            # the bundled advisories: the fallback under the synced feed
+        self._remote = None                       # AdvisoryFeed (S3), attached by attach_feed()
         self._by_id: dict[str, Advisory] = {}     # id and every alias (upper-cased) -> advisory
         self._feed: list[Advisory] | None = None  # (modified, id)-ordered view, rebuilt lazily after add()
         for a in advisories:
             self.add(a)
 
-    def add(self, a: Advisory):
+    @staticmethod
+    def _check(a: Advisory):
         if a.source.lower() in DENIED_SOURCES:
             raise LicenseError(f"source {a.source} is excluded by licence policy")
         if a.license not in ALLOWED_LICENSES:
             raise LicenseError(f"{a.id}: licence {a.license!r} not allowed")
+
+    @staticmethod
+    def _index(a: Advisory, idx, by_id):
         for af in a.affected:
-            self._idx[(_norm_eco(af.ecosystem), af.name)].append(a)
-        self._by_id[a.id.upper()] = a
+            idx[(_norm_eco(af.ecosystem), af.name)].append(a)
+        by_id[a.id.upper()] = a
         for al in a.aliases:
-            self._by_id.setdefault(al.upper(), a)
+            by_id.setdefault(al.upper(), a)
+
+    def add(self, a: Advisory):
+        self._check(a)
+        self._own.append(a)
+        self._index(a, self._idx, self._by_id)
         self._feed = None
+
+    # ---- the synced S3 feed (ADVISORY_BUCKET): loaded on top of the bundled set, refreshed on a TTL
+    def attach_feed(self, feed) -> "VulnStore":
+        """`feed` is a vulndb.feed.AdvisoryFeed. Nothing is fetched here: the first lookup after attach (and each lookup
+        after the feed's TTL) calls it, so an unreachable bucket never blocks start-up and never loses loaded data."""
+        self._remote = feed
+        return self
+
+    def _maybe_refresh(self):
+        r = self._remote
+        if r is not None and r.due() and r.refresh():
+            self._apply(r.data)
+
+    def _apply(self, data):
+        """Rebuild the indexes from synced + bundled advisories (synced wins by id) and swap them in whole."""
+        idx, by_id, synced = defaultdict(list), {}, []
+        for a in data.advisories:
+            try: self._check(a)
+            except LicenseError: continue
+            synced.append(a)
+        ids = {a.id for a in synced}
+        for a in synced + [b for b in self._own if b.id not in ids]:
+            self._index(a, idx, by_id)
+        self._idx, self._by_id, self._feed = idx, by_id, None
+        self._kev, self._epss = self._kev_base | data.kev, {**self._epss_base, **data.epss}
+
+    def feed_info(self) -> dict:
+        """Synced-feed facts for the UI banner (manifest only; never loads shards)."""
+        return self._remote.info() if self._remote is not None else {"enabled": False}
+
+    @property
+    def kev(self) -> set[str]:
+        self._maybe_refresh(); return self._kev
+
+    @kev.setter
+    def kev(self, v): self._kev_base = self._kev = v
+
+    @property
+    def epss(self) -> dict[str, float]:
+        self._maybe_refresh(); return self._epss
+
+    @epss.setter
+    def epss(self, v): self._epss_base = self._epss = v
 
     @classmethod
     def load(cls, kb: Path, providers: list | None = None, synced_dir: Path | None = None) -> "VulnStore":
@@ -71,6 +126,7 @@ class VulnStore:
         return store
 
     def all_advisories(self) -> list[Advisory]:
+        self._maybe_refresh()
         seen, out = set(), []
         for lst in self._idx.values():
             for a in lst:
@@ -80,6 +136,7 @@ class VulnStore:
 
     def get(self, advisory_id: str) -> Advisory | None:
         """By id or any alias (CVE/GHSA/OSV), case-insensitive; local first, then authoritative providers."""
+        self._maybe_refresh()
         hit = self._by_id.get((advisory_id or "").strip().upper())
         for p in self.providers:
             if hit is None and getattr(p, "authoritative", False):
@@ -89,6 +146,7 @@ class VulnStore:
     def by_package(self, ecosystem: str, package: str) -> list[Advisory]:
         """Every advisory naming this package: local, plus authoritative providers (the advisories table); no optional
         live providers, no version filter."""
+        self._maybe_refresh()
         eco = _norm_eco(ecosystem)
         out, seen = [], set()
         cands = list(self._idx.get((eco, norm_name(eco, package)), []))
@@ -107,6 +165,7 @@ class VulnStore:
         return self._feed
 
     def lookup(self, ecosystem: str, package: str, version: str) -> list[Match]:
+        self._maybe_refresh()
         eco = _norm_eco(ecosystem)
         name = norm_name(eco, package)
         cands = list(self._idx.get((eco, name), []))

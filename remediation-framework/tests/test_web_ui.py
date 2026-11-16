@@ -97,6 +97,7 @@ def test_data_banner_never_dumps_raw_json():
     assert "JSON.stringify" not in banner and "'[]'" not in banner
     assert "Advisory feed: using the built-in advisory set" in banner
     assert "stale or never synced" in banner and ".stale" in banner
+    assert "Advisory feed: last updated " in banner and "feed.fetched_at" in banner      # the synced feed's own timestamp
 
 
 def test_detail_views_have_empty_states_and_are_not_nav_tabs():

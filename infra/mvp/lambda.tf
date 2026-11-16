@@ -173,6 +173,10 @@ resource "aws_lambda_function" "api" {
       MCP_AUDIENCE       = aws_cognito_resource_server.mcp.identifier
       MCP_RESOURCE_SCOPE = local.mcp_resource_scope
 
+      # the daily synced advisory feed (advisories.tf): loaded on top of the bundled set, manifest re-checked hourly
+      ADVISORY_BUCKET          = aws_s3_bucket.advisories.bucket
+      ADVISORY_REFRESH_SECONDS = tostring(var.advisory_refresh_seconds)
+
       LLM_PROVIDER = "mock"
       SCM          = var.enable_github_scm ? "github" : "local"
       # GitHubGuard: writes only to this one repo; GITHUB_LIVE_WRITES=1 turns dry-run off (demo: real PRs)
@@ -181,5 +185,5 @@ resource "aws_lambda_function" "api" {
     }
   }
 
-  depends_on = [aws_iam_role_policy.api, aws_ecr_repository_policy.lambda_pull]
+  depends_on = [aws_iam_role_policy.api, aws_iam_role_policy.api_advisories, aws_ecr_repository_policy.lambda_pull]
 }

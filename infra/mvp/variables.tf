@@ -57,6 +57,24 @@ variable "lambda_memory_mb" {
   default     = 1024
 }
 
+variable "worker_memory_mb" {
+  type        = number
+  description = "Worker Lambda memory. The daily advisory_sync holds one OSV all.zip (npm is the largest) plus its records in memory."
+  default     = 2048
+}
+
+variable "worker_timeout_seconds" {
+  type        = number
+  description = "Worker Lambda timeout (Lambda maximum 900). Ticks take seconds; the daily advisory_sync takes minutes."
+  default     = 900
+}
+
+variable "advisory_refresh_seconds" {
+  type        = number
+  description = "How often the API re-checks the advisory feed's manifest.json (shards reload only when its version changed)."
+  default     = 3600
+}
+
 variable "api_throttle_rate" {
   type        = number
   description = "API Gateway steady-state requests/second across all clients (cost and abuse ceiling)."
