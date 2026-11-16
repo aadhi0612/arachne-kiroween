@@ -1,0 +1,11 @@
+{
+  "name": "demo-app",
+  "version": "0.1.0",
+  "private": true,
+  "license": "UNLICENSED",
+  "dependencies": {
+    "@types/node": "1.0.0",
+    "express": "1.2.0",
+    "no-such-pkg": "*"
+  }
+}

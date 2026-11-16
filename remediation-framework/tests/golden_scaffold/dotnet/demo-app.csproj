@@ -1,0 +1,12 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net8.0</TargetFramework>
+    <Nullable>enable</Nullable>
+  </PropertyGroup>
+  <ItemGroup>
+    <PackageReference Include="Newtonsoft.Json" Version="1.2.0" />
+    <PackageReference Include="No.Such.Pkg" Version="*" />
+    <PackageReference Include="Serilog" Version="1.0.0" />
+  </ItemGroup>
+</Project>

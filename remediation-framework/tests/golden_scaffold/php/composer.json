@@ -1,0 +1,11 @@
+{
+  "name": "example/demo-app",
+  "description": "demo-app project",
+  "type": "project",
+  "require": {
+    "php": ">=8.1",
+    "monolog/monolog": "1.2.0",
+    "no/such": "*",
+    "symfony/console": "1.0.0"
+  }
+}

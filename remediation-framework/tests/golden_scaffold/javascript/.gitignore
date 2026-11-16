@@ -1,0 +1,16 @@
+node_modules/
+dist/
+build/
+coverage/
+*.log
+.npm/
+
+# editors and OS
+.idea/
+.vscode/
+*.swp
+.DS_Store
+
+# secrets
+.env
+.env.*
