@@ -78,6 +78,34 @@ work for your own public repositories once they are on the allowlist (see <a hre
   <li><strong>Click Connect repository</strong>Arachne checks the address, detects whether the repository is public, and adds it as a <em>project</em>. Connecting never writes to the repository. Hatchling allows 3 connected repos.</li>
 </ol>
 
+<h2 id="connect-github">Connect GitHub in one click<a class="anchor" href="#connect-github" aria-label="Link to this section">#</a></h2>
+<p>On the Connect tab, choose <strong>GitHub</strong> and press <strong>Continue with GitHub</strong>. A small window opens on
+github.com; approve access there and it closes by itself. Arachne then lists your repositories (name, owner, public or private,
+language, default branch and last push). Search the list, tick the repositories you want, and press <strong>Connect
+selected</strong>. Nothing to type, no token to create.</p>
+<ul>
+<li><strong>What you approve.</strong> GitHub shows Arachne's OAuth App asking for the <code>repo</code> and <code>read:user</code> scopes. GitHub has no read-only scope for private repositories, so <code>repo</code> is the narrowest scope that can list them; Arachne only reads repository names and metadata with it, plus creating a repository when you ask it to (see <a href="#new-project">Starting a new project</a>).</li>
+<li><strong>The token stays on the server.</strong> It is stored write-only in AWS Secrets Manager, per person and organisation, and is never sent to your browser, logged, put in a URL or written to the audit log. <em>Disconnect GitHub</em> on the same page revokes it at GitHub and deletes it.</li>
+<li><strong>Public and private.</strong> Public repositories connect for scanning and fixing. Private repositories can be connected, but scanning and fixing them is not supported yet.</li>
+<li><strong>Pop-up blocked?</strong> The page falls back to signing in in the same tab and brings you back to the Connect tab.</li>
+<li><strong>Prefer a URL?</strong> <em>Enter a URL instead</em> shows the manual form below. It is also what you see when GitHub sign-in has not been set up on a deployment (the page says so in plain words).</li>
+</ul>
+
+<h3 id="github-oauth-app">Operators: create the GitHub OAuth App<a class="anchor" href="#github-oauth-app" aria-label="Link to this section">#</a></h3>
+<p>Continue with GitHub stays off until the deployment has an OAuth App. In GitHub, go to <em>Settings, Developer settings, OAuth Apps, New OAuth App</em> (create it under the organisation that should own it) and enter:</p>
+<table>
+<thead><tr><th>Field</th><th>Value</th></tr></thead>
+<tbody>
+<tr><td>Application name</td><td>Arachne</td></tr>
+<tr><td>Homepage URL</td><td><code>https://arachne.withaadhi.com</code></td></tr>
+<tr><td>Authorization callback URL</td><td><code>https://arachne.withaadhi.com/auth/github/callback</code></td></tr>
+</tbody>
+</table>
+<p>Generate a client secret, then store both values in AWS Secrets Manager (Terraform creates the two secrets empty; it never overwrites the values you set):</p>
+<pre><code class="lang-bash">aws secretsmanager put-secret-value --secret-id &amp;lt;prefix&amp;gt;/github_oauth_client_id --secret-string '&amp;lt;client id&amp;gt;'
+aws secretsmanager put-secret-value --secret-id &amp;lt;prefix&amp;gt;/github_oauth_client_secret --secret-string '&amp;lt;client secret&amp;gt;'</code></pre>
+<p>No redeploy is needed: the app reads them when a person opens the Connect tab. Organisations that restrict third-party OAuth apps must approve Arachne before their members can create repositories there.</p>
+
 <h2 id="connecting-repositories">Connecting repositories<a class="anchor" href="#connecting-repositories" aria-label="Link to this section">#</a></h2>
 <table>
 <thead><tr><th>Provider</th><th>Repository</th><th>Token for pull/merge requests</th><th>PR status</th></tr></thead>
@@ -176,9 +204,20 @@ generates only the basic setup, never application code:</p>
   </tbody>
 </table>
 <p>The files appear in a read-only preview with a tab per file. Copy one, or download everything as a <code>.zip</code>. Nothing is
-stored and nothing is pushed anywhere. If version data is not available for a package (for example the registry is unreachable, or
+stored, and nothing is pushed anywhere unless you create a GitHub repository from it (below). If version data is not available for a package (for example the registry is unreachable, or
 Swift, which has no package registry), Arachne leaves it unpinned and says so in the README; it never invents a version. Any
 other language gets a clear <em>language not supported yet</em> answer that lists the supported ones.</p>
+<h3 id="vulnerability-check">Vulnerability check<a class="anchor" href="#vulnerability-check" aria-label="Link to this section">#</a></h3>
+<p>Under the preview, <strong>Vulnerability check</strong> lists every advisory that affects the pinned versions: its id, severity
+and the version that fixes it. A clean result reads <em>No known vulnerabilities</em>. A package Arachne could not check (no
+advisory data, or left unpinned) is labelled as such and is never reported as clean.</p>
+<h3 id="create-github-repo">Create a GitHub repository<a class="anchor" href="#create-github-repo" aria-label="Link to this section">#</a></h3>
+<p>After <a href="#connect-github">Continue with GitHub</a>, <strong>Create GitHub repository</strong> creates a new repository in
+your own account (or an organisation you belong to), private or public, and pushes the generated files in one commit. It uses your
+GitHub sign-in, never Arachne's own credentials. The name is checked strictly; if it is already taken Arachne creates nothing and
+tells you. It never overwrites, force-pushes or deletes. GitHub adds its own first commit when a repository is created, so the history
+is that commit plus one Arachne commit holding every file. Then <strong>Connect it</strong> adds it as a project and, for a public
+repository, <strong>Scan it</strong> opens its findings.</p>
 <p>The same thing is available over the API for a signed-in person (a read-only role is enough):
 <code>GET /v1/scaffold/languages</code>, <code>POST /v1/scaffold</code> with
 <code>{"language": "python", "project_name": "demo", "packages": [{"name": "requests"}, {"name": "flask", "version": "3.0.0"}]}</code>,
@@ -190,7 +229,7 @@ and <code>POST /v1/scaffold/zip</code> for the archive. Up to 50 packages; names
 approved it in the web app. Start with <a href="/docs/mcp/install/">Install &amp; connect</a>.</p>
 <nav class="pager" aria-label="Previous and next pages"><a class="prev" href="/docs/"><span>Previous</span>Introduction</a><a class="next" href="/docs/how-it-works/"><span>Next</span>How it works</a></nav>
 </main>
-<aside class="toc" aria-label="On this page"><p class="toc-title">On this page</p><ul><li class="toc-h2"><a href="#sign-in">1. Sign in</a></li><li class="toc-h2"><a href="#connect">2. Connect a repository</a></li><li class="toc-h2"><a href="#connecting-repositories">Connecting repositories</a></li><li class="toc-h2"><a href="#download-patch">No token? Download the patch</a></li><li class="toc-h2"><a href="#scan">3. Scan it</a></li><li class="toc-h2"><a href="#fix">4. Click &quot;Fix this&quot;</a></li><li class="toc-h2"><a href="#evidence">5. Read the evidence</a></li><li class="toc-h2"><a href="#approve">6. Approve, then open the PR</a></li><li class="toc-h2"><a href="#new-project">Starting a new project (no repository yet)</a></li><li class="toc-h2"><a href="#from-your-assistant">Do the same from your AI assistant</a></li></ul></aside>
+<aside class="toc" aria-label="On this page"><p class="toc-title">On this page</p><ul><li class="toc-h2"><a href="#sign-in">1. Sign in</a></li><li class="toc-h2"><a href="#connect">2. Connect a repository</a></li><li class="toc-h2"><a href="#connect-github">Connect GitHub in one click</a></li><li class="toc-h3"><a href="#github-oauth-app">Operators: create the GitHub OAuth App</a></li><li class="toc-h2"><a href="#connecting-repositories">Connecting repositories</a></li><li class="toc-h2"><a href="#download-patch">No token? Download the patch</a></li><li class="toc-h2"><a href="#scan">3. Scan it</a></li><li class="toc-h2"><a href="#fix">4. Click &quot;Fix this&quot;</a></li><li class="toc-h2"><a href="#evidence">5. Read the evidence</a></li><li class="toc-h2"><a href="#approve">6. Approve, then open the PR</a></li><li class="toc-h2"><a href="#new-project">Starting a new project (no repository yet)</a></li><li class="toc-h3"><a href="#vulnerability-check">Vulnerability check</a></li><li class="toc-h3"><a href="#create-github-repo">Create a GitHub repository</a></li><li class="toc-h2"><a href="#from-your-assistant">Do the same from your AI assistant</a></li></ul></aside>
 </div>
 </body>
 </html>

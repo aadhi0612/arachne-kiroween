@@ -30,8 +30,13 @@ locals {
     # Placeholder: replace out-of-band with `aws secretsmanager put-secret-value` (Terraform ignores later changes).
     billing_webhook_secret = random_password.billing_webhook.result
     origin_verify          = random_password.origin_verify.result
+    # "Continue with GitHub" (api/github_routes.py): the GitHub OAuth App's client id and secret. Secrets Manager refuses an
+    # empty value, so the placeholder is the literal "not-configured", which the app reads as "feature off". Set the real
+    # values out-of-band (aws secretsmanager put-secret-value); ignore_changes below keeps Terraform from resetting them.
+    github_oauth_client_id     = "not-configured"
+    github_oauth_client_secret = "not-configured"
   }
-  placeholder_secrets = toset(["billing_webhook_secret"])
+  placeholder_secrets = toset(["billing_webhook_secret", "github_oauth_client_id", "github_oauth_client_secret"])
   secret_name         = { for k in keys(local.secret_values) : k => "${local.p}/${k}" }
 }
 
