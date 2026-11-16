@@ -47,26 +47,26 @@ scanners can spot a leaked one; if that happens, revoke it straight away.</p></d
 <h3 id="how-a-pat-is-checked">How a request is checked</h3>
 <div class="diagram wide"><pre class="mermaid">
 sequenceDiagram
-  autonumber
   participant C as MCP client
   participant S as Arachne /mcp
-  participant DB as Token + membership store
-  C->>S: POST /mcp, Authorization: Bearer arpat_...
-  S->>S: per-IP rate limit and lockout (before any token work)
-  S->>S: body at most 256 KiB
-  S->>S: prefix arpat_ means PAT, never parsed as a JWT
-  S->>DB: look up SHA-256(token)
+  participant DB as Token store
+  C->>S: POST /mcp with Bearer arpat_...
+  Note over S: Per-IP rate limit and lockout, before any token work
+  Note over S: Body at most 256 KiB
+  Note over S: Prefix arpat_ means PAT, never parsed as a JWT
+  S->>DB: Look up SHA-256 of the token
   alt unknown, malformed or revoked
-    DB-->>S: none
-    S-->>C: 401 invalid_token (counts as an IP auth failure)
+    DB-->>S: No match
+    Note over S: Counts as an IP auth failure
+    S-->>C: 401 invalid_token
   else live token
-    DB-->>S: account + organisation
-    S->>DB: live role of that person in that organisation
+    DB-->>S: Account and organisation
+    S->>DB: Live role in that organisation
     alt no longer a member
       S-->>C: 403 insufficient_scope
     else member
-      S->>S: tool scopes granted from the role, last-used bumped
-      S->>S: per-person rate limit, then tool scope + role check
+      Note over S: Scopes granted from the role, last-used bumped
+      Note over S: Per-person rate limit, then scope and role check
       S-->>C: 200 JSON-RPC result
     end
   end
