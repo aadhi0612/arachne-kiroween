@@ -9,15 +9,17 @@ terraform {
     random = { source = "hashicorp/random", version = "~> 3.6" }
   }
 
-  # State holds generated secrets and the Cognito app-client secret in plaintext.
-  # Before the first plan, bootstrap an encrypted, versioned S3 bucket (owner-gated) and uncomment:
-  # backend "s3" {
-  #   bucket       = "<state-bucket>"
-  #   key          = "arachne/mvp/terraform.tfstate"
-  #   region       = "us-east-1"
-  #   encrypt      = true
-  #   use_lockfile = true
-  # }
+  # State holds generated secrets and the Cognito app-client secret in plaintext, so the bucket is private,
+  # encrypted, versioned and TLS-only. It was created once by hand (it cannot manage itself):
+  #   aws s3api create-bucket --bucket arachne-mvp-<account>-tfstate  (+ public-access-block, versioning, SSE, TLS policy)
+  # Locking uses a lock file in the same bucket (use_lockfile), so no extra table is needed.
+  backend "s3" {
+    bucket       = "arachne-mvp-471112802887-tfstate"
+    key          = "arachne/mvp/terraform.tfstate"
+    region       = "us-east-1"
+    encrypt      = true
+    use_lockfile = true
+  }
 }
 
 provider "aws" {
