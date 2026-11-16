@@ -1,0 +1,9 @@
+[package]
+name = "demo-app"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+no-such-crate = "*"
+serde = "=1.2.0"
+tokio = "=1.0.0"

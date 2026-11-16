@@ -150,13 +150,47 @@ probability of exploitation in the next 30 days).</p></div>
 <div class="callout warning"><p class="callout-title">Warning</p>
 <p>Opening the PR is the step that spends a use. Opening the same job's PR again returns the existing PR and does not count twice.</p></div>
 
+<h2 id="new-project">Starting a new project (no repository yet)<a class="anchor" href="#new-project" aria-label="Link to this section">#</a></h2>
+<p>On the Connect tab, the <strong>Start a new project</strong> card sets up a project that has no repository. Pick a language,
+name the project and list the packages you need, one per line (<code>requests</code> or <code>flask==3.0.0</code>). Arachne
+generates only the basic setup, never application code:</p>
+<ul>
+  <li>the language's dependency manifest with each package pinned: the version you gave, or otherwise the newest release that no known advisory affects (and that is more than 7 days old);</li>
+  <li>a <code>README.md</code> that lists every package, its version and why it was pinned;</li>
+  <li>a <code>.gitignore</code>.</li>
+</ul>
+<table>
+  <thead><tr><th>Language</th><th>Manifest</th></tr></thead>
+  <tbody>
+    <tr><td>Python</td><td><code>requirements.txt</code></td></tr>
+    <tr><td>JavaScript (npm)</td><td><code>package.json</code></td></tr>
+    <tr><td>Java (Maven)</td><td><code>pom.xml</code></td></tr>
+    <tr><td>Go</td><td><code>go.mod</code></td></tr>
+    <tr><td>Rust (Cargo)</td><td><code>Cargo.toml</code> (plus an empty <code>src/lib.rs</code>)</td></tr>
+    <tr><td>PHP (Composer)</td><td><code>composer.json</code></td></tr>
+    <tr><td>Ruby (Bundler)</td><td><code>Gemfile</code></td></tr>
+    <tr><td>.NET (NuGet)</td><td><code>&lt;project&gt;.csproj</code></td></tr>
+    <tr><td>Dart (pub)</td><td><code>pubspec.yaml</code></td></tr>
+    <tr><td>Swift (SwiftPM)</td><td><code>Package.swift</code> (plus an empty source file)</td></tr>
+    <tr><td>Erlang (rebar3)</td><td><code>rebar.config</code></td></tr>
+  </tbody>
+</table>
+<p>The files appear in a read-only preview with a tab per file. Copy one, or download everything as a <code>.zip</code>. Nothing is
+stored and nothing is pushed anywhere. If version data is not available for a package (for example the registry is unreachable, or
+Swift, which has no package registry), Arachne leaves it unpinned and says so in the README; it never invents a version. Any
+other language gets a clear <em>language not supported yet</em> answer that lists the supported ones.</p>
+<p>The same thing is available over the API for a signed-in person (a read-only role is enough):
+<code>GET /v1/scaffold/languages</code>, <code>POST /v1/scaffold</code> with
+<code>{"language": "python", "project_name": "demo", "packages": [{"name": "requests"}, {"name": "flask", "version": "3.0.0"}]}</code>,
+and <code>POST /v1/scaffold/zip</code> for the archive. Up to 50 packages; names are validated strictly for each ecosystem.</p>
+
 <h2 id="from-your-assistant">Do the same from your AI assistant<a class="anchor" href="#from-your-assistant" aria-label="Link to this section">#</a></h2>
 <p>Everything above except the approval can be driven over MCP: <code>repos_affected</code> scans,
 <code>fix_submit</code> queues the job, <code>job_status</code> shows the gates, and <code>pr_open</code> opens the PR once you have
 approved it in the web app. Start with <a href="/docs/mcp/install/">Install &amp; connect</a>.</p>
 <nav class="pager" aria-label="Previous and next pages"><a class="prev" href="/docs/"><span>Previous</span>Introduction</a><a class="next" href="/docs/how-it-works/"><span>Next</span>How it works</a></nav>
 </main>
-<aside class="toc" aria-label="On this page"><p class="toc-title">On this page</p><ul><li class="toc-h2"><a href="#sign-in">1. Sign in</a></li><li class="toc-h2"><a href="#connect">2. Connect a repository</a></li><li class="toc-h2"><a href="#connecting-repositories">Connecting repositories</a></li><li class="toc-h2"><a href="#download-patch">No token? Download the patch</a></li><li class="toc-h2"><a href="#scan">3. Scan it</a></li><li class="toc-h2"><a href="#fix">4. Click &quot;Fix this&quot;</a></li><li class="toc-h2"><a href="#evidence">5. Read the evidence</a></li><li class="toc-h2"><a href="#approve">6. Approve, then open the PR</a></li><li class="toc-h2"><a href="#from-your-assistant">Do the same from your AI assistant</a></li></ul></aside>
+<aside class="toc" aria-label="On this page"><p class="toc-title">On this page</p><ul><li class="toc-h2"><a href="#sign-in">1. Sign in</a></li><li class="toc-h2"><a href="#connect">2. Connect a repository</a></li><li class="toc-h2"><a href="#connecting-repositories">Connecting repositories</a></li><li class="toc-h2"><a href="#download-patch">No token? Download the patch</a></li><li class="toc-h2"><a href="#scan">3. Scan it</a></li><li class="toc-h2"><a href="#fix">4. Click &quot;Fix this&quot;</a></li><li class="toc-h2"><a href="#evidence">5. Read the evidence</a></li><li class="toc-h2"><a href="#approve">6. Approve, then open the PR</a></li><li class="toc-h2"><a href="#new-project">Starting a new project (no repository yet)</a></li><li class="toc-h2"><a href="#from-your-assistant">Do the same from your AI assistant</a></li></ul></aside>
 </div>
 </body>
 </html>

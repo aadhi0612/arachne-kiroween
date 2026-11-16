@@ -11,6 +11,7 @@ from ..service import Service, NotApproved, NotFound, PrivateRepoUnsupported, Pr
 from . import web_assets
 from .auth_routes import BrowserAuth, auth_router
 from .billing_routes import billing_router
+from .scaffold_routes import scaffold_router
 from .scm_routes import scm_router
 from .token_routes import token_router
 from .usage_routes import denied_response, usage_router
@@ -122,6 +123,7 @@ def create_app(svc: Service, validator: TokenValidator, resource: str, secrets, 
             app.include_router(token_router(svc.audit, browser_auth, pats))
         app.include_router(scm_router(svc, browser_auth))
     app.include_router(usage_router(authenticate))
+    app.include_router(scaffold_router(authenticate, svc))
     from ..billing import NullProvider
     from ..billing.service import BillingService
     app.include_router(billing_router(getattr(svc, "billing", None) or BillingService(store, NullProvider()),
