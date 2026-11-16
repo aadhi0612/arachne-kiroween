@@ -1,0 +1,12 @@
+name: demo_app
+description: A new project.
+version: 0.1.0
+publish_to: none
+
+environment:
+  sdk: ">=3.0.0 <4.0.0"
+
+dependencies:
+  http: 1.2.0
+  no_such_pkg: any
+  path: 1.0.0

@@ -132,9 +132,32 @@ class NuGetClient:
         return [VersionInfo(v, None) for v in r.json()["versions"]]       # flat container has no publish times
 
 
+class PubDevClient:
+    def __init__(self, base="https://pub.dev", client=None):
+        self.base, self.c = base.rstrip("/"), client or httpx.Client(timeout=15, headers={"Accept": "application/vnd.pub.v2+json"})
+
+    def versions(self, ecosystem, name):
+        r = self.c.get(f"{self.base}/api/packages/{name}")
+        if r.status_code == 404: return []
+        r.raise_for_status()
+        return [VersionInfo(v["version"], _ts(v.get("published")), False, bool(v.get("retracted"))) for v in r.json().get("versions", [])]
+
+
+class HexClient:
+    def __init__(self, base="https://hex.pm", client=None):
+        self.base, self.c = base.rstrip("/"), client or httpx.Client(timeout=15, headers={"User-Agent": "remediation-platform"})
+
+    def versions(self, ecosystem, name):
+        r = self.c.get(f"{self.base}/api/packages/{name}")
+        if r.status_code == 404: return []
+        r.raise_for_status()
+        return [VersionInfo(v["version"], _ts(v.get("inserted_at")), False, False) for v in r.json().get("releases", [])]
+
+
 def registry_for(osv_ecosystem: str, **bases):
     return {"PyPI": PyPIJsonClient, "npm": NpmRegistryClient, "Maven": MavenMetadataClient, "Go": GoProxyClient, "crates.io": CratesClient,
-            "Packagist": PackagistClient, "RubyGems": RubyGemsClient, "NuGet": NuGetClient}[osv_ecosystem](**bases)
+            "Packagist": PackagistClient, "RubyGems": RubyGemsClient, "NuGet": NuGetClient,
+            "Pub": PubDevClient, "Hex": HexClient}[osv_ecosystem](**bases)
 
 
 class MultiRegistry:

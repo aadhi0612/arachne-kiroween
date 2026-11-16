@@ -31,3 +31,14 @@ command used here); the adapter runs `meteor npm test` when `package.json` decla
 ## Version comparison
 npm, Go and Cargo use semver; PyPI uses PEP 440; Maven, Composer, RubyGems and NuGet use an approximate numeric+qualifier comparator (`LooseVer`)
 that is not a faithful implementation of each scheme.
+
+## New-project scaffolding
+Every language with a pack in `enterprise-security-kb/languages/` (except `github-actions`, a CI format rather than a project language) can
+also be used to start a project that has no repository yet: the Connect view's "Start a new project" card, or `POST /v1/scaffold` and
+`POST /v1/scaffold/zip` (code: `remediation/scaffold.py`, `api/scaffold_routes.py`). It generates only the dependency manifest
+(`requirements.txt`, `package.json`, `pom.xml`, `go.mod`, `Cargo.toml`, `composer.json`, `Gemfile`, `<project>.csproj`, `pubspec.yaml`,
+`Package.swift`, `rebar.config`), a README that says why each package is pinned, and a `.gitignore`; Rust and Swift also get a comment-only
+source placeholder because their toolchains refuse an empty package. A package without a version is resolved to the newest release no known
+advisory affects (the resolver's version logic, advisory store and 7-day cooldown). With no version data (registry unreachable, Swift,
+which has no registry client) it is left unpinned and the README says so. Any other language is a 422 "language not supported yet" that lists
+the supported ones. A test asserts the KB language directories and the generator registry stay in step.

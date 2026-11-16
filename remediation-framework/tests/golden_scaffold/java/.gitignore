@@ -1,0 +1,17 @@
+target/
+*.class
+*.jar
+*.war
+.classpath
+.project
+.settings/
+
+# editors and OS
+.idea/
+.vscode/
+*.swp
+.DS_Store
+
+# secrets
+.env
+.env.*
