@@ -6,6 +6,72 @@
                         https://github.com/geelen/mcp-remote (community stdio bridge: --header, env var in header value)
        Cursor:          https://cursor.com/docs/context/mcp  (mcpServers.url + headers, ${env:NAME})
        VS Code:         https://code.visualstudio.com/docs/agents/reference/mcp-configuration (servers.type http, headers, inputs promptString password) -->
+<h2 id="ai-install">Let your AI assistant install it</h2>
+<p>Paste the prompt below into Claude Code, Claude Desktop, Cursor or any other agentic AI tool that can run commands or edit its own
+MCP configuration. It tells the assistant what to install, how to keep your token out of the chat, and how to check that it worked.
+Before you paste it, <a href="/app">create a token</a> (Dashboard → MCP access tokens) and put it in an environment variable yourself:
+<code>export ARACHNE_TOKEN="arpat_…"</code>.</p>
+<pre><code class="lang-text">Install and verify the Arachne MCP server for me.
+
+Endpoint: https://arachne.withaadhi.com/mcp (Streamable HTTP, JSON-RPC over HTTPS).
+Auth: a Bearer personal access token that starts with arpat_. I create it in the Arachne web app under
+Dashboard > MCP access tokens. Clients that support remote MCP with OAuth can instead sign in through
+Cognito; if I ask for that, follow your client's own OAuth flow.
+
+Token rules (important):
+- Do NOT ask me to paste the token into this chat.
+- Ask me to put it in an environment variable named ARACHNE_TOKEN (for example `export ARACHNE_TOKEN="arpat_..."`
+  in my shell profile) and reference that variable. If the variable is not set, stop and tell me how to set it.
+- Never print, echo, log, summarise or store the token or the value of ARACHNE_TOKEN, and do not write it into any
+  file you create or any commit.
+
+Use the section for my client. Do not invent flags or options that are not shown here.
+
+Claude Code:
+  claude mcp add --transport http arachne https://arachne.withaadhi.com/mcp \
+    --header "Authorization: Bearer $ARACHNE_TOKEN"
+
+Cursor (~/.cursor/mcp.json, or .cursor/mcp.json for one project):
+  {
+    "mcpServers": {
+      "arachne": {
+        "url": "https://arachne.withaadhi.com/mcp",
+        "headers": { "Authorization": "Bearer ${env:ARACHNE_TOKEN}" }
+      }
+    }
+  }
+
+Claude Desktop: use Customize > Connectors > Add custom connector with the URL above and a request header
+named authorization (beta, not available to every organisation) and let me type the value myself. If that is not
+available, use the mcp-remote bridge (a community package, needs Node.js) in claude_desktop_config.json, and tell me to
+replace the placeholder token there myself rather than giving it to you:
+  {
+    "mcpServers": {
+      "arachne": {
+        "command": "npx",
+        "args": ["-y", "mcp-remote", "https://arachne.withaadhi.com/mcp", "--header", "Authorization:${ARACHNE_AUTH}"],
+        "env": { "ARACHNE_AUTH": "Bearer arpat_REPLACE_WITH_YOUR_TOKEN" }
+      }
+    }
+  }
+
+Any other client that can send a custom header to a remote Streamable-HTTP server:
+  { "url": "https://arachne.withaadhi.com/mcp", "headers": { "Authorization": "Bearer arpat_REPLACE_WITH_YOUR_TOKEN" } }
+  (keep the real token out of the file if the client can read it from an environment variable or secret store).
+
+Verify:
+1. If the client needs a restart or a new session before new MCP servers appear, tell me, and wait.
+2. List the server's tools (tools/list). Then call advisories_latest with limit 1 and tell me whether it succeeded.
+3. Report the tool names you see. An owner or admin sees 8: advisories_latest, advisories_search, advisory_explain,
+   repos_affected, propose_version, job_status, fix_submit, pr_open. Fewer is normal for member or viewer roles.
+4. If you cannot reach the server from inside this session, run the curl checks from
+   https://arachne.withaadhi.com/docs/mcp/install/#verify, which read the token from $ARACHNE_TOKEN without printing it.
+5. On 401, tell me which message you got (missing bearer token, or invalid or revoked access token) and stop.</code></pre>
+<div class="callout note"><p class="callout-title">Check what it did</p>
+<p>An assistant that edits configuration is acting on your machine, so read the command or file change it proposes before you approve it.
+It should reference <code>ARACHNE_TOKEN</code> and never contain your actual token.</p></div>
+
+<h2 id="manual">Or do it yourself</h2>
 <p>Every client needs the same two things: the server URL and an <code>Authorization</code> header carrying your token.</p>
 <table>
   <thead><tr><th>Setting</th><th>Value</th></tr></thead>

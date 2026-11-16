@@ -27,7 +27,7 @@
 
   function main() {
     // the toggle button, the OS preference and other tabs all arrive here as one event
-    window.addEventListener('arachne-themechange', function () { renderDiagrams(); });
+    window.addEventListener('arachne-themechange', function () { closeDiagram(); renderDiagrams(); });
 
     // ---- mobile navigation
     var btn = document.getElementById('menu-btn'), scrim = document.getElementById('scrim');
@@ -134,9 +134,13 @@
     var c = isDark() ? palette.dark : palette.light;
     return {
       startOnLoad: false, securityLevel: 'strict', theme: 'base', fontFamily: 'ui-sans-serif, system-ui, "Segoe UI", Roboto, sans-serif',
-      flowchart: { htmlLabels: false, curve: 'basis', useMaxWidth: true }, sequence: { useMaxWidth: true, mirrorActors: false, wrap: true, width: 130, actorMargin: 36, messageFontSize: 13, noteFontSize: 13, actorFontSize: 13 },
+      flowchart: { htmlLabels: false, curve: 'basis', useMaxWidth: false, padding: 14, nodeSpacing: 40, rankSpacing: 50 },
+      // roomy sequence diagrams: wide actors, long gaps, wrapped labels; wide ones scroll inside their box
+      sequence: { useMaxWidth: false, mirrorActors: false, wrap: true, wrapPadding: 12, width: 190, height: 56, actorMargin: 60,
+        diagramMarginX: 30, diagramMarginY: 24, boxMargin: 14, boxTextMargin: 8, messageMargin: 44, noteMargin: 18,
+        messageFontSize: 16, noteFontSize: 15, actorFontSize: 16, messageAlign: 'center', showSequenceNumbers: false },
       themeVariables: {
-        darkMode: isDark(), background: c.bg, fontSize: '14px',
+        darkMode: isDark(), background: c.bg, fontSize: '16px',
         primaryColor: c.node, primaryTextColor: c.ink, primaryBorderColor: c.border,
         secondaryColor: c.node2, secondaryTextColor: c.ink, secondaryBorderColor: c.noteBorder,
         tertiaryColor: c.node3, tertiaryTextColor: c.ink, tertiaryBorderColor: c.mid,
@@ -160,7 +164,15 @@
         box = document.createElement('div'); box.className = 'diagram';
         pre.parentNode.insertBefore(box, pre); box.appendChild(pre);
       }
-      diagrams.push({ pre: pre, box: box, src: pre.textContent });
+      var tb = document.createElement('div'); tb.className = 'diagram-tools';
+      var zb = document.createElement('button'); zb.type = 'button'; zb.className = 'diagram-zoom'; zb.textContent = 'Enlarge';
+      zb.setAttribute('aria-label', 'Enlarge diagram'); zb.setAttribute('aria-haspopup', 'dialog'); zb.hidden = true;
+      tb.appendChild(zb); box.insertBefore(tb, pre);
+      pre.tabIndex = 0; pre.setAttribute('role', 'region'); pre.setAttribute('aria-label', 'Diagram (scrolls sideways)');
+      var d = { pre: pre, box: box, src: pre.textContent, zoom: zb };
+      zb.addEventListener('click', function () { openDiagram(d, zb); });
+      pre.addEventListener('click', function (ev) { if (d.box.getAttribute('data-rendered') === 'true' && ev.target.closest && ev.target.closest('svg') && !String(window.getSelection()).length) openDiagram(d, zb); });
+      diagrams.push(d);
     });
     return diagrams;
   }
@@ -183,14 +195,61 @@
           d.pre.setAttribute('data-processed', 'true');
           d.box.classList.remove('failed');
           var err = d.box.querySelector('.diagram-error'); if (err) err.remove();
-          d.box.setAttribute('data-rendered', 'true');
+          d.box.setAttribute('data-rendered', 'true'); d.zoom.hidden = false;
         }, function (e) { if (seq === renderSeq) fail(d, 'This diagram could not be rendered; showing its source.', e); });
       });
     });
   }
+
+  // ---- click-to-enlarge: fullscreen dialog with scroll, zoom buttons, Esc / backdrop / Close to leave
+  var ov = null, ovFrom = null, ovZoom = 1, ovSvg = null, ovW = 0, ovH = 0;
+  function ovApply() { if (ovSvg) { ovSvg.setAttribute('width', Math.round(ovW * ovZoom)); ovSvg.setAttribute('height', Math.round(ovH * ovZoom)); ovSvg.style.maxWidth = 'none'; } }
+  function openDiagram(d, from) {
+    var src = d.pre.querySelector('svg'); if (!src || ov) return;
+    ovFrom = from;
+    ov = document.createElement('div'); ov.className = 'diagram-overlay'; ov.setAttribute('role', 'dialog'); ov.setAttribute('aria-modal', 'true'); ov.setAttribute('aria-label', 'Enlarged diagram');
+    var bar = document.createElement('div'); bar.className = 'diagram-overlay-bar';
+    function mk(txt, label, fn) { var b = document.createElement('button'); b.type = 'button'; b.textContent = txt; b.setAttribute('aria-label', label); b.addEventListener('click', fn); bar.appendChild(b); return b; }
+    mk('\u2212', 'Zoom out', function () { ovZoom = Math.max(.4, ovZoom / 1.25); ovApply(); });
+    mk('+', 'Zoom in', function () { ovZoom = Math.min(4, ovZoom * 1.25); ovApply(); });
+    mk('Fit', 'Fit to window', function () { ovFit(); });
+    var hint = document.createElement('span'); hint.className = 'diagram-hint'; hint.textContent = 'Scroll or drag to pan. Esc closes.'; bar.appendChild(hint);
+    var close = mk('Close', 'Close enlarged diagram', closeDiagram); close.className = 'diagram-close';
+    var sc = document.createElement('div'); sc.className = 'diagram-overlay-scroll'; sc.tabIndex = 0; sc.setAttribute('aria-label', 'Diagram, scroll to pan');
+    ovSvg = src.cloneNode(true); sc.appendChild(ovSvg);
+    var vb = (ovSvg.getAttribute('viewBox') || '').split(/[ ,]+/).map(Number);
+    ovW = vb[2] || parseFloat(ovSvg.getAttribute('width')) || 800; ovH = vb[3] || parseFloat(ovSvg.getAttribute('height')) || 600;
+    ov.appendChild(bar); ov.appendChild(sc); document.body.appendChild(ov); document.body.classList.add('diagram-open');
+    ovFit(); sc.focus();
+    var drag = null;
+    sc.addEventListener('pointerdown', function (e) { if (e.button === 0) drag = { x: e.clientX, y: e.clientY, l: sc.scrollLeft, t: sc.scrollTop }; });
+    sc.addEventListener('pointermove', function (e) { if (drag) { sc.scrollLeft = drag.l - (e.clientX - drag.x); sc.scrollTop = drag.t - (e.clientY - drag.y); } });
+    window.addEventListener('pointerup', function up() { drag = null; });
+    ov.addEventListener('mousedown', function (e) { if (e.target === ov) closeDiagram(); });
+    ov.addEventListener('keydown', ovKey);
+  }
+  function ovFit() {
+    var sc = ov && ov.querySelector('.diagram-overlay-scroll'); if (!sc) return;
+    ovZoom = Math.max(.4, Math.min(1.6, (sc.clientWidth - 48) / ovW));
+    ovApply();
+  }
+  function ovKey(e) {
+    if (e.key === 'Escape') { e.preventDefault(); closeDiagram(); return; }
+    if (e.key !== 'Tab') return;
+    var f = ov.querySelectorAll('button, [tabindex="0"]'); if (!f.length) return;
+    var first = f[0], last = f[f.length - 1];
+    if (e.shiftKey && document.activeElement === first) { e.preventDefault(); last.focus(); }
+    else if (!e.shiftKey && document.activeElement === last) { e.preventDefault(); first.focus(); }
+  }
+  function closeDiagram() {
+    if (!ov) return;
+    ov.remove(); ov = null; ovSvg = null; document.body.classList.remove('diagram-open');
+    if (ovFrom && ovFrom.focus) ovFrom.focus();
+  }
   // mermaid's computed viewBox can clip a subgraph by a few pixels: refit it to the drawn content plus a margin
   function pad(svg) {
     if (!svg || !svg.getBBox) return;
+    trimLifelines(svg);
     var bb, m = 10;
     try { bb = svg.getBBox(); } catch (e) { return; }
     if (!bb || !bb.width || !bb.height) return;
@@ -199,9 +258,24 @@
     if (/^\d+(\.\d+)?(px)?$/.test(svg.getAttribute('width') || '')) { svg.setAttribute('width', w); svg.setAttribute('height', h); svg.style.maxWidth = 'none'; }
     else svg.style.maxWidth = w + 'px';
   }
+  // sequence diagrams: mermaid can leave the lifelines far longer than the last message; cut them to the content
+  function trimLifelines(svg) {
+    var lines = svg.querySelectorAll('line.actor-line, .actor-line');
+    if (!lines.length) return;
+    var bottom = 0;
+    Array.prototype.forEach.call(svg.querySelectorAll('rect, path, text, polygon, line'), function (el) {
+      if (el.classList && el.classList.contains('actor-line')) return;
+      var bb; try { bb = el.getBBox(); } catch (e) { return; }
+      var t = el.closest && el.closest('g[transform]');
+      if (t || !bb) return;   // transformed groups hold the actor boxes at the top; skip the rest
+      if (bb.y + bb.height > bottom) bottom = bb.y + bb.height;
+    });
+    if (!bottom) return;
+    Array.prototype.forEach.call(lines, function (l) { l.setAttribute('y2', String(bottom + 12)); });
+  }
   function fail(d, msg, e) {
     d.pre.textContent = d.src; d.pre.removeAttribute('data-processed');
-    d.box.classList.add('failed'); d.box.setAttribute('data-rendered', 'false');
+    d.box.classList.add('failed'); d.box.setAttribute('data-rendered', 'false'); if (d.zoom) d.zoom.hidden = true;
     if (!d.box.querySelector('.diagram-error')) {
       var p = document.createElement('p'); p.className = 'diagram-error'; p.textContent = msg; d.box.insertBefore(p, d.pre);
     }
