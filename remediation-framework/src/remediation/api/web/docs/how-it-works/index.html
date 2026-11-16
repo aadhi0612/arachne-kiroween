@@ -196,6 +196,18 @@ pipeline concluded). Approvals are separate records attached to the job.</p>
     <tr><td><code>policy</code></td><td>No new vulnerable version anywhere in the installed tree, the package-age cooldown is respected, and the optional provenance requirement holds.</td></tr>
   </tbody>
 </table>
+<h3 id="generated-tests">Generated tests<a class="anchor" href="#generated-tests" aria-label="Link to this section">#</a></h3>
+<p>Before <code>test_delta</code> runs, the job writes a small <strong>deterministic smoke test</strong> for each upgraded package into the work tree
+and runs it with your project's own runner. It proves the package is installed at the version the plan chose, that it can be imported, and
+(Python and JavaScript only) that the names your source imports from it still exist. It is <strong>not behavioural coverage</strong>: it cannot tell you your
+code still works, so a repository with no tests of its own stays <code>unverifiable</code>. No model writes these tests; LLM-written tests are a possible later option.</p>
+<ul>
+  <li><strong>Where they come from:</strong> Python <code>tests/test_arachne_&lt;pkg&gt;_smoke.py</code> (pytest), JavaScript <code>arachne-tests/arachne_&lt;pkg&gt;.smoke.cjs</code> (<code>node --test</code>; kept out of <code>test/</code> so jest and mocha do not pick it up), Go <code>arachnesmoke/*_test.go</code> (only when your code imports the module), Rust <code>tests/arachne_&lt;crate&gt;_smoke.rs</code> (checks <code>Cargo.lock</code>), Ruby <code>test/arachne_&lt;gem&gt;_smoke_test.rb</code> (minitest). Maven, Composer and NuGet have <strong>no generator</strong>; the job says so instead of writing a half-working test.</li>
+  <li><strong>In the gate:</strong> a failing generated test fails <code>test_delta</code> and names its file. A skipped one (for example an import name that cannot be mapped) does not fail but proves nothing and is shown as skipped. If no runner is available the job records <code>tests not generated: reason</code> and carries on.</li>
+  <li><strong>In the result:</strong> the files appear in the job's <em>Generated tests</em> section, in the diff, in the downloadable patch and in the pull request, so your own CI keeps running them. Delete them if you do not want them.</li>
+  <li><strong>Safety:</strong> package names and versions are validated against strict character sets and embedded only as quoted literals, so a hostile name cannot inject code into a generated file. The existing guard against deleted, skipped or modified tests is unchanged.</li>
+  <li><strong>Switch:</strong> set <code>ARACHNE_GENERATE_TESTS=0</code> to turn generation off (default on).</li>
+</ul>
 <p>The result also carries a <strong>confidence</strong> label: <em>high</em> for a deterministic dependency-only change,
 <em>medium</em> when a person approved a major bump, <em>low</em> when anything else needed explaining (for example an unverifiable test baseline).</p>
 
@@ -252,7 +264,7 @@ read or write is bound to exactly one tenant or person scope.</p>
 </ul></div>
 <nav class="pager" aria-label="Previous and next pages"><a class="prev" href="/docs/quickstart/"><span>Previous</span>Quickstart</a><a class="next" href="/docs/concepts/"><span>Next</span>Concepts</a></nav>
 </main>
-<aside class="toc" aria-label="On this page"><p class="toc-title">On this page</p><ul><li class="toc-h2"><a href="#architecture">System architecture</a></li><li class="toc-h2"><a href="#scan-to-pr">From scan to pull request</a></li><li class="toc-h2"><a href="#job-lifecycle">Job lifecycle</a></li><li class="toc-h2"><a href="#gates">The five verification gates</a></li><li class="toc-h2"><a href="#usage-flow">How usage is metered</a></li><li class="toc-h2"><a href="#trust-boundaries">Trust boundaries</a></li><li class="toc-h2"><a href="#current-limits">Current limits</a></li></ul></aside>
+<aside class="toc" aria-label="On this page"><p class="toc-title">On this page</p><ul><li class="toc-h2"><a href="#architecture">System architecture</a></li><li class="toc-h2"><a href="#scan-to-pr">From scan to pull request</a></li><li class="toc-h2"><a href="#job-lifecycle">Job lifecycle</a></li><li class="toc-h2"><a href="#gates">The five verification gates</a></li><li class="toc-h3"><a href="#generated-tests">Generated tests</a></li><li class="toc-h2"><a href="#usage-flow">How usage is metered</a></li><li class="toc-h2"><a href="#trust-boundaries">Trust boundaries</a></li><li class="toc-h2"><a href="#current-limits">Current limits</a></li></ul></aside>
 </div>
 </body>
 </html>
