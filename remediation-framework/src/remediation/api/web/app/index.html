@@ -5,10 +5,10 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="theme-color" content="#eef7f6">
 <meta name="color-scheme" content="light dark">
-<meta name="arachne-version" content="327cfb3e47">
+<meta name="arachne-version" content="5d910c0667">
 <title>Arachne — Work mode</title>
 <script id="theme-init">(function(){var d=document.documentElement,K='arachne-theme',E='arachne-themechange',m=window.matchMedia?window.matchMedia('(prefers-color-scheme: dark)'):null;function g(k){try{return localStorage.getItem(k)}catch(e){return null}}function s(k,v){try{localStorage.setItem(k,v)}catch(e){}}function ok(v){return v==='light'||v==='dark'}var t=g(K);if(!ok(t)){t=g('arachne-docs-theme');if(ok(t))s(K,t);else t=null}if(t)d.setAttribute('data-theme',t);function dark(){var a=d.getAttribute('data-theme');return a?a==='dark':!!(m&&m.matches)}function paint(){var on=dark(),i,b=document.querySelectorAll('[data-theme-toggle]'),c=document.querySelector('meta[name=theme-color]');d.setAttribute('data-scheme',on?'dark':'light');for(i=0;i<b.length;i++)b[i].setAttribute('aria-pressed',on?'true':'false');if(c)c.setAttribute('content',on?'#0a1819':'#eef7f6')}function apply(v,save){if(ok(v))d.setAttribute('data-theme',v);else d.removeAttribute('data-theme');if(save&&ok(v))s(K,v);paint();try{window.dispatchEvent(new CustomEvent(E,{detail:{theme:dark()?'dark':'light'}}))}catch(e){}}window.arachneTheme={isDark:dark,set:function(v){apply(v,true)},toggle:function(){apply(dark()?'light':'dark',true)}};if(m){var f=function(){if(!d.getAttribute('data-theme'))apply(null)};if(m.addEventListener)m.addEventListener('change',f);else if(m.addListener)m.addListener(f)}window.addEventListener('storage',function(e){if(e.key===K&&ok(e.newValue))apply(e.newValue)});document.addEventListener('click',function(e){var x=e.target&&e.target.closest?e.target.closest('[data-theme-toggle]'):null;if(x){e.preventDefault();window.arachneTheme.toggle()}});document.addEventListener('DOMContentLoaded',paint);paint()})();</script>
-<link rel="stylesheet" href="/static/app.css?v=4e31fb3fee">
+<link rel="stylesheet" href="/static/app.css?v=7aa96a33d6">
 </head>
 <body class="app">
 <header class="bar glass">
@@ -538,6 +538,227 @@ function connBadges(c) {
     : c.pr === 'operator' ? pill('legacy', 'Scan & fix') : pill('patch', c.fix_jobs ? 'Scan & fix only · patch export' : 'PRs only');
   return h('div', { class: 'badges' }, pill('prov-badge', c.provider_label || c.provider), vis, pr);
 }
+// ---- "Continue with GitHub": the person signs in to GitHub in a popup, then picks repositories from their own list
+// instead of typing owner/repo and a token. The access token stays on the server; this page only ever sees repo names.
+const GH = { status: null };
+async function ghStatus(force) { if (force || !GH.status) GH.status = await api('/v1/scm/github/status'); return GH.status; }
+const GH_WHY = { not_configured: 'GitHub sign-in is not configured yet.', denied: 'GitHub sign-in was cancelled. Nothing was changed.',
+  invalid_state: 'That GitHub sign-in expired. Start again.', exchange_failed: 'GitHub did not complete the sign-in. Try again.',
+  rate_limited: 'Too many attempts. Wait a few minutes and try again.' };
+function continueWithGithub(onResult) {
+  const popup = window.open('/auth/github/start?mode=popup', 'arachne-github', 'popup=yes,width=640,height=780');
+  if (!popup) { location.assign('/auth/github/start?mode=redirect'); return; }   // popup blocked: same tab, back to /app#connect
+  let poll = 0;
+  const finish = (ok, reason) => { window.removeEventListener('message', onMsg); clearInterval(poll); onResult(ok, reason); };
+  const onMsg = ev => {
+    if (ev.origin !== location.origin || !ev.data || ev.data.type !== 'arachne-github') return;
+    finish(!!ev.data.ok, String(ev.data.reason || ''));
+  };
+  window.addEventListener('message', onMsg);
+  poll = setInterval(() => { if (popup.closed) finish(null, 'closed'); }, 700);
+}
+const ghText = e => (e instanceof ApiError && typeof e.body.detail === 'string' && e.status !== 403 && e.status !== 401) ? e.body.detail : humanError(e);
+const GH_RELINK = new Set(['github_reauth', 'github_not_linked']);
+function githubSignInButton(onDone, say) {
+  return actBtn('Continue with GitHub', 'primary gh-btn', async () => {
+    await new Promise(res => continueWithGithub(async (ok, reason) => {
+      try {
+        const st = await ghStatus(true);
+        if (ok === false && say) { say.className = 'formmsg err'; say.textContent = GH_WHY[reason] || 'GitHub sign-in did not finish.'; }
+        else if (st.linked) await onDone();
+      } catch (e) { if (say) { say.className = 'formmsg err'; say.textContent = ghText(e); } }
+      res();
+    }));
+  });
+}
+function githubPanel({ refreshList, setManual }) {
+  const node = h('div', { class: 'gh' }, h('div', { class: 'loading' }, h('i'), 'Loading'));
+  const say = h('p', { class: 'formmsg', role: 'status' }, '');
+  let override = false, manualOk = false, selected = new Set(), q = '', page = 1, repos = [], more = false, ticket = 0, timer = 0;
+  const out = { node, manualVisible: () => manualOk };
+  const setM = v => { manualOk = v; setManual(v); };
+  if (new URLSearchParams(location.search).get('github') === 'ok') {
+    notify('GitHub connected.', { kind: 'info' }); history.replaceState(null, '', location.pathname + location.hash);
+  }
+  function relink(e) {
+    if (e instanceof ApiError && GH_RELINK.has(e.body.error)) {
+      if (GH.status) GH.status.linked = false;
+      render().then(() => { say.className = 'formmsg err'; say.textContent = ghText(e); });
+      return true;
+    }
+    return false;
+  }
+  const manualLink = h('button', { class: 'linkbtn', type: 'button', onclick: () => { override = true; render(); } }, 'Enter a URL instead');
+  async function render() {
+    let st;
+    try { st = await ghStatus(); } catch (e) { node.replaceChildren(h('p', { class: 'hint' }, 'GitHub sign-in is unavailable right now. Enter a repository URL instead.')); setM(true); return; }
+    say.textContent = '';
+    if (!st.configured) {
+      node.replaceChildren(h('div', { class: 'limits', role: 'note' }, h('b', {}, 'GitHub sign-in is not configured yet'),
+        'You can still connect a GitHub repository with its URL below.'));
+      setM(true); return;
+    }
+    if (override) {
+      node.replaceChildren(h('button', { class: 'linkbtn', type: 'button', onclick: () => { override = false; render(); } }, 'Choose from your GitHub repositories instead'));
+      setM(true); return;
+    }
+    setM(false);
+    if (!st.linked) {
+      node.replaceChildren(h('p', { class: 'hint' }, 'Sign in with GitHub, then pick the repositories to connect. Arachne asks for access to your repositories (GitHub calls this the "repo" scope) and keeps the token on the server, never in your browser.'),
+        h('div', { class: 'row' }, githubSignInButton(render, say), manualLink), say);
+      return;
+    }
+    const search = h('input', { type: 'search', placeholder: 'Search your repositories', 'aria-label': 'Search your GitHub repositories', autocomplete: 'off', spellcheck: 'false', value: q });
+    search.addEventListener('input', () => { clearTimeout(timer); timer = setTimeout(() => { q = search.value.trim(); page = 1; load(); }, 300); });
+    const list = h('ul', { class: 'repos ghlist', 'aria-label': 'Your GitHub repositories' });
+    const moreBtn = actBtn('Load more', 'sm', async () => { page += 1; await load(true); });
+    const connectBtn = actBtn('Connect selected', 'primary', async () => {
+      if (!selected.size) return;
+      say.className = 'formmsg'; say.textContent = 'Connecting…';
+      try {
+        const res = await api('/v1/scm/github/connect', { method: 'POST', body: JSON.stringify({ repos: [...selected] }) });
+        const bad = res.results.filter(x => !x.ok);
+        if (res.connected) notify(`Connected ${res.connected} ${res.connected === 1 ? 'repository' : 'repositories'}.`, { kind: 'info' });
+        selected = new Set(bad.map(x => x.full_name).filter(n => repos.some(r => r.full_name === n)));
+        say.className = bad.length ? 'formmsg err' : 'formmsg ok';
+        say.textContent = bad.length ? bad.map(x => `${x.full_name}: ${x.detail}`).join(' ') : `Connected ${res.connected}.`;
+        page = 1; await load(); await refreshList();
+      } catch (e) {
+        if (isQuota(e)) { say.textContent = ''; showQuotaModal(e.body); return; }
+        if (!relink(e)) { say.className = 'formmsg err'; say.textContent = ghText(e); }
+      }
+    });
+    const count = h('span', { class: 'hint' }, '');
+    const privNote = h('div', { class: 'limits', role: 'note' }, h('b', {}, 'Private repositories'),
+      'You can connect them, but scanning and automatic fix jobs support public repositories only for now.');
+    const dis = actBtn('Disconnect GitHub', 'sm danger', async () => {
+      try { await api('/v1/scm/github', { method: 'DELETE' }); await ghStatus(true); notify('GitHub disconnected. Repositories you already connected stay connected.', { kind: 'info' }); await render(); }
+      catch (e) { say.className = 'formmsg err'; say.textContent = ghText(e); }
+    });
+    function row(r) {
+      const cb = h('input', { type: 'checkbox', disabled: r.connected, checked: selected.has(r.full_name) && !r.connected, 'aria-label': `Select ${r.full_name}` });
+      cb.addEventListener('change', () => { if (cb.checked) selected.add(r.full_name); else selected.delete(r.full_name); sync(); });
+      const meta = [r.default_branch ? 'branch ' + r.default_branch : '', r.pushed_at ? 'last push ' + new Date(r.pushed_at).toLocaleDateString() : ''].filter(Boolean).join(' · ');
+      return h('li', { class: 'repo ghrepo' + (r.connected ? ' done' : ''), 'data-repo': r.full_name },
+        h('label', { class: 'ghrow' }, cb,
+          h('span', { class: 'nm' }, h('b', {}, r.full_name), h('span', {}, meta)),
+          h('span', { class: 'badges' }, r.visibility === 'private' ? pill('vis-private', 'Private') : pill('vis-public', 'Public'),
+            r.language ? pill('prov-badge', r.language) : '', r.connected ? pill('pr-on', 'Connected') : '')));
+    }
+    function sync() {
+      connectBtn.disabled = !selected.size;
+      count.textContent = selected.size ? `${selected.size} selected` : '';
+      privNote.hidden = !repos.some(r => r.visibility === 'private');
+    }
+    async function load(append) {
+      const t = ++ticket;
+      if (!append) list.replaceChildren(h('li', { class: 'loading' }, h('i'), 'Loading'));
+      try {
+        const res = await api(`/v1/scm/github/repos?page=${page}&per_page=30&q=${encodeURIComponent(q)}`);
+        if (t !== ticket) return;
+        repos = append ? repos.concat(res.repos) : res.repos; more = res.has_more;
+        const rows = repos.map(row);
+        list.replaceChildren(...(rows.length ? rows : [h('li', { class: 'hint' }, q ? 'No repository matches that search.' : 'No repositories found on this GitHub account.')]));
+        moreBtn.hidden = !more;
+        sync();
+      } catch (e) { if (t === ticket && !relink(e)) list.replaceChildren(h('li', { class: 'hint' }, ghText(e))); }
+    }
+    node.replaceChildren(
+      h('div', { class: 'ghbar' }, h('span', { class: 'hint' }, 'Signed in to GitHub as ', h('b', {}, st.login || 'you')), dis),
+      privNote, search, list, h('div', { class: 'row' }, moreBtn),
+      h('p', { class: 'hint' }, 'Search looks at your 500 most recently pushed repositories.'),
+      h('div', { class: 'row' }, connectBtn, count, manualLink), say);
+    connectBtn.disabled = true; moreBtn.hidden = true;
+    await load();
+  }
+  render();
+  return out;
+}
+function vulnPanel(vc) {
+  const rows = (vc && vc.packages) || [];
+  const head = h('div', { class: 'vc-h' }, h('b', {}, 'Vulnerability check'),
+    vc && vc.checked && !vc.total ? pill('vis-public', 'No known vulnerabilities') : vc && vc.total ? pill('bad', `${vc.total} known ${vc.total === 1 ? 'advisory' : 'advisories'}`) : pill('warn', 'Not fully checked'));
+  const body = [];
+  if (!rows.length) body.push(h('p', { class: 'hint' }, 'No packages were requested, so there is nothing to check.'));
+  for (const p of rows) {
+    const adv = (p.advisories || []).map(a => {
+      const sev = String(a.severity || 'UNKNOWN').toUpperCase();
+      return h('li', {}, pill(sev === 'CRITICAL' || sev === 'HIGH' ? 'bad' : 'warn', sev), h('span', { class: 'mono' }, a.id),
+        h('span', { class: 'hint' }, a.fixed && a.fixed.length ? 'fixed in ' + a.fixed.join(', ') : 'no fixed version known'));
+    });
+    const state = p.status === 'clean' ? pill('vis-public', 'No known vulnerabilities') : p.status === 'vulnerable' ? ''
+      : pill('warn', p.status === 'unpinned' ? 'Unpinned: not checked' : 'Could not be checked');
+    body.push(h('div', { class: 'vc-row' }, h('div', { class: 'vc-pk' }, h('span', { class: 'mono' }, p.name + (p.version ? '@' + p.version : '')), state),
+      adv.length ? h('ul', { class: 'vc-adv' }, adv) : ''));
+  }
+  if (vc && !vc.checked && rows.length) body.push(h('p', { class: 'hint' }, 'A package that could not be checked is never reported as clean. Advisory data changes daily; re-check before you ship.'));
+  return h('div', { class: 'vc', 'aria-label': 'Vulnerability check of the generated manifest' }, head, ...body);
+}
+// "Create GitHub repository" under the generated files: the person's own GitHub account (or an organisation they belong to)
+function publishPanel(getSent, getProject) {
+  const node = h('div', { class: 'pub' });
+  async function render() {
+    let st;
+    try { st = await ghStatus(); } catch (_) { node.replaceChildren(); return; }
+    const title = h('b', {}, 'Create a GitHub repository');
+    if (!st.configured) { node.replaceChildren(title, h('p', { class: 'hint' }, 'GitHub sign-in is not configured yet, so Arachne cannot create the repository. Download the .zip instead.')); return; }
+    const say = h('p', { class: 'formmsg', role: 'status' }, '');
+    if (!st.linked) {
+      node.replaceChildren(title, h('p', { class: 'hint' }, 'Sign in with GitHub to create this project as a new repository in your account.'), h('div', { class: 'row' }, githubSignInButton(render, say)), say);
+      return;
+    }
+    const name = h('input', { id: 'pub-name', value: getProject(), maxlength: '100', autocomplete: 'off', spellcheck: 'false', 'aria-describedby': 'pub-err' });
+    const err = h('p', { class: 'ferr', id: 'pub-err', role: 'alert' }, '');
+    const owner = h('select', { id: 'pub-owner', 'aria-label': 'Owner' }, h('option', { value: '' }, st.login || 'My account'));
+    guarded(async () => {
+      const o = (await api('/v1/scm/github/owners')).owners;
+      owner.replaceChildren(...o.map((x, i) => h('option', { value: i ? x.login : '' }, x.kind === 'org' ? x.login + ' (organisation)' : x.login + ' (you)')));
+    });
+    const priv = h('input', { type: 'radio', name: 'pub-vis', value: 'private', checked: true }), pubr = h('input', { type: 'radio', name: 'pub-vis', value: 'public' });
+    const result = h('div', { class: 'pub-res', hidden: true });
+    const create = actBtn('Create GitHub repository', 'primary', async () => {
+      err.textContent = ''; name.removeAttribute('aria-invalid'); say.className = 'formmsg'; say.textContent = 'Creating the repository…';
+      try {
+        const res = await api('/v1/scaffold/publish', { method: 'POST', body: JSON.stringify({ ...getSent(), repo_name: name.value.trim(), private: priv.checked, owner: owner.value || undefined }) });
+        say.textContent = ''; showResult(res.repo);
+      } catch (e) {
+        say.textContent = '';
+        if (e instanceof ApiError && GH_RELINK.has(e.body.error)) { GH.status.linked = false; await render(); return; }
+        if (e instanceof ApiError && e.body.field === 'repo_name') { err.textContent = ghText(e); name.setAttribute('aria-invalid', 'true'); name.focus(); return; }
+        if (isQuota(e)) { showQuotaModal(e.body); return; }
+        say.className = 'formmsg err'; say.textContent = ghText(e);
+      }
+    });
+    function showResult(repo) {
+      const made = h('p', { class: 'formmsg ok' }, 'Created ', h('a', { href: repo.html_url, target: '_blank', rel: 'noopener' }, repo.full_name), ` (${repo.visibility}) with the generated files in one commit.`);
+      const rsay = h('p', { class: 'formmsg', role: 'status' }, '');
+      const acts = h('div', { class: 'row' });
+      const conn = actBtn('Connect it', 'primary', async () => {
+        try {
+          const res = await api('/v1/scm/github/connect', { method: 'POST', body: JSON.stringify({ repos: [repo.full_name] }) });
+          const r0 = res.results[0];
+          if (!r0.ok) { rsay.className = 'formmsg err'; rsay.textContent = r0.detail; return; }
+          notify(`Connected ${repo.full_name}.`, { kind: 'info' }); conn.hidden = true;
+          const c = r0.connection;
+          if (c.fix_jobs) { acts.append(h('button', { class: 'btn primary', type: 'button', onclick: () => go('findings_project', { id: c.id, name: c.name, repo: c.repo }) }, 'Scan it')); rsay.textContent = ''; }
+          else { rsay.className = 'formmsg'; rsay.textContent = 'Connected. Scanning and fixing private repositories is not supported yet.'; }
+        } catch (e) { if (isQuota(e)) { showQuotaModal(e.body); return; } rsay.className = 'formmsg err'; rsay.textContent = ghText(e); }
+      });
+      acts.append(conn);
+      result.replaceChildren(made, acts, rsay); result.hidden = false; create.hidden = true;
+    }
+    node.replaceChildren(title,
+      h('p', { class: 'hint' }, `Creates a new repository on GitHub as ${st.login || 'you'} and pushes these files in a single commit. It never overwrites or deletes anything: if the name is taken, nothing is created.`),
+      h('div', { class: 'scf-cols' },
+        h('div', { class: 'field' }, h('label', { for: 'pub-name' }, 'Repository name'), name, err),
+        h('div', { class: 'field' }, h('label', { for: 'pub-owner' }, 'Owner'), owner)),
+      h('div', { class: 'access', role: 'radiogroup', 'aria-label': 'Visibility' },
+        h('label', { class: 'check' }, priv, 'Private (only you and people you invite)'), h('label', { class: 'check' }, pubr, 'Public (anyone can see it; Arachne can scan it)')),
+      h('div', { class: 'row' }, create), say, result);
+  }
+  render();
+  return node;
+}
 // ---- Connect, second card: start a NEW project. Language + packages -> the basic setup files (manifest pinned to safe
 // versions, README, .gitignore). Nothing is stored and nothing is pushed; the files are only shown, copied or zipped.
 function newProjectPanel() {
@@ -599,9 +820,10 @@ function newProjectPanel() {
       const a = h('a', { href: url, download: project + '.zip' }); document.body.append(a); a.click(); a.remove();
       setTimeout(() => URL.revokeObjectURL(url), 4000);
     });
-    out.replaceChildren(h('p', { class: 'hint' }, `${files.length} files for "${project}". Read-only preview: nothing was saved or pushed.`), tabs, pre,
+    out.replaceChildren(h('p', { class: 'hint' }, `${files.length} files for "${project}". Read-only preview: nothing is saved or pushed until you choose to.`), tabs, pre,
       h('div', { class: 'row scf-acts' }, copy, zip),
-      res.notes.length ? h('ul', { class: 'scf-notes' }, res.notes.map(n => h('li', {}, n))) : '');
+      res.notes.length ? h('ul', { class: 'scf-notes' }, res.notes.map(n => h('li', {}, n))) : '',
+      vulnPanel(res.vulnerability_check), publishPanel(() => sent, () => project));
     out.hidden = false; showFile();
   }
   const gen = actBtn('Generate project files', 'primary', async () => {
@@ -625,7 +847,7 @@ function newProjectPanel() {
       h('div', {}, h('div', { class: 'field' }, h('label', { for: 'np-pkgs' }, 'Packages'), pk, hint, err))),
     h('div', { class: 'row' }, gen), msg, out);
   return h('div', { class: 'scf' }, panel('Start a new project', h('span', { class: 'n' }, 'no repository yet'),
-    h('p', { class: 'scf-intro' }, 'Starting from scratch? Pick a language and the packages you need. Arachne writes only the basic setup: the dependency manifest with safe versions, a README and a .gitignore. No application code, and nothing is pushed anywhere.'),
+    h('p', { class: 'scf-intro' }, 'Starting from scratch? Pick a language and the packages you need. Arachne writes only the basic setup: the dependency manifest with safe versions, a README and a .gitignore. No application code. Nothing is pushed anywhere unless you create a GitHub repository from it.'),
     form));
 }
 VIEWS.connect = async function renderConnect() {
@@ -675,6 +897,7 @@ VIEWS.connect = async function renderConnect() {
     prov = id; const p = PROV[id];
     for (const c of provCards) { const on = c.dataset.provider === id; c.classList.toggle('on', on); c.querySelector('input').checked = on; }
     repoLabel.textContent = p.label; repo.placeholder = p.ph; repoHint.textContent = p.hint;
+    gh.node.hidden = id !== 'github'; syncManual();
     shRow.hidden = id !== 'gitlab'; if (id !== 'gitlab') { selfHosted.checked = false; hostField.hidden = true; }
     const tokenOk = id !== 'git';
     accCards[1].hidden = !tokenOk; if (!tokenOk && access === 'token') setAccess('public');
@@ -721,8 +944,13 @@ VIEWS.connect = async function renderConnect() {
       else { msg.className = 'formmsg err'; msg.textContent = text; }
     }
   });
+  const gh = githubPanel({ refreshList: () => paintList(), setManual: () => syncManual() });
+  const syncManual = () => { manual.hidden = prov === 'github' && !gh.manualVisible(); };
+  const manual = h('div', { class: 'manual' });
   const form = h('form', { novalidate: true, onsubmit: e => { e.preventDefault(); btn.click(); } },
     h('fieldset', { class: 'cstep' }, h('legend', {}, h('i', {}, '01'), 'Source control'), h('div', { class: 'provs', role: 'radiogroup', 'aria-label': 'Source control provider' }, provCards)),
+    gh.node, manual);
+  manual.append(
     h('fieldset', { class: 'cstep' }, h('legend', {}, h('i', {}, '02'), 'Repository'),
       h('div', { class: 'field' }, repoLabel, repo, repoHint, repoErr), shRow, hostField,
       h('div', { class: 'field' }, h('label', { for: 'c-name' }, 'Display name (optional)'), name)),

@@ -13,6 +13,7 @@ from .auth_routes import BrowserAuth, auth_router
 from .billing_routes import billing_router
 from .scaffold_routes import scaffold_router
 from .scm_routes import scm_router
+from .github_routes import github_router
 from .token_routes import token_router
 from .usage_routes import denied_response, usage_router
 from ..metering.entitlements import Denied
@@ -122,6 +123,7 @@ def create_app(svc: Service, validator: TokenValidator, resource: str, secrets, 
         if pats is not None:
             app.include_router(token_router(svc.audit, browser_auth, pats))
         app.include_router(scm_router(svc, browser_auth))
+        app.include_router(github_router(svc, browser_auth, resource))
     app.include_router(usage_router(authenticate))
     app.include_router(scaffold_router(authenticate, svc))
     from ..billing import NullProvider
