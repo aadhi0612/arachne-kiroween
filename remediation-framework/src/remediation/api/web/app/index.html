@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="theme-color" content="#eef7f6">
 <meta name="color-scheme" content="light dark">
-<meta name="arachne-version" content="5d910c0667">
+<meta name="arachne-version" content="8f46a80aad">
 <title>Arachne — Work mode</title>
 <script id="theme-init">(function(){var d=document.documentElement,K='arachne-theme',E='arachne-themechange',m=window.matchMedia?window.matchMedia('(prefers-color-scheme: dark)'):null;function g(k){try{return localStorage.getItem(k)}catch(e){return null}}function s(k,v){try{localStorage.setItem(k,v)}catch(e){}}function ok(v){return v==='light'||v==='dark'}var t=g(K);if(!ok(t)){t=g('arachne-docs-theme');if(ok(t))s(K,t);else t=null}if(t)d.setAttribute('data-theme',t);function dark(){var a=d.getAttribute('data-theme');return a?a==='dark':!!(m&&m.matches)}function paint(){var on=dark(),i,b=document.querySelectorAll('[data-theme-toggle]'),c=document.querySelector('meta[name=theme-color]');d.setAttribute('data-scheme',on?'dark':'light');for(i=0;i<b.length;i++)b[i].setAttribute('aria-pressed',on?'true':'false');if(c)c.setAttribute('content',on?'#0a1819':'#eef7f6')}function apply(v,save){if(ok(v))d.setAttribute('data-theme',v);else d.removeAttribute('data-theme');if(save&&ok(v))s(K,v);paint();try{window.dispatchEvent(new CustomEvent(E,{detail:{theme:dark()?'dark':'light'}}))}catch(e){}}window.arachneTheme={isDark:dark,set:function(v){apply(v,true)},toggle:function(){apply(dark()?'light':'dark',true)}};if(m){var f=function(){if(!d.getAttribute('data-theme'))apply(null)};if(m.addEventListener)m.addEventListener('change',f);else if(m.addListener)m.addListener(f)}window.addEventListener('storage',function(e){if(e.key===K&&ok(e.newValue))apply(e.newValue)});document.addEventListener('click',function(e){var x=e.target&&e.target.closest?e.target.closest('[data-theme-toggle]'):null;if(x){e.preventDefault();window.arachneTheme.toggle()}});document.addEventListener('DOMContentLoaded',paint);paint()})();</script>
 <link rel="stylesheet" href="/static/app.css?v=7aa96a33d6">
@@ -632,7 +632,11 @@ function githubPanel({ refreshList, setManual }) {
     const privNote = h('div', { class: 'limits', role: 'note' }, h('b', {}, 'Private repositories'),
       'You can connect them, but scanning and automatic fix jobs support public repositories only for now.');
     const dis = actBtn('Disconnect GitHub', 'sm danger', async () => {
-      try { await api('/v1/scm/github', { method: 'DELETE' }); await ghStatus(true); notify('GitHub disconnected. Repositories you already connected stay connected.', { kind: 'info' }); await render(); }
+      try {
+        const r = await api('/v1/scm/github', { method: 'DELETE' }); await ghStatus(true);
+        notify(r.revoked ? 'GitHub disconnected and the sign-in revoked.' : 'GitHub disconnected here. GitHub could not be asked to revoke it, so also remove Arachne under GitHub Settings, Applications.', { kind: 'info' });
+        await render();
+      }
       catch (e) { say.className = 'formmsg err'; say.textContent = ghText(e); }
     });
     function row(r) {
