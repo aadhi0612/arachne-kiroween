@@ -1,8 +1,7 @@
 """New-project scaffolding: the basic setup of a project that has no repository yet, and nothing else.
 
 `scaffold(language, packages, project_name)` returns `{path: text}`: the language's dependency manifest with the
-requested packages pinned, a README.md that says what is pinned and why, a .gitignore, and (Rust, Swift only, where
-the toolchain refuses a manifest without a source file) one comment-only placeholder. It never writes application
+requested packages pinned, a README.md that says what is pinned and why, a .gitignore. It never writes application
 code, never stores anything and never pushes anywhere.
 
 Versions: a package given without a version is resolved to the newest release that no known advisory affects, using
@@ -20,7 +19,7 @@ from __future__ import annotations
 import datetime as dt
 import json
 import re
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import ThreadPoolExecutor, wait
 from dataclasses import dataclass, field
 from typing import Callable
 from xml.sax.saxutils import escape as _xml
@@ -33,6 +32,7 @@ MAX_PROJECT_NAME = 100
 COOLDOWN_DAYS = 7            # same default as resolver.Policy.cooldown_days
 MAX_CANDIDATES = 200         # newest releases examined per package (resolver.Policy.max_versions_considered)
 FETCH_WORKERS = 8
+FETCH_BUDGET_S = 20.0       # total time for all registry lookups; what is not answered by then is left unpinned
 
 # KB language directories that are not project languages: nothing to scaffold.
 NOT_SCAFFOLDABLE = {"github-actions": "a CI workflow format, not a project language"}
@@ -130,6 +130,7 @@ class Pkg:
     name: str
     version: str | None          # None = left unpinned
     why: str                     # one README sentence
+    checked: bool = False        # the version was checked against the advisory store
 
 
 @dataclass
@@ -154,6 +155,16 @@ def _unpinned(reason: str) -> str:
     return f"Left unpinned: {reason}"
 
 
+def advisories(vulns, eco: str, name: str, version: str) -> list:
+    """Advisories affecting name@version. Swift advisories may name a package by its URL, so those forms are tried too."""
+    names = [name] + ([f"github.com/{name}", f"https://github.com/{name}"] if eco == "SwiftURL" else [])
+    out, seen = [], set()
+    for n in names:
+        for m in vulns.lookup(eco, n, version):
+            if m.advisory.id not in seen: seen.add(m.advisory.id); out.append(m)
+    return out
+
+
 def resolve_pin(eco: str, name: str, infos, vulns, now: dt.datetime) -> tuple[str | None, str]:
     """(version, why). Newest non-prerelease, non-yanked release that is past the cooldown and that no advisory
     affects; (None, reason) when nothing can be said."""
@@ -172,7 +183,7 @@ def resolve_pin(eco: str, name: str, infos, vulns, now: dt.datetime) -> tuple[st
         if i.published_at and (now - i.published_at).days < COOLDOWN_DAYS:
             skipped_new += 1; continue
         try:
-            hit = vulns.lookup(eco, name, i.version)
+            hit = advisories(vulns, eco, name, i.version)
         except Exception:                      # a failed lookup must never read as "safe"
             return None, "the advisory data could not be checked, so no version is claimed safe."
         if hit:
@@ -197,27 +208,32 @@ def build_pins(eco: str, items: list[tuple[str, str | None]], registry, vulns, n
     if vulns is not None:
         for n, v in items:
             if v:
-                try: given_check[n] = [m.advisory.id for m in vulns.lookup(eco, n, v)]
+                try: given_check[n] = [m.advisory.id for m in advisories(vulns, eco, n, v)]
                 except Exception: given_check[n] = None
     want = [n for n, v in items if not v]
     fetched: dict[str, tuple] = {}
     if want and registry is not None and vulns is not None:
-        with ThreadPoolExecutor(max_workers=min(FETCH_WORKERS, len(want))) as ex:
-            for n, res in zip(want, ex.map(lambda n: _fetch(registry, eco, n), want)): fetched[n] = res
+        ex = ThreadPoolExecutor(max_workers=min(FETCH_WORKERS, len(want)))
+        futs = {n: ex.submit(_fetch, registry, eco, n) for n in want}
+        wait(list(futs.values()), timeout=FETCH_BUDGET_S)
+        ex.shutdown(wait=False, cancel_futures=True)
+        for n, f in futs.items():
+            fetched[n] = f.result() if f.done() else (None, "the registry did not answer in time.")
     out = []
     for n, v in items:
         if v:
             why = WHY_GIVEN
-            ids = given_check.get(n)
-            if ids: why += f" Warning: known advisories affect this version ({', '.join(sorted(ids)[:5])}); consider a newer release."
-            out.append(Pkg(n, v, why)); continue
+            ids = given_check.get(n, ())
+            if vulns is not None and ids is None: why += " Could not check this version against advisories."
+            elif ids: why += f" Warning: known advisories affect this version ({', '.join(sorted(ids)[:5])}); consider a newer release."
+            out.append(Pkg(n, v, why, checked=vulns is not None and ids is not None)); continue
         if registry is None or vulns is None:
             out.append(Pkg(n, None, _unpinned("no version data source is configured."))); continue
         infos, err = fetched[n]
         if err:
             out.append(Pkg(n, None, _unpinned(err))); continue
         ver, why = resolve_pin(eco, n, infos, vulns, now)
-        out.append(Pkg(n, ver, why if ver else _unpinned(why)))
+        out.append(Pkg(n, ver, why if ver else _unpinned(why), checked=ver is not None))
     return out
 
 
@@ -273,7 +289,7 @@ def go_build(slug, pkgs):
 def rust_build(slug, pkgs):
     t = f'[package]\nname = "{slug}"\nversion = "0.1.0"\nedition = "2021"\n\n[dependencies]\n'
     t += "".join(f'{p.name} = "={p.version}"\n' if p.version else f'{p.name} = "*"\n' for p in _by_name(pkgs))
-    return {"Cargo.toml": t, "src/lib.rs": "// Your code goes here.\n"}
+    return {"Cargo.toml": t}
 
 
 def java_build(slug, pkgs):
@@ -335,7 +351,7 @@ def swift_build(slug, pkgs):
     c = "".join(f"// Unpinned (no version data was available), add with .package(url:, exact:): https://github.com/{n}.git\n" for n in loose)
     t = (f"// swift-tools-version:5.9\nimport PackageDescription\n\n{c}let package = Package(\n    name: \"{slug}\",\n"
          f"    dependencies: [\n{deps}    ],\n    targets: [\n        .target(name: \"{target}\"),\n    ]\n)\n")
-    return {"Package.swift": t, f"Sources/{target}/{target}.swift": "// Your code goes here.\n"}
+    return {"Package.swift": t}
 
 
 def erlang_build(slug, pkgs):
@@ -370,14 +386,14 @@ LANGUAGES: dict[str, Lang] = {l.key: l for l in (
     Lang("java", "Java (Maven)", "Maven", "pom.xml", java_build, GI["java"], "mvn -q dependency:resolve", "Java 17 (maven.compiler.release)"),
     Lang("go", "Go", "Go", "go.mod", go_build, GI["go"], "go mod tidy", "Go 1.22 (the go directive)"),
     Lang("rust", "Rust (Cargo)", "crates.io", "Cargo.toml", rust_build, GI["rust"], "cargo build", "edition 2021",
-         "src/lib.rs is a comment-only placeholder: Cargo refuses a package with no target."),
+         "Cargo needs a source file before it builds: create src/lib.rs (a library) or src/main.rs (a program)."),
     Lang("php", "PHP (Composer)", "Packagist", "composer.json", php_build, GI["php"], "composer install", "PHP 8.1 or newer"),
     Lang("ruby", "Ruby (Bundler)", "RubyGems", "Gemfile", ruby_build, GI["ruby"], "bundle install", "any supported Ruby"),
     Lang("dotnet", ".NET (NuGet)", "NuGet", "{name}.csproj", dotnet_build, GI["dotnet"], "dotnet restore", "net8.0 target framework"),
     Lang("dart", "Dart (pub)", "Pub", "pubspec.yaml", dart_build, GI["dart"], "dart pub get", "Dart SDK 3.x"),
     Lang("swift", "Swift (SwiftPM)", "SwiftURL", "Package.swift", swift_build, GI["swift"], "swift build", "swift-tools-version 5.9",
          "Package names are GitHub owner/repository. Add each package's product to your target's dependencies "
-         "(.product(name:package:)); Arachne cannot know product names. Sources/<Target>/<Target>.swift is a comment-only placeholder."),
+         "(.product(name:package:)); Arachne cannot know product names. Create Sources/<Target>/ with a .swift file for the target named in Package.swift before `swift build`."),
     Lang("erlang", "Erlang (rebar3)", "Hex", "rebar.config", erlang_build, GI["erlang"], "rebar3 compile", "rebar3 with Hex packages",
          "Only Erlang's rebar.config is generated; an Elixir project (mix.exs) is not covered."),
 )}
@@ -445,7 +461,7 @@ def plan(language, packages, project_name=None, *, registry=None, vulns=None, no
     if any(not p.version for p in pins): notes.append("Some packages are left unpinned (see the table): no version could be chosen safely. Pin them before you ship.")
     if any(p.version and "Warning:" in p.why for p in pins): notes.append("A version you chose is affected by a known advisory (see the table).")
     if lang.notes: notes.append(lang.notes)
-    if vulns is not None and any(p.version for p in pins): notes.append(CHECKED_NOTE)
+    if any(p.checked for p in pins): notes.append(CHECKED_NOTE)
     notes += GENERAL_NOTES
     files = lang.build(slug, pins)
     files[".gitignore"] = lang.gitignore + "\n" + _GI_COMMON
