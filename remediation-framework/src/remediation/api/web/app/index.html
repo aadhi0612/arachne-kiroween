@@ -5,10 +5,10 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="theme-color" content="#eef7f6">
 <meta name="color-scheme" content="light dark">
-<meta name="arachne-version" content="67b8812de9">
+<meta name="arachne-version" content="a98a14db27">
 <title>Arachne — Work mode</title>
 <script id="theme-init">(function(){var d=document.documentElement,K='arachne-theme',E='arachne-themechange',m=window.matchMedia?window.matchMedia('(prefers-color-scheme: dark)'):null;function g(k){try{return localStorage.getItem(k)}catch(e){return null}}function s(k,v){try{localStorage.setItem(k,v)}catch(e){}}function ok(v){return v==='light'||v==='dark'}var t=g(K);if(!ok(t)){t=g('arachne-docs-theme');if(ok(t))s(K,t);else t=null}if(t)d.setAttribute('data-theme',t);function dark(){var a=d.getAttribute('data-theme');return a?a==='dark':!!(m&&m.matches)}function paint(){var on=dark(),i,b=document.querySelectorAll('[data-theme-toggle]'),c=document.querySelector('meta[name=theme-color]');d.setAttribute('data-scheme',on?'dark':'light');for(i=0;i<b.length;i++)b[i].setAttribute('aria-pressed',on?'true':'false');if(c)c.setAttribute('content',on?'#0a1819':'#eef7f6')}function apply(v,save){if(ok(v))d.setAttribute('data-theme',v);else d.removeAttribute('data-theme');if(save&&ok(v))s(K,v);paint();try{window.dispatchEvent(new CustomEvent(E,{detail:{theme:dark()?'dark':'light'}}))}catch(e){}}window.arachneTheme={isDark:dark,set:function(v){apply(v,true)},toggle:function(){apply(dark()?'light':'dark',true)}};if(m){var f=function(){if(!d.getAttribute('data-theme'))apply(null)};if(m.addEventListener)m.addEventListener('change',f);else if(m.addListener)m.addListener(f)}window.addEventListener('storage',function(e){if(e.key===K&&ok(e.newValue))apply(e.newValue)});document.addEventListener('click',function(e){var x=e.target&&e.target.closest?e.target.closest('[data-theme-toggle]'):null;if(x){e.preventDefault();window.arachneTheme.toggle()}});document.addEventListener('DOMContentLoaded',paint);paint()})();</script>
-<link rel="stylesheet" href="/static/app.css?v=27ae979c60">
+<link rel="stylesheet" href="/static/app.css?v=fdc169ab39">
 </head>
 <body class="app">
 <header class="bar glass">
@@ -756,6 +756,14 @@ VIEWS.job = async function renderJob(jobId) {
     ? h('pre', { class: 'diff', tabindex: '0', 'aria-label': 'Diff' }, String(r.diff).split('\n').map(line =>
         h('span', { class: /^(\+\+\+|---|@@|diff )/.test(line) ? 'h' : line[0] === '+' ? 'a' : line[0] === '-' ? 'd' : '' }, line || ' ')))
     : h('pre', { class: 'diff' }, h('span', { class: 'none' }, running ? 'The diff appears once the fix is built.' : '(none)'));
+  const gen = r.generated_tests || [];
+  const genPanel = gen.length || r.generated_tests_note
+    ? h('section', { class: 'panel glass wide' }, h('div', { class: 'card-h' }, h('span', {}, 'Generated tests'), h('span', { class: 'n' }, String(gen.length))),
+        h('p', { class: 'gen-note' }, 'Deterministic smoke tests (installed version, importability, names this project uses). Not behavioural coverage.'),
+        ...gen.map(g => h('details', { class: 'gen' }, h('summary', {}, h('span', { class: 'code' }, g.path), pill(g.state || (g.passed ? 'passed' : 'failed'))),
+          h('pre', { class: 'gen-src', tabindex: '0', 'aria-label': 'Generated test ' + g.path }, String(g.content || '')))),
+        r.generated_tests_note ? h('p', { class: 'gen-note' }, r.generated_tests_note) : '')
+    : '';
   if (running && !pr) setTimeout(() => { if (tab === 'job' && ctx === jobId && t === navToken) draw(t); }, 2500);
   return [
     back(),
@@ -779,7 +787,8 @@ VIEWS.job = async function renderJob(jobId) {
       panel('Gates', h('span', { class: 'n' }, String(gates.length)),
         gates.length ? h('ul', { class: 'gl' }, gates.map(g => h('li', {}, h('span', { class: 'nm' }, g.name), pill(g.status), g.summary ? h('span', { class: 'sm' }, g.summary) : '')))
           : empty('(none yet)', running ? 'Tests, audit and lockfile checks report here.' : '')),
-      h('section', { class: 'panel glass wide' }, h('div', { class: 'card-h' }, h('span', {}, 'Diff')), diff)),
+      h('section', { class: 'panel glass wide' }, h('div', { class: 'card-h' }, h('span', {}, 'Diff')), diff),
+      genPanel),
   ];
 };
 

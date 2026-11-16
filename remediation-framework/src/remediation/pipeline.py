@@ -7,7 +7,7 @@ from __future__ import annotations
 import difflib, os, shutil, tempfile, time, logging
 from dataclasses import dataclass, field
 from pathlib import Path
-from . import ecosystems, gates as G, resolver as R
+from . import ecosystems, gates as G, resolver as R, testgen
 from .agents import fixer
 from .packs import load_pack
 from .sandbox import LocalProcessSandbox
@@ -36,6 +36,7 @@ class Ctx:
     meteor_node_fallback: bool = False
     on_event: callable = lambda stage, msg, **kw: None
     sandbox_factory: callable = None
+    generate_tests: bool | None = None     # None: follow ARACHNE_GENERATE_TESTS (default on)
 
 
 SKIP_PARTS = {".cargo-home", ".composer-home", ".nuget-packages", ".rvenv", ".venv", "node_modules", "__pycache__", ".pytest_cache", ".gomodcache", ".m2-clean", ".bundle-clean", ".trx", "target", "vendor", ".cargo", "bin", "obj"}
@@ -95,7 +96,7 @@ def _diff(a: Path, b: Path) -> str:
         except UnicodeDecodeError:
             if (ba or b"") != (bb or b""): out.append(f"Binary files a/{n} and b/{n} differ\n")
             continue
-        if ta != tb: out += list(difflib.unified_diff(ta, tb, f"a/{n}", f"b/{n}"))
+        if ta != tb: out += list(difflib.unified_diff(ta, tb, "/dev/null" if ba is None else f"a/{n}", f"b/{n}"))   # added files: git-apply creates them
     return "".join(out)
 
 
@@ -106,7 +107,8 @@ def _changed_files(a: Path, b: Path) -> list[str]:
 def run(repo_src: Path, ctx: Ctx, strategy: Strategy) -> dict:
     t0 = time.time(); repo_src = Path(repo_src)
     ev = {"repo": repo_src.name, "strategy": strategy.name, "use_pack": strategy.use_pack, "stages": [], "gates": [],
-          "findings": [], "plan": [], "agent": None, "outcome": None, "confidence": None, "diff": "", "versions": {}}
+          "findings": [], "plan": [], "agent": None, "outcome": None, "confidence": None, "diff": "", "versions": {},
+          "generated_tests": [], "generated_tests_note": None}
     def stage(s, msg, **kw): ev["stages"].append({"stage": s, "msg": msg, "t": round(time.time() - t0, 2)}); ctx.on_event(s, msg, **kw)
     try:
         return _run(repo_src, ctx, strategy, ev, stage)
@@ -116,6 +118,27 @@ def run(repo_src: Path, ctx: Ctx, strategy: Strategy) -> dict:
         stage("error", ev["error"]); return ev
     finally:
         ev["duration_s"] = round(time.time() - t0, 2)
+
+
+def _generate_tests(ctx, eco, work, sb, chosen, ev) -> list[dict]:
+    """Write deterministic smoke tests for the upgraded packages into the work tree and run them. Records the outcome in
+    ev["generated_tests"] (and a `tests not generated: <reason>` note when none could be). Never raises."""
+    def none(why):
+        ev["generated_tests_note"] = f"tests not generated: {why}"; return []
+    try:
+        if not testgen.enabled(ctx.generate_tests): return none("disabled (ARACHNE_GENERATE_TESTS=0)")
+        tests, notes = testgen.generate(eco, work, chosen)
+        if not tests: return none("; ".join(notes) or "nothing to generate")
+        problem = testgen.runner_problem(tests, work, sb)
+        if problem: return none(problem)
+        testgen.write(work, tests)
+        res = testgen.run(work, sb, tests)
+        ev["generated_tests"] = res
+        if notes: ev["generated_tests_note"] = "some packages got no test: " + "; ".join(notes)
+        return res
+    except Exception as e:     # a generator problem must never turn a fix into a crash
+        log.exception("test generation failed")
+        return none(f"generator error {type(e).__name__}")
 
 
 def _make_sandbox(ctx, home, eco_name):
@@ -258,12 +281,16 @@ def _run(repo_src, ctx, strategy, ev, stage):
     ev["agent_used"] = attempts > 0
 
     ev["gates"] += [g.to_dict() for g in gs]
+    gen = []
+    if after is None: ev["generated_tests_note"] = "tests not generated: clean-room install failed"
+    else: gen = _generate_tests(ctx, eco, work, sb, chosen, ev)
+    gen_paths = {t["path"] for t in gen}
     if after is None:
         for n in ("independent_rescan", "test_delta", "policy"): ev["gates"].append(G.GateResult(n, G.SKIPPED, {}, "skipped: clean-room install failed").to_dict())
     else:
         targets = {f["advisory"] for f in findings if f["package"] in chosen}
         ev["gates"].append(G.gate_rescan(eco, work, sb, ctx.store, targets).to_dict())
-        ev["gates"].append(G.gate_tests(baseline, after, [f for f in _changed_files(orig, work) if fixer.is_test_path(f)]).to_dict())
+        ev["gates"].append(G.gate_tests(baseline, after, [f for f in _changed_files(orig, work) if fixer.is_test_path(f) and f not in gen_paths], gen).to_dict())
         ev["gates"].append(G.gate_policy(eco, work, sb, ctx.store, before_ids, chosen, ctx.registry, ctx.policy).to_dict())
         ev["after_tests"] = after.to_dict()
 
@@ -273,7 +300,7 @@ def _run(repo_src, ctx, strategy, ev, stage):
     elif st.get("test_delta") == G.UNVERIFIABLE: ev["outcome"] = "unverifiable"
     else: ev["outcome"] = "verified"
     first_party = _changed_files(orig, work)
-    first_party = [f for f in first_party if f not in ("package.json", "package-lock.json", "requirements.txt")]
+    first_party = [f for f in first_party if f not in ("package.json", "package-lock.json", "requirements.txt") and f not in gen_paths]
     agent_edits = bool(ev["agent"] and any(a["accepted"] for a in ev["agent"]["attempts"]))
     if ev["outcome"] == "verified":
         ev["confidence"] = "low: LLM edited first-party code, human review required" if agent_edits else \

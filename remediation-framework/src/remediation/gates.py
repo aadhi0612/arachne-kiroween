@@ -60,7 +60,23 @@ def gate_rescan(eco, repo, sb, store, targets: set[str]):
 
 
 @graceful("test_delta")
-def gate_tests(baseline, after, test_files_changed: list[str]):
+def gate_tests(baseline, after, test_files_changed: list[str], generated: list[dict] | None = None):
+    """Baseline-vs-after on the repo's own tests, plus the generated smoke tests: every generated test must pass
+    (a skipped one proves nothing but does not fail), and a failing one fails the gate naming its file."""
+    res = _gate_tests(baseline, after, test_files_changed)
+    if not generated: return res
+    bad = [g["path"] for g in generated if g.get("state") == "failed"]
+    ok = sum(1 for g in generated if g.get("state") == "passed")
+    res.detail["generated"] = {"passed": ok, "failed": bad, "skipped": [g["path"] for g in generated if g.get("state") == "skipped"]}
+    if bad:
+        res.status = FAIL
+        res.detail.setdefault("problems", []).append("generated test failed: " + ", ".join(bad))
+        res.summary = "generated test failed: " + ", ".join(bad)
+    elif ok: res.summary += f"; {ok} generated smoke test(s) passed"
+    return res
+
+
+def _gate_tests(baseline, after, test_files_changed):
     if not baseline.ran or baseline.total == 0 or baseline.failed:
         why = "no tests found" if baseline.total == 0 else f"baseline red: {len(baseline.failed)} failing"
         if not baseline.ran: why = "tests did not run at baseline"
