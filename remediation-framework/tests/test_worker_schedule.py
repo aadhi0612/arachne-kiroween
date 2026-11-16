@@ -21,7 +21,9 @@ from remediation.dispatcher import CodeBuildDispatcher
 from remediation.metering.entitlements import Entitlements
 from remediation.service import Service
 from remediation.store.factory import open_store
-from remediation.store.items import Check, Delete, Put, Update
+from remediation.store import keys as K
+from remediation.store.item.accounts import iso
+from remediation.store.items import Check, Delete, Put, Set, Update
 from remediation.store.memory_items import MemoryItemStore
 from remediation.store.scopes import PersonScope, SystemScope
 from conftest import REPOS
@@ -94,8 +96,6 @@ def world(worker_env, monkeypatch):
     # dispatch: two queued jobs, the second one's StartBuild fails on its last attempt (dead + usage release)
     queued, _ = svc.submit(t, pid, "u", "k-queued", account_id=a.id)
     doomed, _ = svc.submit(t, pid, "u", "k-doomed", account_id=a.id)
-    from remediation.store import keys as K
-    from remediation.store.items import Set
     items.write(Update(K.job_key(t, doomed), [Set("attempts", 2), Set("max_attempts", 3)]))
     # usage_reaper: someone else's reservation whose job no longer exists
     c = acc.sign_in("github", _sub(), _email(), True, "C")
@@ -146,19 +146,90 @@ def run_units(world, units, **event):
     return out
 
 
-def test_every_scheduled_unit_does_its_work(world):
+def _place(W, job_id, ts: str):
+    """Pin a queued job's claim order: claim() walks the queue index by `<run_after>#<job_id>`, and every job in the
+    fixture is submitted at the same frozen instant, so without this the random job ids decide the order."""
+    W.items.write(Update(K.job_key(W.t, job_id), [Set("run_after", ts), Set("GSI1SK", f"{ts}#{job_id}")]))
+    W.items.flush_indexes()
+
+
+def _doomed_at(W, pos):
+    """Put the doomed job before ("first") or after ("last") the other two queued jobs."""
+    base = dt.datetime.strptime(W.items.get(K.job_key(W.t, W.queued))["run_after"], "%Y-%m-%dT%H:%M:%S.%fZ")
+    _place(W, W.doomed, iso(base.replace(tzinfo=UTC) + dt.timedelta(seconds=-1 if pos == "first" else 1)))
+
+
+def _max_concurrency(W, n):
+    W.items.write(Update(K.tenant_meta_key(W.t), [Set("max_concurrency", n)]))
+
+
+def _usage(W):
+    """The doomed job's use: reserved while it waits, released (never consumed) once it is dead."""
+    return Led(W.ports).status(W.a)
+
+
+@pytest.mark.parametrize("pos", ["first", "last"])
+def test_every_scheduled_unit_does_its_work(world, pos):
     W = world
     out = run_units(W, ["reap_jobs"])
     assert out["reap_jobs"] == 1 and W.svc.job(W.t, W.leased)["status"] == "queued"
-    for _ in range(3):                                         # a StartBuild failure ends a pass: tick again
+    _max_concurrency(W, 3)            # three jobs of one tenant: give each a slot (the cap has its own test below)
+    _doomed_at(W, pos)
+    before = _usage(W)
+    for _ in range(2):                # a StartBuild failure ends a pass (doomed first): the next tick dispatches the rest
         run_units(W, ["dispatch"], max_jobs=5)
     assert W.cb.calls and W.svc.job(W.t, W.queued)["status"] == "running"
-    assert W.svc.job(W.t, W.doomed)["status"] == "dead"
+    assert W.svc.job(W.t, W.leased)["status"] == "running"
+    assert W.svc.job(W.t, W.doomed)["status"] == "dead" and W.svc.job(W.t, W.doomed)["attempts"] == 3
+    after = _usage(W)
+    assert after.reserved == before.reserved - 1 and after.consumed == before.consumed      # released, not consumed
     out.update(run_units(W, ["usage_reaper", "billing_sweep", "finish_deletions", "audit_anchor"]))
     assert out["usage_reaper"] >= 1
     assert out["billing_sweep"] == 1
     assert out["finish_deletions"] == 1
     assert out["audit_anchor"] >= 1 and W.svc.blobs.put_calls
+
+
+def test_a_failed_start_requeues_behind_the_backlog_and_dead_letters_at_max_attempts(world):
+    """A job whose StartBuild keeps failing, at the HEAD of the queue with attempts to spare, costs the other jobs at
+    most the rest of one pass: fail() requeues it at run_after >= now, behind the older backlog."""
+    W = world
+    run_units(W, ["reap_jobs"])
+    _max_concurrency(W, 3)
+    W.items.write(Update(K.job_key(W.t, W.doomed), [Set("attempts", 0)]))
+    _doomed_at(W, "first")
+    before = _usage(W)
+    run_units(W, ["dispatch"], max_jobs=5)
+    assert W.svc.job(W.t, W.doomed)["status"] == "queued" and W.svc.job(W.t, W.doomed)["attempts"] == 1
+    W.items.flush_indexes()
+    run_units(W, ["dispatch"], max_jobs=5)    # the next tick: the healthy jobs first, then the doomed one again
+    assert W.svc.job(W.t, W.queued)["status"] == "running" and W.svc.job(W.t, W.leased)["status"] == "running"
+    for _ in range(3):
+        W.items.flush_indexes()
+        run_units(W, ["dispatch"], max_jobs=5)
+    assert W.svc.job(W.t, W.doomed)["status"] == "dead" and W.svc.job(W.t, W.doomed)["attempts"] == 3
+    after = _usage(W)
+    assert after.reserved == before.reserved - 1 and after.consumed == before.consumed
+
+
+def test_a_job_behind_a_full_tenant_waits_for_a_slot_then_dead_letters(world):
+    """The flake this file used to have: with the default per-tenant cap (2), the doomed job claimed LAST never gets
+    a slot, so it stays queued with its attempts untouched and its use still reserved; it is not lost or stuck."""
+    W = world
+    run_units(W, ["reap_jobs"])
+    assert W.items.get(K.tenant_meta_key(W.t))["max_concurrency"] == 2
+    _doomed_at(W, "last")
+    before = _usage(W)
+    for _ in range(3):
+        run_units(W, ["dispatch"], max_jobs=5)
+    assert W.svc.job(W.t, W.queued)["status"] == "running" and W.svc.job(W.t, W.leased)["status"] == "running"
+    assert W.svc.job(W.t, W.doomed)["status"] == "queued" and W.svc.job(W.t, W.doomed)["attempts"] == 2
+    assert _usage(W).reserved == before.reserved
+    _max_concurrency(W, 3)                    # a slot frees up
+    run_units(W, ["dispatch"], max_jobs=5)
+    assert W.svc.job(W.t, W.doomed)["status"] == "dead" and W.svc.job(W.t, W.doomed)["attempts"] == 3
+    after = _usage(W)
+    assert after.reserved == before.reserved - 1 and after.consumed == before.consumed
 
 
 def test_the_audit_anchor_is_skipped_without_a_blob_store(world):
