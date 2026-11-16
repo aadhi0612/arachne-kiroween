@@ -61,6 +61,16 @@ the built-in advisory set" means no feed has been published yet.</p>
   <li>Client tries to "sign in" and fails: it is attempting OAuth discovery. Configure the PAT header instead.</li>
 </ol>
 
+<h3 id="github-signin">Continue with GitHub does not work</h3>
+<ul>
+  <li><strong>"GitHub sign-in is not configured yet"</strong>: the deployment has no GitHub OAuth App. Connect by URL instead, or see <a href="/docs/quickstart/#github-oauth-app">Operators: create the GitHub OAuth App</a>.</li>
+  <li><strong>"Your GitHub link expired"</strong>: the sign-in page is valid for 10 minutes and only in the browser that started it. Close the window and press <em>Continue with GitHub</em> again.</li>
+  <li><strong>Nothing happens, or the page reloads</strong>: the pop-up was blocked. Arachne then signs in in the same tab and returns you to the Connect tab; allow pop-ups for the site to use the small window.</li>
+  <li><strong>"GitHub no longer accepts the saved sign-in"</strong>: you revoked the app in GitHub, or the token expired. Press <em>Continue with GitHub</em> again.</li>
+  <li><strong>I cannot create a repository in an organisation</strong>: an organisation owner must approve the Arachne OAuth App (organisation Settings, Third-party access), and you need permission to create repositories there.</li>
+  <li><strong>A private repository connected but cannot be scanned</strong>: expected. Scanning and fixing private repositories is not supported yet.</li>
+</ul>
+
 <h2 id="faq">FAQ</h2>
 
 <h3 id="faq-what-leaves">What leaves my repository?</h3>

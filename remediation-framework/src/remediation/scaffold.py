@@ -140,11 +140,13 @@ class Plan:
     files: dict[str, str]
     notes: list[str] = field(default_factory=list)
     pins: list[Pkg] = field(default_factory=list)
+    check: dict = field(default_factory=dict)
 
     def to_dict(self) -> dict:
         return {"language": self.language, "project_name": self.project, "notes": list(self.notes),
                 "files": [{"path": p, "content": c} for p, c in self.files.items()],
-                "packages": [{"name": k.name, "version": k.version, "why": k.why} for k in self.pins]}
+                "packages": [{"name": k.name, "version": k.version, "why": k.why} for k in self.pins],
+                "vulnerability_check": self.check}
 
 
 WHY_GIVEN = "Pinned to the exact version you asked for."
@@ -163,6 +165,29 @@ def advisories(vulns, eco: str, name: str, version: str) -> list:
         for m in vulns.lookup(eco, n, version):
             if m.advisory.id not in seen: seen.add(m.advisory.id); out.append(m)
     return out
+
+
+def vulnerability_check(eco: str, pins: list[Pkg], vulns) -> dict:
+    """Every advisory affecting each pinned version (id, severity, fixed versions), from the same advisory store the
+    resolver uses. `checked` is False when there is no advisory store; a package whose lookup failed is `unchecked`
+    and an unpinned one `unpinned`: neither is ever reported as clean."""
+    rows, total = [], 0
+    for p in sorted(pins, key=lambda k: k.name.lower()):
+        row = {"name": p.name, "version": p.version, "status": "unpinned", "advisories": []}
+        if p.version and vulns is None: row["status"] = "unchecked"
+        elif p.version:
+            try:
+                hits = advisories(vulns, eco, p.name, p.version)
+                row["advisories"] = [{"id": m.advisory.id, "severity": str(m.advisory.severity or "UNKNOWN").upper(),
+                                      "fixed": sorted(set(m.fixed_versions), key=str), "summary": (m.advisory.summary or "")[:200]}
+                                     for m in hits]
+                row["status"] = "vulnerable" if hits else "clean"
+                total += len(hits)
+            except Exception:
+                row["status"] = "unchecked"
+        rows.append(row)
+    return {"checked": vulns is not None and all(r["status"] in ("clean", "vulnerable", "unpinned") for r in rows),
+            "total": total, "packages": rows}
 
 
 def resolve_pin(eco: str, name: str, infos, vulns, now: dt.datetime) -> tuple[str | None, str]:
@@ -467,7 +492,7 @@ def plan(language, packages, project_name=None, *, registry=None, vulns=None, no
     files[".gitignore"] = lang.gitignore + "\n" + _GI_COMMON
     names = sorted(files) + ["README.md"]
     files["README.md"] = _readme(lang, slug, pins, sorted(names), notes)
-    return Plan(lang.key, slug, dict(sorted(files.items())), notes, pins)
+    return Plan(lang.key, slug, dict(sorted(files.items())), notes, pins, vulnerability_check(lang.eco, pins, vulns))
 
 
 def scaffold(language, packages, project_name=None, **kw) -> dict[str, str]:

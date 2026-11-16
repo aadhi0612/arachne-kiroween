@@ -113,6 +113,16 @@ the built-in advisory set" means no feed has been published yet.</p>
   <li>Client tries to "sign in" and fails: it is attempting OAuth discovery. Configure the PAT header instead.</li>
 </ol>
 
+<h3 id="github-signin">Continue with GitHub does not work<a class="anchor" href="#github-signin" aria-label="Link to this section">#</a></h3>
+<ul>
+  <li><strong>"GitHub sign-in is not configured yet"</strong>: the deployment has no GitHub OAuth App. Connect by URL instead, or see <a href="/docs/quickstart/#github-oauth-app">Operators: create the GitHub OAuth App</a>.</li>
+  <li><strong>"Your GitHub link expired"</strong>: the sign-in page is valid for 10 minutes and only in the browser that started it. Close the window and press <em>Continue with GitHub</em> again.</li>
+  <li><strong>Nothing happens, or the page reloads</strong>: the pop-up was blocked. Arachne then signs in in the same tab and returns you to the Connect tab; allow pop-ups for the site to use the small window.</li>
+  <li><strong>"GitHub no longer accepts the saved sign-in"</strong>: you revoked the app in GitHub, or the token expired. Press <em>Continue with GitHub</em> again.</li>
+  <li><strong>I cannot create a repository in an organisation</strong>: an organisation owner must approve the Arachne OAuth App (organisation Settings, Third-party access), and you need permission to create repositories there.</li>
+  <li><strong>A private repository connected but cannot be scanned</strong>: expected. Scanning and fixing private repositories is not supported yet.</li>
+</ul>
+
 <h2 id="faq">FAQ<a class="anchor" href="#faq" aria-label="Link to this section">#</a></h2>
 
 <h3 id="faq-what-leaves">What leaves my repository?<a class="anchor" href="#faq-what-leaves" aria-label="Link to this section">#</a></h3>
@@ -139,7 +149,7 @@ the operator, who can run the deletion (the service finishes interrupted deletio
 whatever your assistant processes, including the tool results it reads.</p>
 <nav class="pager" aria-label="Previous and next pages"><a class="prev" href="/docs/mcp/examples/"><span>Previous</span>Examples</a><a class="next" href="/docs/security/"><span>Next</span>Security &amp; data handling</a></nav>
 </main>
-<aside class="toc" aria-label="On this page"><p class="toc-title">On this page</p><ul><li class="toc-h2"><a href="#errors">Errors</a></li><li class="toc-h3"><a href="#401-invalid-token">401 invalid_token</a></li><li class="toc-h3"><a href="#403-scope-role">403 insufficient_scope</a></li><li class="toc-h3"><a href="#402-quota">402 / quota_exhausted</a></li><li class="toc-h3"><a href="#429-rate-limited">429 rate_limited</a></li><li class="toc-h3"><a href="#scan-failed">scan_failed, or a fix job that fails at checkout</a></li><li class="toc-h3"><a href="#not-approved">not_approved</a></li><li class="toc-h3"><a href="#data-stale">&quot;Vulnerability data is stale&quot; banner</a></li><li class="toc-h3"><a href="#client-cannot-connect">My client can&#x27;t connect</a></li><li class="toc-h2"><a href="#faq">FAQ</a></li><li class="toc-h3"><a href="#faq-what-leaves">What leaves my repository?</a></li><li class="toc-h3"><a href="#faq-model">Does my AI assistant&#x27;s model see my code?</a></li><li class="toc-h3"><a href="#faq-pr-without-me">Can Arachne open a PR without me?</a></li><li class="toc-h3"><a href="#faq-delete">How do I remove my data?</a></li><li class="toc-h3"><a href="#faq-llm-cost">Do I pay for model usage?</a></li></ul></aside>
+<aside class="toc" aria-label="On this page"><p class="toc-title">On this page</p><ul><li class="toc-h2"><a href="#errors">Errors</a></li><li class="toc-h3"><a href="#401-invalid-token">401 invalid_token</a></li><li class="toc-h3"><a href="#403-scope-role">403 insufficient_scope</a></li><li class="toc-h3"><a href="#402-quota">402 / quota_exhausted</a></li><li class="toc-h3"><a href="#429-rate-limited">429 rate_limited</a></li><li class="toc-h3"><a href="#scan-failed">scan_failed, or a fix job that fails at checkout</a></li><li class="toc-h3"><a href="#not-approved">not_approved</a></li><li class="toc-h3"><a href="#data-stale">&quot;Vulnerability data is stale&quot; banner</a></li><li class="toc-h3"><a href="#client-cannot-connect">My client can&#x27;t connect</a></li><li class="toc-h3"><a href="#github-signin">Continue with GitHub does not work</a></li><li class="toc-h2"><a href="#faq">FAQ</a></li><li class="toc-h3"><a href="#faq-what-leaves">What leaves my repository?</a></li><li class="toc-h3"><a href="#faq-model">Does my AI assistant&#x27;s model see my code?</a></li><li class="toc-h3"><a href="#faq-pr-without-me">Can Arachne open a PR without me?</a></li><li class="toc-h3"><a href="#faq-delete">How do I remove my data?</a></li><li class="toc-h3"><a href="#faq-llm-cost">Do I pay for model usage?</a></li></ul></aside>
 </div>
 </body>
 </html>
