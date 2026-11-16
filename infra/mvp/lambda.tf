@@ -175,6 +175,7 @@ resource "aws_lambda_function" "api" {
 
       # the daily synced advisory feed (advisories.tf): loaded on top of the bundled set, manifest re-checked hourly
       ADVISORY_BUCKET          = aws_s3_bucket.advisories.bucket
+      REGISTRY_MODE            = "public" # no mirror host in the serverless stack
       ADVISORY_REFRESH_SECONDS = tostring(var.advisory_refresh_seconds)
 
       LLM_PROVIDER = "mock"
