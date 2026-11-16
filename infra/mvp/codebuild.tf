@@ -145,6 +145,24 @@ data "aws_iam_policy_document" "fix_job" {
   }
 }
 
+# Read-only access to the synced advisory feed (the sync Lambda is the only writer).
+data "aws_iam_policy_document" "fix_job_advisories" {
+  statement {
+    actions   = ["s3:GetObject"]
+    resources = ["${aws_s3_bucket.advisories.arn}/*"]
+  }
+  statement {
+    actions   = ["s3:ListBucket"]
+    resources = [aws_s3_bucket.advisories.arn]
+  }
+}
+
+resource "aws_iam_role_policy" "fix_job_advisories" {
+  name   = "advisory-feed-read"
+  role   = aws_iam_role.fix_job.id
+  policy = data.aws_iam_policy_document.fix_job_advisories.json
+}
+
 resource "aws_iam_role_policy" "fix_job" {
   name   = "fix-job"
   role   = aws_iam_role.fix_job.id
@@ -195,6 +213,7 @@ resource "aws_codebuild_project" "fix_job" {
         SANDBOX_PROXY_URL    = "http://egress-proxy:3128"
         JOB_REGISTRIES       = "public"
         LEASE_SECONDS        = "300"
+        ADVISORY_BUCKET      = aws_s3_bucket.advisories.bucket # fix jobs resolve against the same synced feed as scans
       }
       content {
         name  = environment_variable.key
