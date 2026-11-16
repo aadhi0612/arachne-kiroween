@@ -132,12 +132,27 @@ pre code{font-size:inherit;background:none;border:0;padding:0}
 .tabs:not(.js) .tab-panel::before{content:attr(data-label);display:block;font:700 11px var(--mono);text-transform:uppercase;letter-spacing:.1em;color:var(--mid);margin-bottom:6px}
 
 /* ---- diagrams ---- */
-.diagram{background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:14px;margin:0 0 .5em;overflow-x:auto}
-.diagram pre.mermaid{background:none;border:0;padding:0;margin:0;color:var(--mid);white-space:pre;overflow:visible}
-.diagram pre.mermaid[data-processed="true"]{white-space:normal}
+.diagram{background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:10px 14px 14px;margin:0 0 .5em}
+.diagram-tools{display:flex;justify-content:flex-end;min-height:0;margin-bottom:6px}
+.diagram-zoom,.diagram-overlay-bar button{font:600 13px var(--mono);color:var(--ink);background:var(--bg);border:1px solid var(--line);border-radius:999px;padding:6px 14px;cursor:pointer}
+.diagram-zoom:hover,.diagram-overlay-bar button:hover{border-color:var(--aqua)}
+.diagram-zoom:focus-visible,.diagram-overlay-bar button:focus-visible,.diagram pre.mermaid:focus-visible,.diagram-overlay-scroll:focus-visible{outline:2px solid var(--coral);outline-offset:2px}
+.diagram pre.mermaid{background:none;border:0;padding:4px 0;margin:0;color:var(--mid);white-space:pre;overflow:auto}
+.diagram pre.mermaid[data-processed="true"]{white-space:normal;cursor:zoom-in}
 .diagram svg{display:block;margin:0 auto;max-width:none;height:auto}
 .diagram.failed pre.mermaid{white-space:pre;color:var(--ink)}
+.diagram.failed .diagram-tools{display:none}
 .diagram-error{font:600 12px var(--mono);color:var(--coral);margin:0 0 8px}
+/* lifelines pass behind labels: give the text a halo in the panel colour so nothing is struck through */
+.diagram svg text.messageText,.diagram svg text.loopText,.diagram-overlay svg text.messageText,.diagram-overlay svg text.loopText{paint-order:stroke;stroke:var(--panel)!important;stroke-width:7px!important;stroke-linejoin:round}
+body.diagram-open{overflow:hidden}
+.diagram-overlay{position:fixed;inset:0;z-index:100;display:flex;flex-direction:column;background:var(--bg)}
+.diagram-overlay-bar{display:flex;gap:8px;align-items:center;padding:10px 16px;border-bottom:1px solid var(--line);background:var(--panel)}
+.diagram-hint{font-size:13px;color:var(--mid);margin-left:6px}
+.diagram-close{margin-left:auto}
+.diagram-overlay-scroll{flex:1;overflow:auto;padding:24px;cursor:grab;touch-action:pan-x pan-y}
+.diagram-overlay-scroll svg{display:block;margin:0 auto}
+@media (max-width:600px){.diagram-hint{display:none}}
 figcaption,.caption{font-size:13px;color:var(--mid);margin:0 0 1.4em}
 
 /* ---- pager ---- */
@@ -158,7 +173,6 @@ figcaption,.caption{font-size:13px;color:var(--mid);margin:0 0 1.4em}
   body.nav-open .scrim{display:block;position:fixed;inset:56px 0 0 0;background:rgba(8,27,29,.35);z-index:20}
   .content{padding:24px 16px 48px}
   .cards{grid-template-columns:minmax(0,1fr)}
-  .diagram.wide svg{min-width:640px}
   .diagram{padding:10px}
   h1{font-size:1.65rem}
 }
