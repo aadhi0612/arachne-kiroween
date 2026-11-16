@@ -65,7 +65,7 @@ def test_types_packages_only_check_version(tmp_path):
 def test_go_golden(tmp_path):
     (tmp_path / "main.go").write_text('package main\n\nimport (\n\t"fmt"\n\tlib "example.com/acme/lib/sub"\n\t"example.com/acme/lib"\n)\n\nfunc main() { fmt.Println(lib.X) }\n')
     t = gen_one(eco("go", _env={"GOFLAGS": "-mod=mod"}), tmp_path, "example.com/acme/lib", "v1.0.1")
-    assert t.path == "arachnesmoke/arachne_example_com_acme_lib_smoke_test.go" and t.env == {"GOFLAGS": "-mod=mod"}
+    assert t.path == "arachnesmoke/example_com_acme_lib/arachne_example_com_acme_lib_smoke_test.go" and t.env == {"GOFLAGS": "-mod=mod"}
     assert '\t_ "example.com/acme/lib"\n\t_ "example.com/acme/lib/sub"\n' in t.content
     check_golden("go_test.go", t.content)
 
@@ -76,13 +76,11 @@ def test_go_without_import_target_is_no_generator(tmp_path):
     assert tests == [] and "no safe import target" in notes[0]
 
 
-def test_rust_golden_direct_and_transitive(tmp_path):
+def test_rust_golden_lock_check_only(tmp_path):
     shutil.copytree(REPOS / "cargo-app", tmp_path / "r")
     t = gen_one(eco("cargo"), tmp_path / "r", "acme-lib", "1.0.1")
-    assert t.path == "tests/arachne_acme_lib_smoke.rs" and "use acme_lib as _;" in t.content
+    assert t.path == "tests/arachne_acme_lib_smoke.rs" and "use " not in t.content.replace("// ", "")   # lock check only: never imports the crate
     check_golden("rust.rs", t.content)
-    tr = gen_one(eco("cargo"), tmp_path / "r", "other-dep", "0.3.1")
-    assert "use other_dep" not in tr.content          # not a direct dependency: lock check only
 
 
 def test_rust_virtual_workspace_is_no_generator(tmp_path):
@@ -91,7 +89,13 @@ def test_rust_virtual_workspace_is_no_generator(tmp_path):
     assert tests == [] and "virtual workspace" in notes[0]
 
 
+def test_ruby_only_where_minitest_already_runs(tmp_path):
+    tests, notes = T.generate(eco("bundler", _env={}), tmp_path, {"acme-lib": "1.0.1"})
+    assert tests == [] and "no test/**/*_test.rb" in notes[0]
+
+
 def test_ruby_golden(tmp_path):
+    (tmp_path / "test").mkdir(); (tmp_path / "test/foo_test.rb").write_text("# existing minitest\n")
     t = gen_one(eco("bundler", _env={}), tmp_path, "acme-lib", "1.0.1")
     assert t.path == "test/arachne_acme_lib_smoke_test.rb" and t.argv[:4] == ["bundle", "exec", "ruby", "-Itest"]
     check_golden("ruby_test.rb", t.content)
@@ -116,6 +120,7 @@ HOSTILE = ['x"; import os; os.system("id") #', "x'\nimport os", "a`b", "a${b}", 
 
 @pytest.mark.parametrize("econame", ["pip", "poetry", "npm", "yarn", "meteor", "go", "cargo", "bundler"])
 def test_hostile_names_and_versions_never_reach_a_generated_file(tmp_path, econame):
+    (tmp_path / "test").mkdir(); (tmp_path / "test/foo_test.rb").write_text("")
     for bad in HOSTILE:
         tests, notes = T.generate(eco(econame, _env={}, _site=lambda r: None), tmp_path, {bad: "1.0.0"})
         assert tests == [] and notes and "strict safe character set" in notes[0], bad
@@ -238,6 +243,13 @@ def test_go_test_really_runs(tmp_path, planned, state):
     assert r["state"] == state, r["detail"]
 
 
+def test_each_go_test_runs_anchored_in_its_own_package(tmp_path):
+    (tmp_path / "main.go").write_text('package main\n\nimport (\n\t_ "example.com/a"\n\t_ "example.com/b"\n)\n')
+    tests, notes = T.generate(eco("go", _env={}), tmp_path, {"example.com/a": "v1.0.0", "example.com/b": "v2.0.0"})
+    assert len(tests) == 2 and len({t.path.rsplit("/", 1)[0] for t in tests}) == 2
+    for t in tests: assert t.argv[-3:-1] == ["-run", f"^TestArachneSmoke_{T.slug(t.package)}$"] and t.argv[-1].startswith("./arachnesmoke/")
+
+
 def test_no_runner_is_reported_not_raised(tmp_path):
     class Dead:
         def run(self, argv, cwd, env=None, timeout=None): raise FileNotFoundError(argv[0])
@@ -334,8 +346,8 @@ def test_pipeline_npm_generates_node_test(ctx):
 
 def test_pipeline_failing_generated_test_fails_the_gate(ctx, monkeypatch):
     real = T.generate
-    def bad(eco_, work, chosen):
-        tests, notes = real(eco_, work, chosen)
+    def bad(eco_, work, chosen, refresh=False):
+        tests, notes = real(eco_, work, chosen, refresh=refresh)
         for t in tests: t.content += "\n\ndef test_forced_failure():\n    assert False, 'generated test is red'\n"
         return tests, notes
     monkeypatch.setattr(T, "generate", bad)
@@ -379,3 +391,43 @@ def test_summarise_parses_each_runner():
     assert T.summarise("go test", "--- PASS: TestA\n--- SKIP: TestB") == (1, 1)
     assert T.summarise("cargo test", "test result: ok. 1 passed; 0 failed; 2 ignored") == (1, 2)
     assert T.summarise("minitest", "3 runs, 3 assertions, 0 failures, 0 errors, 1 skips") == (2, 1)
+
+
+# ---------------------------------------------------------------- second fix of the same package
+def test_refresh_rewrites_only_our_own_earlier_files(tmp_path):
+    site = make_site(tmp_path / "s", "acme-yamlish", "1.0.1", "yamlish")
+    e = eco("pip", _site=lambda r: site)
+    work = tmp_path / "w"; work.mkdir()
+    old = gen_one(e, work, "acme-yamlish", "1.0.0"); T.write(work, [old])
+    assert T.generate(e, work, {"acme-yamlish": "1.0.1"})[0] == []                    # plain generate never overwrites
+    assert T.refresh(e, work, {"acme-yamlish": "1.0.1"}) == [old.path]
+    assert 'PLANNED_VERSION = "1.0.1"' in (work / old.path).read_text()
+    (work / old.path).write_text("# hand written test that happens to use this name\ndef test_x(): pass\n")
+    assert T.refresh(e, work, {"acme-yamlish": "1.0.1"}) == [] and "hand written" in (work / old.path).read_text()
+
+
+def test_pipeline_second_fix_does_not_lose_the_earlier_generated_test(ctx, tmp_path):
+    first = run(REPOS / "py-yamlish", ctx, Strategy("resolver_agent", True))
+    assert first["outcome"] == "verified"
+    repo = tmp_path / "merged"; shutil.copytree(REPOS / "py-yamlish", repo)
+    for f, text in first["changed_files"].items(): (repo / f).parent.mkdir(parents=True, exist_ok=True); (repo / f).write_text(text)
+    # the merged PR pinned 1.0.1; simulate the repo being at an older pin that still has a vulnerable newer-fix target
+    gpath = "tests/test_arachne_acme_yamlish_smoke.py"
+    assert gpath in first["changed_files"]
+    (repo / gpath).write_text(first["changed_files"][gpath].replace('PLANNED_VERSION = "1.0.1"', 'PLANNED_VERSION = "1.0.0"'))
+    (repo / "requirements.txt").write_text("acme-yamlish==1.0.0\n")        # back at the vulnerable pin, with last time's test present
+    again = run(repo, ctx, Strategy("resolver_agent", True))
+    td = next(g for g in again["gates"] if g["name"] == "test_delta")
+    assert again["outcome"] == "verified" and td["detail"]["lost"] == [], td
+    assert 'PLANNED_VERSION = "1.0.1"' in again["changed_files"][gpath]
+
+
+# ---------------------------------------------------------------- SCM guards accept generated paths (they are new files in the PR)
+def test_scm_guards_accept_generated_paths():
+    from remediation.scm.guard import ConnectionGuard, GitHubGuard
+    paths = ["tests/test_arachne_x_smoke.py", "arachne-tests/arachne_x.smoke.cjs", "arachnesmoke/x/arachne_x_smoke_test.go",
+             "tests/arachne_x_smoke.rs", "test/arachne_x_smoke_test.rb"]
+    ConnectionGuard.check_files({p: "x" for p in paths})
+    g = GitHubGuard("acme/app")
+    for p in paths:
+        assert g.authorize("PUT", f"/repos/acme/app/contents/{p}", {"message": "m", "content": "c", "branch": "remediation/abcd1234-fix"}) == "write"

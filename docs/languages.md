@@ -28,10 +28,10 @@ The fix pipeline writes a deterministic smoke test per upgraded package (see [ar
 | Stack | Generated file | Runner | Executed in this repo's tests |
 |---|---|---|---|
 | pip, Poetry | `tests/test_arachne_<pkg>_smoke.py` | pytest | yes (and end to end in the pipeline) |
-| npm, yarn, Meteor | `arachne-tests/arachne_<pkg>.smoke.cjs` | `node --test` | yes (and end to end in the pipeline) |
-| Go | `arachnesmoke/arachne_<module>_smoke_test.go` | `go test` | yes (file:// module proxy); only when the project imports the module |
-| Cargo | `tests/arachne_<crate>_smoke.rs` | `cargo test` | golden output only (no cargo here) |
-| Bundler | `test/arachne_<gem>_smoke_test.rb` | minitest | golden output only (no ruby here) |
+| npm, yarn, Meteor | `arachne-tests/arachne_<pkg>.smoke.cjs` (not auto-discovered) | `node --test arachne-tests/` | yes (and end to end in the pipeline) |
+| Go | `arachnesmoke/<module>/arachne_<module>_smoke_test.go` | `go test` | yes (file:// module proxy); only when the project imports the module |
+| Cargo | `tests/arachne_<crate>_smoke.rs` (Cargo.lock check only) | `cargo test` | golden output only (no cargo here) |
+| Bundler | `test/arachne_<gem>_smoke_test.rb` (only if `test/**/*_test.rb` already exists) | minitest | golden output only (no ruby here) |
 | Maven, Composer, NuGet | none (explicit "no generator") | - | - |
 
 ## Meteor: assumption flagged

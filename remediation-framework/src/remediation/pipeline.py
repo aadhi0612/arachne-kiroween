@@ -127,7 +127,7 @@ def _generate_tests(ctx, eco, work, sb, chosen, ev) -> list[dict]:
         ev["generated_tests_note"] = f"tests not generated: {why}"; return []
     try:
         if not testgen.enabled(ctx.generate_tests): return none("disabled (ARACHNE_GENERATE_TESTS=0)")
-        tests, notes = testgen.generate(eco, work, chosen)
+        tests, notes = testgen.generate(eco, work, chosen, refresh=True)
         if not tests: return none("; ".join(notes) or "nothing to generate")
         problem = testgen.runner_problem(tests, work, sb)
         if problem: return none(problem)
@@ -252,6 +252,10 @@ def _run(repo_src, ctx, strategy, ev, stage):
     # ---- patch
     for name, v in chosen.items(): eco.apply_version(work, deps[name], v, sb, reg_env)
     stage("patcher", "manifest/lockfile updated")
+
+    if testgen.enabled(ctx.generate_tests):      # a test left by an earlier Arachne fix must pin the new version before the after-run
+        try: testgen.refresh(eco, work, chosen)
+        except Exception: log.exception("refreshing earlier generated tests failed")
 
     def validate():
         gs = []
