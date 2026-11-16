@@ -30,6 +30,9 @@ Gates (each labelled `pass | fail | unverifiable | needs_approval | error | skip
 3. **build**.
 4. **test_delta** - baseline vs after, by test name: fails on lost/deleted tests, newly skipped, count drop, or modified test files. Red/absent baseline = `unverifiable`
    (but tests that break despite a red baseline still `fail`).
+   Generated smoke tests (`testgen.py`, deterministic, no LLM; `ARACHNE_GENERATE_TESTS`, default on) are written after the fix and before this gate: installed version == planned version,
+   importable, and (Python/JS) the names the project imports still exist. A failing one fails the gate naming its file; skipped ones prove nothing; no runner = `tests not generated: <reason>`.
+   They are smoke tests, not behavioural coverage, and do not turn an absent baseline into `verified`. They ship in `result.generated_tests`, the diff/patch, the PR and the UI. No generator for maven/composer/nuget.
 5. **policy** - no new vulnerable version anywhere in the installed tree; package-age cooldown; optional provenance requirement.
 Plus: major-version bumps stop at `needs_approval` before anything is patched.
 

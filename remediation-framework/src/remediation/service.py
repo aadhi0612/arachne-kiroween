@@ -551,6 +551,8 @@ class Service:
                 f"  git switch -c remediation/{jid[:8]}\n  git apply --check {fname} && git apply {fname}\n"
                 f"  git commit -am \"Remediate vulnerable dependencies (Arachne job {jid[:8]})\"\n"
                 f"then push and open a pull/merge request as usual.\n\n")
+        gen = [t["path"] for t in ev.get("generated_tests") or []]
+        if gen: head += "Includes generated smoke tests (deterministic, not behavioural coverage): " + ", ".join(gen) + "\n\n"
         return fname, head + ev["diff"]
 
     def _consume(self, job):
