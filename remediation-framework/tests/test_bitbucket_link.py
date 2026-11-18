@@ -206,7 +206,7 @@ def test_start_redirects_to_bitbucket_without_scope_or_pkce_and_with_a_sealed_co
     q = {k: v[0] for k, v in parse_qs(u.query).items()}
     assert f"{u.scheme}://{u.netloc}{u.path}" == "https://bitbucket.org/site/oauth2/authorize"
     assert q["client_id"] == CLIENT_ID and q["response_type"] == "code" and len(q["state"]) >= 32
-    assert set(q) <= {"client_id", "response_type", "state", "redirect_uri"}          # no scope, no PKCE
+    assert set(q) == {"client_id", "response_type", "state"}          # no scope, no PKCE, no redirect_uri (the consumer's own callback)
     assert CLIENT_SECRET not in r.headers["location"]
     sc = r.headers["set-cookie"]
     assert sc.startswith("__Host-bb-link=") and "HttpOnly" in sc and "SameSite=lax" in sc and "Secure" in sc and q["state"] not in sc
@@ -352,8 +352,8 @@ def test_repo_paging_search_and_workspace_validation(bw):
     inj = a.c.get('/v1/scm/bitbucket/repos?workspace=bbuser&q=x%22%20OR%20name%20~%20%22').json()       # quotes are stripped
     assert bw.bb.last_query["q"] == 'name ~ "x OR name"'
     assert inj["repos"] == []
-    for bad in ("../x", "a/b", "x%00", "a" * 101):
-        assert a.c.get(f"/v1/scm/bitbucket/repos?workspace={bad}").status_code in (404, 422)
+    for bad in ("../x", "a/b", "x%00", "a" * 101, "a..b", "..", "-a", "a-", ".a", "a.", "a%20b", "a%2Fb"):
+        assert a.c.get(f"/v1/scm/bitbucket/repos?workspace={bad}").status_code in (404, 422), bad
     assert a.c.get("/v1/scm/bitbucket/repos?workspace=strangers").json()["error"] == "workspace_not_found"
     sent = [c for c in bw.bb.calls if "/2.0/repositories/bbuser?" in c[1]]
     assert sent and all(c[2]["authorization"] == f"Bearer {TOKEN}" for c in sent)
@@ -648,6 +648,20 @@ def test_publish_fails_clearly_when_the_name_exists_and_changes_nothing(bw):
     assert a.c.post("/v1/scaffold/publish", json=PUB).json()["error"] == "name_exists"
 
 
+def test_a_403_on_the_name_check_is_name_exists_and_a_403_on_create_names_the_admin_permission(bw):
+    a = person(bw)
+    link(a)
+    orig = bw.bb.handle
+    bw.svc.bitbucket_http = httpx.Client(transport=httpx.MockTransport(
+        lambda req: httpx.Response(403, json={}) if req.method == "GET" and req.url.path.endswith("/bbuser/my-demo") else orig(req)))
+    r = a.c.post("/v1/scaffold/publish", json=PUB)
+    assert r.status_code == 409 and r.json()["error"] == "name_exists" and bw.bb.created == []
+    bw.svc.bitbucket_http = httpx.Client(transport=httpx.MockTransport(
+        lambda req: httpx.Response(403, json={}) if req.method == "POST" and req.url.path.endswith("/bbuser/my-demo") else orig(req)))
+    r = a.c.post("/v1/scaffold/publish", json=PUB)
+    assert r.status_code == 403 and r.json()["error"] == "bitbucket_forbidden" and "Repositories: Admin" in r.json()["detail"]
+
+
 def test_publish_requires_a_workspace_the_person_belongs_to(bw):
     a = person(bw)
     link(a)
@@ -742,7 +756,7 @@ def test_connect_page_bitbucket_flow_contract():
     html = (web_assets.WEB / "app" / "index.html").read_text()
     for needle in ("Continue with Bitbucket", "arachne-bitbucket", "/auth/bitbucket/start?mode=", "/v1/scm/bitbucket/", "Enter a URL instead",
                    "Bitbucket sign-in is not configured yet", "Disconnect Bitbucket", "Create Bitbucket repository", "Create it on",
-                   "Bitbucket Cloud only", "Bitbucket Server and Data Center", "Authorized apps", "Choose a workspace",
+                   "Bitbucket Cloud only", "Bitbucket Server and Data Center are not supported yet", "Authorized apps", "Choose a workspace",
                    "Scanning and fixing private repositories is not supported yet",
                    "scanning and automatic fix jobs support public repositories only for now"):
         assert needle in html, needle

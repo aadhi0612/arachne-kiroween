@@ -89,8 +89,8 @@ bitbucket.org; approve access there and it closes by itself. Pick a <strong>work
 (name, public or private, default branch and last update). Search the list, tick the repositories you want and press
 <strong>Connect selected</strong>. It works like the GitLab flow above, and a connected repository behaves exactly like one connected by URL.</p>
 <ul>
-<li><strong>Bitbucket Cloud only.</strong> The one-click flow is for bitbucket.org. Bitbucket Server and Data Center are a different product and are not supported by the one-click flow or by the connection form.</li>
-<li><strong>What you approve.</strong> Bitbucket shows the permissions the operator gave Arachne's OAuth consumer (Account read, Repositories read and write, Pull requests read and write; see the operator steps below). Bitbucket fixes these on the consumer, so Arachne does not ask for a scope at sign-in.</li>
+<li><strong>Bitbucket Cloud only.</strong> The one-click flow is for bitbucket.org. Bitbucket Server and Data Center are a different product and are not supported yet: neither by the one-click flow nor by <em>Enter a URL instead</em>, which is pinned to bitbucket.org.</li>
+<li><strong>What you approve.</strong> Bitbucket shows the permissions the operator gave Arachne's OAuth consumer (Account read; Repositories read, write and admin; Pull requests read and write; see the operator steps below). Bitbucket fixes these on the consumer, so Arachne does not ask for a scope at sign-in.</li>
 <li><strong>The token stays on the server and renews itself.</strong> Bitbucket access tokens last 2 hours, so Arachne stores the access and refresh tokens write-only in AWS Secrets Manager, per person and organisation, and renews them on the server before they expire. They are never sent to your browser, logged, put in a URL or written to the audit log. If Bitbucket stops accepting the sign-in the page says <em>Your Bitbucket sign-in expired</em> and asks you to reconnect.</li>
 <li><strong>Disconnecting.</strong> <em>Disconnect Bitbucket</em> deletes the stored tokens and the token copies held by private repositories you connected this way. Bitbucket Cloud has no documented way for an application to revoke a token, so Arachne does not pretend to: for a hard revoke also remove Arachne in Bitbucket under <em>Personal settings, OAuth, Authorized apps</em>.</li>
 <li><strong>Public and private.</strong> Public repositories connect for scanning and fixing. Private repositories can be connected, but scanning and fixing them is not supported yet.</li>
@@ -105,7 +105,7 @@ bitbucket.org; approve access there and it closes by itself. Pick a <strong>work
 <tr><td>Name</td><td>Arachne</td></tr>
 <tr><td>Callback URL</td><td><code>https://arachne.withaadhi.com/auth/bitbucket/callback</code></td></tr>
 <tr><td>This is a private consumer</td><td>Yes (tick it, so the consumer has a secret)</td></tr>
-<tr><td>Permissions</td><td><strong>Account</strong>: Read. <strong>Repositories</strong>: Read and Write. <strong>Pull requests</strong>: Read and Write.</td></tr>
+<tr><td>Permissions</td><td><strong>Account</strong>: Read. <strong>Repositories</strong>: Read, Write and <strong>Admin</strong> (Bitbucket requires Admin to create a repository; without it Create Bitbucket repository is refused, while listing and connecting still work). <strong>Pull requests</strong>: Read and Write.</td></tr>
 </tbody>
 </table>
 <p>Store the consumer's Key and Secret in AWS Secrets Manager (Terraform creates the two secrets with the placeholder <code>not-configured</code>; it never overwrites the values you set):</p>
@@ -119,7 +119,7 @@ aws secretsmanager put-secret-value --secret-id &lt;prefix&gt;/bitbucket_oauth_c
 <tbody>
 <tr><td>GitHub</td><td><code>owner/repo</code> or URL</td><td>Fine-grained personal access token limited to this one repository: <strong>Contents</strong> read and write, <strong>Pull requests</strong> read and write (Metadata read is added automatically).</td><td>Live-tested</td></tr>
 <tr><td>GitLab</td><td><code>group/project</code> (subgroups allowed) or URL; optional self-hosted host (self-hosted is manual only: the one-click sign-in is gitlab.com)</td><td>Project access token, role Developer or higher, scope <code>api</code> (merge requests need the API; <code>write_repository</code> alone only covers git push).</td><td>Beta</td></tr>
-<tr><td>Bitbucket Cloud</td><td><code>workspace/repo</code> or URL (one-click sign-in available; Bitbucket Server and Data Center are not supported)</td><td>Repository access token with <code>repository:write</code> and <code>pullrequest:write</code>. App passwords are deprecated by Atlassian and not supported.</td><td>Beta</td></tr>
+<tr><td>Bitbucket Cloud</td><td><code>workspace/repo</code> or URL (one-click sign-in available; Bitbucket Server and Data Center are not supported yet)</td><td>Repository access token with <code>repository:write</code> and <code>pullrequest:write</code>. App passwords are deprecated by Atlassian and not supported.</td><td>Beta</td></tr>
 <tr><td>Azure DevOps</td><td><code>org/project/repo</code> or <code>https://dev.azure.com/org/project/_git/repo</code></td><td>Personal access token for that organisation with <strong>Code (Read &amp; write)</strong> (<code>vso.code_write</code>, which covers pushes and creating pull requests). Pull Request Threads is only for comments and is not needed.</td><td>Beta</td></tr>
 <tr><td>Any Git</td><td><code>https://</code> clone URL on a public host name</td><td>None: there is no pull request API. Verified fixes are exported as a patch.</td><td>Patch only</td></tr>
 </tbody>
@@ -237,7 +237,7 @@ taken without creating anything, and never overwrites, force-pushes or deletes. 
 <p>Under the generated files, <strong>Create it on</strong> also offers <strong>Bitbucket Cloud</strong>. After
 <a href="#connect-bitbucket">Continue with Bitbucket</a>, choose one of your workspaces (Bitbucket has no default one) and
 <strong>Create Bitbucket repository</strong> creates a new repository there, private or public, and pushes the generated files as one
-commit on <code>main</code>. The name may use letters, numbers, hyphens and underscores. It uses your Bitbucket sign-in, never
+commit on <code>main</code>. The name may use letters, numbers, hyphens and underscores. Creating a repository needs the <strong>Repositories: Admin</strong> permission on the operator's consumer. It uses your Bitbucket sign-in, never
 Arachne's own credentials, refuses a name that is taken without creating anything, and never overwrites, force-pushes or deletes.
 <strong>Connect it</strong> and <strong>Scan it</strong> then work as for GitHub. Over the API this is the same
 <code>POST /v1/scaffold/publish</code> with <code>"provider": "bitbucket"</code> and <code>"owner": "&lt;workspace&gt;"</code> added.</p>

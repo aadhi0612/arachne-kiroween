@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="theme-color" content="#eef7f6">
 <meta name="color-scheme" content="light dark">
-<meta name="arachne-version" content="63161a8858">
+<meta name="arachne-version" content="9034a4d565">
 <title>Arachne — Work mode</title>
 <script id="theme-init">(function(){var d=document.documentElement,K='arachne-theme',E='arachne-themechange',m=window.matchMedia?window.matchMedia('(prefers-color-scheme: dark)'):null;function g(k){try{return localStorage.getItem(k)}catch(e){return null}}function s(k,v){try{localStorage.setItem(k,v)}catch(e){}}function ok(v){return v==='light'||v==='dark'}var t=g(K);if(!ok(t)){t=g('arachne-docs-theme');if(ok(t))s(K,t);else t=null}if(t)d.setAttribute('data-theme',t);function dark(){var a=d.getAttribute('data-theme');return a?a==='dark':!!(m&&m.matches)}function paint(){var on=dark(),i,b=document.querySelectorAll('[data-theme-toggle]'),c=document.querySelector('meta[name=theme-color]');d.setAttribute('data-scheme',on?'dark':'light');for(i=0;i<b.length;i++)b[i].setAttribute('aria-pressed',on?'true':'false');if(c)c.setAttribute('content',on?'#0a1819':'#eef7f6')}function apply(v,save){if(ok(v))d.setAttribute('data-theme',v);else d.removeAttribute('data-theme');if(save&&ok(v))s(K,v);paint();try{window.dispatchEvent(new CustomEvent(E,{detail:{theme:dark()?'dark':'light'}}))}catch(e){}}window.arachneTheme={isDark:dark,set:function(v){apply(v,true)},toggle:function(){apply(dark()?'light':'dark',true)}};if(m){var f=function(){if(!d.getAttribute('data-theme'))apply(null)};if(m.addEventListener)m.addEventListener('change',f);else if(m.addListener)m.addListener(f)}window.addEventListener('storage',function(e){if(e.key===K&&ok(e.newValue))apply(e.newValue)});document.addEventListener('click',function(e){var x=e.target&&e.target.closest?e.target.closest('[data-theme-toggle]'):null;if(x){e.preventDefault();window.arachneTheme.toggle()}});document.addEventListener('DOMContentLoaded',paint);paint()})();</script>
 <link rel="stylesheet" href="/static/app.css?v=3ecd0b91a4">
@@ -839,7 +839,7 @@ function gitlabPanel({ refreshList, setManual }) {
 }
 // ---- "Continue with Bitbucket" (Bitbucket Cloud, bitbucket.org only): the same one-click experience as GitLab above, plus a
 // workspace picker (Bitbucket lists repositories per workspace). The token pair stays on the server (refreshed there every
-// 2 hours); this page only ever sees repository names. Bitbucket Server and Data Center are not supported.
+// 2 hours); this page only ever sees repository names. Bitbucket Server and Data Center are not supported yet (the URL form is pinned to bitbucket.org too).
 const BB = { status: null, spaces: null };
 async function bbStatus(force) { if (force || !BB.status) BB.status = await api('/v1/scm/bitbucket/status'); return BB.status; }
 async function bbSpaces(force) { if (force || !BB.spaces) BB.spaces = (await api('/v1/scm/bitbucket/owners')).owners; return BB.spaces; }
@@ -907,7 +907,7 @@ function bitbucketPanel({ refreshList, setManual }) {
     if (!st.linked) {
       node.replaceChildren(
         st.expired ? h('div', { class: 'limits', role: 'note' }, h('b', {}, 'Your Bitbucket sign-in expired'), 'Bitbucket no longer accepts the saved sign-in. Reconnect to keep using your repositories here.') : '',
-        h('p', { class: 'hint' }, 'Sign in with Bitbucket, then pick the repositories to connect. Bitbucket Cloud only (bitbucket.org): Bitbucket Server and Data Center are not supported. Arachne keeps the token on the server, never in your browser, and asks for the access your Arachne consumer in Bitbucket was set up with.'),
+        h('p', { class: 'hint' }, 'Sign in with Bitbucket, then pick the repositories to connect. Bitbucket Cloud only (bitbucket.org): Bitbucket Server and Data Center are not supported yet, here or in the URL form. Arachne keeps the token on the server, never in your browser, and asks for the access your Arachne consumer in Bitbucket was set up with.'),
         h('div', { class: 'row' }, bitbucketSignInButton(render, say), manualLink), say);
       return;
     }

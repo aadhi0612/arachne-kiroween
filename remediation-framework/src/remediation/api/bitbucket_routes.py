@@ -114,7 +114,7 @@ def bitbucket_router(svc, browser, public_url: str, *, limiter: RateLimiter | No
         try: p = browser.mine(s.account_id).sessions.principal(s.account_id, None)
         except Exception: return RedirectResponse("/auth/login", 302)
         state = secrets.token_urlsafe(32)
-        q = httpx.QueryParams({"client_id": c.client_id, "redirect_uri": redirect_uri, "response_type": "code", "state": state})
+        q = httpx.QueryParams({"client_id": c.client_id, "response_type": "code", "state": state})
         resp = RedirectResponse(f"{L.AUTHORIZE_URL}?{q}", 302)
         resp.set_cookie(LINK_COOKIE, sealer.seal({"s": state, "a": str(s.account_id), "t": str(p.tenant),
                                                   "h": session_hash(request), "m": mode, "k": "bb", "e": time.time() + LINK_TTL}),
@@ -193,6 +193,8 @@ def bitbucket_router(svc, browser, public_url: str, *, limiter: RateLimiter | No
             out = await _in_thread(L.list_repos, gl, workspace, q, page, per_page)
         except L.BitbucketError as e:
             return refused(e)
+        except PermissionError:
+            return _err("invalid_workspace", "That is not an allowed workspace name.", field="workspace")
         have = {str(x.get("repo", "")).lower() for x in svc.projects(p.tenant)}
         for x in out["repos"]: x["connected"] = f"{L.HOST}/{x['full_name']}".lower() in have
         return out
