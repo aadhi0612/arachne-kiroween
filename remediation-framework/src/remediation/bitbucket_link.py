@@ -114,7 +114,12 @@ def link_from_token(d, login: str, now: float, keep_refresh: str = "") -> dict:
     without a (new) refresh token keeps the one we already had."""
     tok = d.get("access_token") if isinstance(d, dict) else None
     ref = d.get("refresh_token") if isinstance(d, dict) else None
-    if not T.token_ok(tok): raise BitbucketError("token_exchange_failed", "token exchange refused", 400)
+    if not T.token_ok(tok):
+        # reason codes only, never the values: which part of the response was unusable
+        obs.log(log, logging.WARNING, "bitbucket token pair refused", is_dict=isinstance(d, dict),
+                has_access=isinstance(tok, str), access_len=len(tok) if isinstance(tok, str) else 0,
+                has_refresh=isinstance(ref, str), keys=sorted(d)[:8] if isinstance(d, dict) else [])
+        raise BitbucketError("token_exchange_failed", "token exchange refused", 400)
     ttl = d.get("expires_in")
     ttl = ttl if isinstance(ttl, int) and not isinstance(ttl, bool) and 60 <= ttl <= 86400 * 30 else 7200
     return {"token": tok, "refresh": ref if T.token_ok(ref) else keep_refresh, "exp": now + ttl, "login": login, "expired": False}
@@ -223,6 +228,7 @@ def exchange_code(http, cfg: OAuthConfig, code: str, now: float | None = None) -
         r = http.post(TOKEN_URL, data={"grant_type": "authorization_code", "code": code}, auth=(cfg.client_id, cfg.client_secret),
                       headers={"accept": "application/json", "user-agent": "arachne"})
         d = r.json() if r.status_code == 200 else {}
+        if r.status_code != 200: obs.log(log, logging.WARNING, "bitbucket token endpoint answered", status=r.status_code)
     except Exception as e:
         obs.log(log, logging.WARNING, "bitbucket token exchange failed", error=type(e).__name__)
         raise BitbucketError("token_exchange_failed", "token exchange failed", 400) from None
