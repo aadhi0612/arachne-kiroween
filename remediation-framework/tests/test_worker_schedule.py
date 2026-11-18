@@ -284,7 +284,7 @@ def test_terraform_schedules_every_unit_exactly_once(worker_env, monkeypatch):
     assert sorted(units) == sorted(lw.UNITS) and len(units) == len(set(units))
     assert sched["tick"] == ("rate(1 minute)", list(lw.TICK))
     assert sched["anchor"][0].startswith("cron(") and " * * ? *)" in sched["anchor"][0]     # hourly
-    assert sched["advisory"] == ("rate(1 day)", ["advisory_sync"])                              # the daily advisory feed
+    assert sched["advisory"] == ("rate(6 hours)", ["advisory_sync"])                            # news stays fresh: every 6 hours
     assert "ADVISORY_BUCKET" in tf and "var.worker_timeout_seconds" in tf and "var.worker_memory_mb" in tf
     assert re.search(r'command\s*=\s*\["remediation\.lambda_worker\.handler"\]', tf)
     assert re.search(r"reserved_concurrent_executions\s*=\s*var\.worker_reserved_concurrency", tf)

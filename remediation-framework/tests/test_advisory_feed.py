@@ -19,6 +19,7 @@ from remediation.vulndb.store import VulnStore
 BASE = "https://osv.test"
 KEV = "https://kev.test/kev.json"
 EPSS = "https://epss.test/epss.csv.gz"
+RSS = "https://news.test/all.xml"
 T0 = dt.datetime(2026, 11, 16, 2, 0, 0, tzinfo=dt.timezone.utc)
 
 
@@ -96,14 +97,21 @@ def up():
     u.set(f"{BASE}/PyPI/all.zip", zip_of(rec("GHSA-aaaa-0001", aliases=["CVE-2026-0001"]), rec("PYSEC-2026-1"),
                                            rec("MAL-2026-1"), {**rec("GHSA-wdrw-0000"), "withdrawn": "2026-02-01T00:00:00Z"}), "py-1")
     u.set(f"{BASE}/npm/all.zip", zip_of(rec("GHSA-bbbb-0001", pkg="left-pad", eco="npm", aliases=["CVE-2026-0002"])), "npm-1")
-    u.set(KEV, json.dumps({"catalogVersion": "1", "vulnerabilities": [{"cveID": "CVE-2026-0001"}]}).encode(), "kev-1")
+    u.set(KEV, json.dumps({"catalogVersion": "1", "vulnerabilities": [
+        {"cveID": "CVE-2026-0001", "vendorProject": "Acme Fake", "product": "Widget", "vulnerabilityName": "Widget flaw",
+         "dateAdded": "2026-11-10", "knownRansomwareCampaignUse": "Unknown"}]}).encode(), "kev-1")
+    u.set(RSS, RSS_BODY, "rss-1")
     u.set(EPSS, epss_csv([("CVE-2026-0001", "0.91"), ("CVE-2026-0002", "0.12"), ("CVE-2030-9999", "0.5")]), "epss-1")
     return u
 
 
+RSS_BODY = (b'<?xml version="1.0"?><rss version="2.0"><channel><item><title>Fake advisory</title>'
+            b'<link>https://www.cisa.gov/news-events/x</link><pubDate>Mon, 09 Nov 2026 12:00:00 +0000</pubDate></item></channel></rss>')
+
+
 def sync(s3, up, **kw):
     return run_feed_sync(F.S3Objects(s3, "b"), up.client(), ecosystems=["PyPI", "npm"], osv_base=BASE, kev_url=KEV,
-                         epss_url=EPSS, **{"now": T0, **kw})
+                         epss_url=EPSS, rss_url=RSS, **{"now": T0, **kw})
 
 
 def manifest(s3):
@@ -117,9 +125,10 @@ def test_first_sync_writes_shards_then_the_manifest_last(up):
     assert out["ok"] and out["version"] == "20261116T020000Z"
     assert s3.puts[-1] == "manifest.json" and s3.puts.count("manifest.json") == 1
     assert set(s3.puts[:-1]) == {"versions/20261116T020000Z/osv/PyPI.jsonl.gz", "versions/20261116T020000Z/osv/npm.jsonl.gz",
-                                 "versions/20261116T020000Z/kev.json.gz", "versions/20261116T020000Z/epss.json.gz"}
+                                 "versions/20261116T020000Z/kev.json.gz", "versions/20261116T020000Z/epss.json.gz",
+                                 "versions/20261116T020000Z/news.json.gz"}
     m = manifest(s3)
-    assert m["fetched_at"] == T0.isoformat() and m["counts"] == {"PyPI": 2, "npm": 1, "kev": 1, "epss": 3}
+    assert m["fetched_at"] == T0.isoformat() and m["counts"] == {"PyPI": 2, "npm": 1, "kev": 1, "epss": 3, "news": 2}
     for name, meta in m["shards"].items():
         assert F.sha256(s3.objs[meta["key"]]) == meta["sha256"] and meta["etag"]
     py = gzip.decompress(s3.objs[m["shards"]["osv:PyPI"]["key"]]).decode().splitlines()
@@ -141,7 +150,7 @@ def test_unchanged_sources_are_skipped_by_etag_and_copied_forward(up):
     s3 = FakeS3(); sync(s3, up); up.calls.clear(); s3.puts.clear()
     out = sync(s3, up, now=T0 + dt.timedelta(days=1))
     assert set(out["status"].values()) == {"unchanged"} and out["ok"]
-    assert dict(up.calls) == {f"{BASE}/PyPI/all.zip": "py-1", f"{BASE}/npm/all.zip": "npm-1", KEV: "kev-1", EPSS: "epss-1"}
+    assert dict(up.calls) == {f"{BASE}/PyPI/all.zip": "py-1", f"{BASE}/npm/all.zip": "npm-1", KEV: "kev-1", EPSS: "epss-1", RSS: "rss-1"}
     m = manifest(s3)
     assert m["fetched_at"] == (T0 + dt.timedelta(days=1)).isoformat()               # still verified current
     assert all(meta["key"].startswith("versions/20261117T020000Z/") for meta in m["shards"].values())
@@ -174,7 +183,7 @@ def test_a_suspicious_shrink_or_empty_feed_is_refused(up):
     up.set(f"{BASE}/PyPI/all.zip", zip_of(rec("MAL-1")), "py-2")                    # nothing admitted
     up.set(KEV, json.dumps({"vulnerabilities": []}).encode(), "kev-2")
     out = sync(s3, up, now=T0 + dt.timedelta(days=1))
-    assert set(out["failed"]) == {"osv:PyPI", "kev"}
+    assert set(out["failed"]) == {"osv:PyPI", "kev", "news"}
     m = manifest(s3)
     assert m["counts"]["PyPI"] == 2 and m["counts"]["kev"] == 1
     assert good != s3.objs["manifest.json"]
@@ -190,10 +199,10 @@ def test_nothing_checkable_writes_no_manifest(up):
 
 def test_running_out_of_time_keeps_last_good_for_the_rest(up):
     s3 = FakeS3(); sync(s3, up)
-    left = iter([100, 100, 5, 5])                                  # PyPI and npm get their turn, kev and epss do not
+    left = iter([100, 100, 5, 5, 5])                               # PyPI and npm get their turn, kev and epss do not
     out = sync(s3, up, now=T0 + dt.timedelta(days=1), time_left=lambda: next(left))
-    assert out["failed"] == ["epss", "kev"] and out["status"]["kev"] == "skipped"
-    assert set(manifest(s3)["shards"]) == {"osv:PyPI", "osv:npm", "kev", "epss"}      # their last good shards carried
+    assert out["failed"] == ["epss", "kev", "news"] and out["status"]["kev"] == "skipped"
+    assert set(manifest(s3)["shards"]) == {"osv:PyPI", "osv:npm", "kev", "epss", "news"}      # their last good shards carried
 
 
 # ---------------------------------------------------------------- reader + store
@@ -236,7 +245,7 @@ def test_ttl_rechecks_only_the_manifest_and_reloads_shards_on_a_new_version(up):
     store, _ = feed_store(s3, ttl=3600, clock=clock)
     assert len(store.lookup("PyPI", "requests", "1.5")) == 2
     first = len(gets)
-    assert "manifest.json" in gets and first == 5
+    assert "manifest.json" in gets and first == 6
     clock.t = 1000; store.lookup("PyPI", "requests", "1.5")
     assert len(gets) == first                                                                # inside the TTL: no S3 at all
     clock.t = 3601; store.lookup("PyPI", "requests", "1.5")

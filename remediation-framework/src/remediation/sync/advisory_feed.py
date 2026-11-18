@@ -1,4 +1,6 @@
-"""Daily advisory feed publisher (worker unit `advisory_sync`): OSV bulk + CISA KEV + EPSS -> versioned shards on S3.
+"""Advisory feed publisher (worker unit `advisory_sync`, every 6 hours): OSV bulk + CISA KEV + EPSS + news -> versioned
+shards on S3. The `news` shard (sync/news_feed.py: CISA KEV additions and CISA advisories RSS) is independent: its failure
+never blocks the others and vice versa.
 
 Per run: read the previous manifest, fetch every source with If-None-Match (its ETag is kept in the manifest), write
 the changed shards under versions/<version>/, copy forward the shards of sources that were unchanged or failed (so a
@@ -19,7 +21,7 @@ import logging
 import zipfile
 
 from ..vulndb import feed as F
-from . import feeds, licenses, osv_bulk
+from . import feeds, licenses, news_feed, osv_bulk
 from .http import get_with_retry
 from .runner import DEFAULT_ECOSYSTEMS
 
@@ -95,7 +97,8 @@ def fetch_epss(http, etag, url: str = feeds.EPSS_URL):
 
 
 def run_feed_sync(objects: F.S3Objects, http, *, ecosystems=None, now: dt.datetime | None = None, time_left=None,
-                  osv_base: str = osv_bulk.BASE, kev_url: str = feeds.KEV_URL, epss_url: str = feeds.EPSS_URL) -> dict:
+                  osv_base: str = osv_bulk.BASE, kev_url: str = feeds.KEV_URL, epss_url: str = feeds.EPSS_URL,
+                  rss_url: str = news_feed.RSS_URL) -> dict:
     """`time_left()` -> seconds the invocation may still run (None = unlimited)."""
     now = now or dt.datetime.now(dt.timezone.utc)
     version = now.strftime("%Y%m%dT%H%M%SZ")
@@ -106,8 +109,16 @@ def run_feed_sync(objects: F.S3Objects, http, *, ecosystems=None, now: dt.dateti
 
     jobs = [(f"osv:{e}", F.osv_key(version, e), lambda et, e=e: fetch_osv(http, e, et, osv_base))
             for e in (ecosystems or DEFAULT_ECOSYSTEMS)]
+    def prev_news():
+        meta = prev_shards.get("news")
+        try:
+            return json.loads(gzip.decompress(objects.get(meta["key"]))) if meta else None
+        except Exception:       # unreadable previous news: start from nothing, the sync still proceeds
+            return None
+
     jobs += [("kev", F.feed_key(version, "kev"), lambda et: fetch_kev(http, et, kev_url)),
-             ("epss", F.feed_key(version, "epss"), lambda et: fetch_epss(http, et, epss_url))]
+             ("epss", F.feed_key(version, "epss"), lambda et: fetch_epss(http, et, epss_url)),
+             ("news", F.feed_key(version, "news"), lambda et: news_feed.fetch_news(http, et, prev_news(), now, kev_url, rss_url))]
 
     def carry(name: str, key: str):
         """Keep the last good shard in the new version (server-side copy); if the copy fails, point at the old key."""
@@ -136,7 +147,7 @@ def run_feed_sync(objects: F.S3Objects, http, *, ecosystems=None, now: dt.dateti
                     status[name] = {"status": "failed", "error": "unchanged upstream but no previous shard"}
                 continue
             body, count, etag, stats = got
-            if old.get("count") and count < old["count"] * SHRINK_LIMIT:
+            if name != "news" and old.get("count") and count < old["count"] * SHRINK_LIMIT:   # news shrinks legitimately
                 raise ValueError(f"{count} records vs {old['count']} before; refusing a shrink of more than half")
             objects.put(key, body, "application/gzip")
             shards[name] = {"key": key, "count": count, "bytes": len(body), "sha256": F.sha256(body), "etag": etag,

@@ -1,5 +1,5 @@
-# The synced advisory feed: a private S3 bucket holding the daily OSV + CISA KEV + EPSS shards and manifest.json.
-#   writer  the worker Lambda, unit advisory_sync (rate(1 day), worker.tf): puts versions/<version>/... then manifest.json LAST
+# The synced advisory feed: a private S3 bucket holding the OSV + CISA KEV + EPSS + CISA news shards (refreshed every 6 hours) and manifest.json.
+#   writer  the worker Lambda, unit advisory_sync (rate(6 hours), worker.tf): puts versions/<version>/... then manifest.json LAST
 #   reader  the API Lambda: VulnStore reads manifest.json every ADVISORY_REFRESH_SECONDS and the shards when its version changes
 # Without this the deployed app only knows the advisories bundled in the image. No redeploy is needed to update it.
 # Shards are not versioned objects (bucket versioning off): a sync writes NEW keys under a new version prefix, and each

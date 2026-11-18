@@ -1,5 +1,5 @@
 """GET /api/public/threats: unauthenticated, read-only, cacheable summary of the advisory data Arachne already holds
-(the daily-synced OSV/CISA KEV/EPSS feed, or the bundled set when no feed is loaded). It feeds the landing page's
+(the OSV/CISA KEV/EPSS feed synced every 6 hours, plus its CISA news shard, or the bundled set when no feed is loaded). It feeds the landing page's
 "Threat news" section. Strict allowlist: only the fields built below ever leave the process.
 """
 from __future__ import annotations
@@ -11,6 +11,7 @@ import time
 from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import JSONResponse
 
+from ..sync import news_feed
 from .auth_routes import RateLimiter, _client_ip
 
 CACHE_SECONDS = 300
@@ -71,7 +72,11 @@ def build_threats(vulns) -> dict:
                        "summary": _summary(a), "severity": a.severity.upper(), "ecosystem": eco,
                        "packages": pk[:3], "fixed": _fixed(a), "kev": is_kev, "epss": round(score, 4),
                        "modified": (a.modified or "")[:10]})
-    return {"source": "feed" if loaded is not None else "bundled", "fetched_at": loaded or None,
+    try:
+        news = news_feed.page_view(vulns.news()) if vulns is not None and hasattr(vulns, "news") else None
+    except Exception:              # news is optional: never costs the rest of the answer
+        news = None
+    return {"source": "feed" if loaded is not None else "bundled", "fetched_at": loaded or None, "news": news,
             "counts": {"total": len(advs), "known_exploited": known, "epss_high": high_epss,
                        "epss_threshold": EPSS_HIGH, "ecosystems": dict(sorted(per_eco.items()))},
             "latest": latest}

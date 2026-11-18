@@ -53,7 +53,7 @@ def test_field_allowlist_counts_and_source():
     s = store([adv("GHSA-a", cve="CVE-2026-1", names=("a", "b", "c", "d")), adv("GHSA-b", sev="LOW", eco="PyPI")],
               kev={"CVE-2026-1"}, epss={"CVE-2026-1": 0.9})
     d = client(s).get("/api/public/threats").json()
-    assert set(d) == {"source", "fetched_at", "counts", "latest"}
+    assert set(d) == {"source", "fetched_at", "news", "counts", "latest"}
     assert d["source"] == "feed" and d["fetched_at"] == "2026-11-18T03:00:00Z"
     assert d["counts"] == {"total": 2, "known_exploited": 1, "epss_high": 1, "epss_threshold": 0.5,
                            "ecosystems": {"PyPI": 1, "npm": 1}}

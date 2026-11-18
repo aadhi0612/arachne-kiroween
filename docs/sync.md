@@ -19,17 +19,18 @@ Default deny by OSV id prefix: admitted GHSA, PYSEC (CC-BY-4.0), RUSTSEC (CC0-1.
 - **Safe degradation**: shards are replaced atomically and marks advance only after a durable merge; a failing source keeps last-good data, is recorded, and does not stop other sources. `/readyz` stays 200 and reports `data.stale` (default 48h, `SYNC_STALE_HOURS`); the Workbench shows a banner.
 - **API drift watch** `.github/workflows/osv-api-drift.yml` (weekly + on PRs touching the client): `scripts/check_osv_swagger.py` compares the live swagger to `enterprise-security-kb/vulndb/osv_swagger.snapshot.json`; on drift it opens an issue and fails.
 
-## Daily advisory feed (no redeploy)
-The deployed app used to know only the advisories bundled in the image. The worker unit **`advisory_sync`** (EventBridge Scheduler `rate(1 day)`, `infra/mvp/worker.tf`) now publishes OSV (per ecosystem `all.zip`, licence-filtered like the CI path), CISA KEV and EPSS to the private S3 bucket `ADVISORY_BUCKET` (`infra/mvp/advisories.tf`):
+## Advisory feed, every 6 hours (no redeploy)
+The deployed app used to know only the advisories bundled in the image. The worker unit **`advisory_sync`** (EventBridge Scheduler `rate(6 hours)`, `infra/mvp/worker.tf`) now publishes OSV (per ecosystem `all.zip`, licence-filtered like the CI path), CISA KEV, EPSS and a small news shard (CISA KEV additions and the CISA advisories RSS) to the private S3 bucket `ADVISORY_BUCKET` (`infra/mvp/advisories.tf`):
 
 ```
 manifest.json                              version, fetched_at, counts, per-source status; sha256 + ETag per shard
 versions/<version>/osv/<Eco>.jsonl.gz      admitted OSV records
-versions/<version>/kev.json.gz  epss.json.gz
+versions/<version>/kev.json.gz  epss.json.gz  news.json.gz
 ```
 - **Write order**: every changed shard first, `manifest.json` LAST. A sync that dies half-way leaves the previous manifest (and so the previous complete feed) visible; its orphan shards expire.
 - **ETag skip**: each source is fetched with `If-None-Match` from the ETag stored in the manifest; a 304 costs nothing and the shard is copied forward server-side, so every version prefix is self-contained and the 14-day lifecycle expiry (`versions/` only) never removes a shard a live manifest names.
 - **Partial failure**: one failing source (HTTP error, empty or less-than-half-size shard, no time left) keeps its last good shard, is recorded under `status` in the manifest and does not stop the others. If no source could be checked at all, no manifest is written and the unit fails.
+- **News** (`sync/news_feed.py`, shard `news`): CISA KEV JSON (<=40 entries added in the last 60 days, top-12 vendors by entries added in the last 30 days) and the CISA advisories RSS (<=20 newest; parsed with defusedxml, DTD/entities refused, size capped; only `https://www.cisa.gov/` links kept). Headline fields only (no descriptions), lengths capped. Each upstream uses its own ETag; if one fails or is unchanged its part is reused from the previous shard, and a news failure never blocks the OSV/KEV/EPSS shards (nor the reverse). Served through `/api/public/threats` as `news` (null when absent). Source: CISA, public domain.
 - **Runtime**: with `ADVISORY_BUCKET` set, `VulnStore` loads the synced shards on top of the bundled set (synced wins by advisory id; bundled stays as fallback), keeps them in memory, re-checks only `manifest.json` every `ADVISORY_REFRESH_SECONDS` (default 3600) and reloads shards only when `version` changed. A refresh error (S3 down, bad sha256, bad manifest) keeps the last loaded data and retries after 60 s. The first lookup after a cold start loads the shards. EPSS scores are kept only for CVEs present in the loaded advisories.
 - **UI**: `/readyz` carries `feed` (`enabled`, `fetched_at`, `version`, `counts`, `error`); the app banner reads "Advisory feed: last updated 3 hours ago" (warning style after 48 h), and "using the built-in advisory set" only while no feed has been published.
 - Config: worker `ADVISORY_BUCKET`, optional `ADVISORY_ECOSYSTEMS` (comma list; default = the sync set); API `ADVISORY_BUCKET`, `ADVISORY_REFRESH_SECONDS`. Worker timeout 900 s and memory 2048 MB (`worker_timeout_seconds`, `worker_memory_mb`).
