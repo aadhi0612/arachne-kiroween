@@ -16,11 +16,8 @@ it shares nothing with `scm.gitlab.GitLabAdapter` (the connection adapter) or Ar
 """
 from __future__ import annotations
 
-import hashlib
-import json
 import logging
 import re
-import threading
 import time
 from urllib.parse import quote
 
@@ -28,9 +25,9 @@ import httpx
 
 from . import connections as C
 from . import obs
-from .github_link import PLACEHOLDERS, GitHubError, OAuthConfig
+from . import oauth_tokens as T
+from .github_link import GitHubError, OAuthConfig
 from .github_link import check_repo_name as _check_name
-from .secrets import SecretNotFound, scm_secret_name
 
 log = logging.getLogger("remediation.gitlab_link")
 
@@ -42,7 +39,7 @@ REVOKE_URL = f"https://{HOST}/oauth/revoke"
 SCOPE = "api read_user"
 ID_SECRET, SECRET_SECRET = "gitlab_oauth_client_id", "gitlab_oauth_client_secret"
 MAX_CONNECT = 20
-REFRESH_MARGIN = 90                               # refresh when fewer than this many seconds remain
+REFRESH_MARGIN = T.REFRESH_MARGIN
 _SEG = r"[A-Za-z0-9._-]{1,100}"
 _BRANCH = r"[A-Za-z0-9._%-]{1,200}"                # a URL-encoded branch name
 _PROJ = rf"(?:\d{{1,12}}|{_SEG}(?:%2[Ff]{_SEG}){{1,7}})"      # numeric id, or a URL-encoded group/.../project path
@@ -53,7 +50,6 @@ _ALLOW = {
 _ALLOW = {m: [re.compile(p + r"\Z") for p in ps] for m, ps in _ALLOW.items()}
 _CREATE_KEYS = {"name", "path", "visibility", "initialize_with_readme", "description", "namespace_id"}
 _COMMIT_KEYS = {"branch", "commit_message", "actions"}
-_REFRESH_LOCK = threading.Lock()
 
 
 class GitLabError(GitHubError):
@@ -75,79 +71,37 @@ def valid_path(name) -> bool:
 
 
 # ---------------------------------------------------------------- configuration (the OAuth application's id and secret)
-def _secret_names(env) -> tuple[str, str]:
-    return (env.get("GITLAB_OAUTH_CLIENT_ID_SECRET_NAME", ID_SECRET),
-            env.get("GITLAB_OAUTH_CLIENT_SECRET_SECRET_NAME", SECRET_SECRET))
-
-
 def load_config(svc, env) -> OAuthConfig | None:
     """None when the feature is off: no secret provider, a missing secret, or the placeholder terraform seeds."""
-    store = getattr(svc, "secrets", None)
-    if store is None: return None
-    ids, secret = _secret_names(env)
-    try:
-        cid, csec = str(store.get(ids)).strip(), str(store.get(secret)).strip()
-    except SecretNotFound:
-        return None
-    except Exception as e:
-        obs.log(log, logging.WARNING, "gitlab oauth config unreadable", error=type(e).__name__)
-        return None
-    if cid.lower() in PLACEHOLDERS or csec.lower() in PLACEHOLDERS: return None
-    if not re.fullmatch(r"[A-Za-z0-9._-]{4,100}", cid): return None
-    return OAuthConfig(cid, csec)
+    return T.load_config(svc, env, "gitlab", ID_SECRET, SECRET_SECRET)
 
 
 # ---------------------------------------------------------------- the stored per-person token pair
 def link_secret_name(tenant: str, account_id: str) -> str:
-    """Per person and organisation, both from the session; the account id is hashed so its charset never matters."""
-    return scm_secret_name(str(tenant), "gitlab-oauth-" + hashlib.sha256(str(account_id).encode()).hexdigest()[:24])
+    return T.link_secret_name("gitlab", tenant, account_id)
 
 
-def _writer(svc):
-    if getattr(svc, "secret_store", None) is None:
-        raise GitLabError("token_storage_unavailable", "Token storage is not configured on this server.", 503)
-    return svc.secret_store
+_UNAVAILABLE = lambda: GitLabError("token_storage_unavailable", "Token storage is not configured on this server.", 503)
 
 
 def save_link(svc, tenant: str, account_id: str, link: dict) -> None:
-    _writer(svc).put(link_secret_name(tenant, account_id), json.dumps(link), tags={"tenant": tenant, "purpose": "gitlab-oauth"})
+    T.save_link(svc, "gitlab", tenant, account_id, link, _UNAVAILABLE())
 
 
 def read_link(svc, tenant: str, account_id: str) -> dict | None:
-    store = getattr(svc, "secret_store", None)
-    if store is None: return None
-    try:
-        d = json.loads(store.get(link_secret_name(tenant, account_id)))
-    except (SecretNotFound, ValueError):
-        return None
-    return d if isinstance(d, dict) and isinstance(d.get("token"), str) and d["token"] else None
+    return T.read_link(svc, "gitlab", tenant, account_id)
 
 
 def delete_link(svc, tenant: str, account_id: str) -> None:
-    try: _writer(svc).delete(link_secret_name(tenant, account_id))
-    except SecretNotFound: pass
+    T.delete_link(svc, "gitlab", tenant, account_id, _UNAVAILABLE())
 
 
 def rotate_token_copies(svc, tenant: str, old: str, new: str) -> int:
-    """A private project connected through GitLab sign-in holds its own copy of the access token; when the token is
-    refreshed, replace every exact copy of the old one so those connections keep working."""
-    store, n = getattr(svc, "secret_store", None), 0
-    if store is None: return 0
-    for p in svc.projects(tenant):
-        b = svc.scm_block(p) or {}
-        if not (b.get("token") and b.get("provider") == "gitlab"): continue
-        name = scm_secret_name(tenant, str(p["id"]))
-        try:
-            if store.get(name) != old: continue
-        except SecretNotFound:
-            continue
-        store.put(name, new, tags={"tenant": tenant, "purpose": "scm"})
-        n += 1
-    return n
+    """Replace every connection's exact copy of the old access token (see oauth_tokens)."""
+    return T.rotate_token_copies(svc, "gitlab", tenant, old, new)
 
 
-def _token_ok(tok) -> bool:
-    return isinstance(tok, str) and 8 <= len(tok) <= 1024 and tok.isascii() and not any(c.isspace() for c in tok)
+_token_ok = T.token_ok
 
 
 def link_from_token(d, login: str, now: float) -> dict:
@@ -161,72 +115,23 @@ def link_from_token(d, login: str, now: float) -> dict:
 
 
 # ---------------------------------------------------------------- the person's own GitLab client
-class GitLabUser:
+class GitLabUser(T.ExpiringLinkClient):
     """gitlab.com as the person (their OAuth token). Allowlisted endpoints only; `force` is never sent. Refreshes the
     access token (2 hour life) before a call when it is about to expire, and once more if GitLab answers 401."""
+    NAME, LABEL, Error = "gitlab", "GitLab", GitLabError
 
-    def __init__(self, link: dict, http: httpx.Client | None = None, *, cfg: OAuthConfig | None = None, redirect_uri: str = "",
-                 save=None, reload=None, on_rotate=None, clock=time.time, sleep=time.sleep, base: str = API):
-        self.link, self.cfg, self.redirect_uri = dict(link), cfg, redirect_uri
-        self.save, self.reload, self.on_rotate, self.clock, self.sleep, self.base = save, reload, on_rotate, clock, sleep, base
-        self.http = http or httpx.Client(timeout=15, follow_redirects=False)
+    def __init__(self, link: dict, http: httpx.Client | None = None, *, base: str = API, **kw):
+        super().__init__(link, http, base=base, **kw)
         self.write_project: str | None = None            # the one numeric project id this client may write to (set on create)
 
-    def __repr__(self): return "GitLabUser(<redacted>)"
+    def _refresh_request(self, refresh_token: str):
+        return self.http.post(TOKEN_URL, data={"client_id": self.cfg.client_id, "client_secret": self.cfg.client_secret,
+                                               "refresh_token": refresh_token, "grant_type": "refresh_token",
+                                               "redirect_uri": self.redirect_uri},
+                              headers={"accept": "application/json", "user-agent": "arachne"})
 
-    @property
-    def token(self) -> str: return self.link["token"]
-
-    # -- token lifecycle
-    def _mark_expired(self):
-        self.link = {**self.link, "expired": True, "refresh": ""}
-        if self.save:
-            try: self.save(self.link)
-            except Exception as e: obs.log(log, logging.WARNING, "gitlab link save failed", error=type(e).__name__)
-
-    def _reauth(self) -> GitLabError:
-        return GitLabError("gitlab_reauth", "GitLab no longer accepts the saved sign-in. Choose Continue with GitLab again.", 409)
-
-    def _fresh(self):
-        if self.link.get("expired"): raise self._reauth()
-        exp = self.link.get("exp")
-        if isinstance(exp, (int, float)) and exp - self.clock() < REFRESH_MARGIN: self._refresh()
-
-    def _refresh(self):
-        with _REFRESH_LOCK:
-            latest = self.reload() if self.reload else None
-            if latest and latest.get("expired"):
-                self.link = latest; raise self._reauth()
-            if latest and latest.get("token") and latest["token"] != self.link["token"]:          # another request rotated it
-                self.link = latest
-                if latest.get("exp", 0) - self.clock() >= REFRESH_MARGIN: return
-            ref = self.link.get("refresh")
-            if not ref or self.cfg is None:
-                self._mark_expired(); raise self._reauth()
-            try:
-                r = self.http.post(TOKEN_URL, data={"client_id": self.cfg.client_id, "client_secret": self.cfg.client_secret,
-                                                    "refresh_token": ref, "grant_type": "refresh_token",
-                                                    "redirect_uri": self.redirect_uri},
-                                   headers={"accept": "application/json", "user-agent": "arachne"})
-            except httpx.HTTPError as e:
-                obs.log(log, logging.WARNING, "gitlab token refresh failed", error=type(e).__name__)
-                raise GitLabError("gitlab_unreachable", "GitLab did not answer. Try again in a moment.", 502) from None
-            if r.status_code >= 500 or r.status_code == 429:                  # transient: keep the link, try again later
-                raise GitLabError("gitlab_unreachable", "GitLab did not answer. Try again in a moment.", 502)
-            try:
-                new = link_from_token(r.json() if r.status_code == 200 else None, self.link.get("login", ""), self.clock())
-            except (GitLabError, ValueError):
-                obs.log(log, logging.INFO, "gitlab token refresh refused", status=r.status_code)
-                latest = self.reload() if self.reload else None          # another instance may have used the single-use token
-                if latest and not latest.get("expired") and latest.get("token") and latest["token"] != self.link["token"]:
-                    self.link = latest; return
-                self._mark_expired(); raise self._reauth() from None
-            old = self.link["token"]
-            self.link = new
-            if self.save: self.save(new)
-            if self.on_rotate:
-                try: self.on_rotate(old, new["token"])
-                except Exception as e: obs.log(log, logging.WARNING, "gitlab token copy rotation failed", error=type(e).__name__)
+    def _link_from_token(self, d, login, now, old_refresh):
+        return link_from_token(d, login, now)
 
     # -- requests
     def _send(self, method, route, params, json_body):
@@ -254,20 +159,7 @@ class GitLabUser:
             m = re.match(r"/projects/(\d+)/", route)
             if not m or m.group(1) != (self.write_project or ""):
                 raise PermissionError("writes are only allowed to the project created in this request")
-        self._fresh()
-        r = self._send(method, route, params, json_body)
-        if r.status_code == 401:                         # revoked or expired early: one refresh, one retry
-            self._refresh()
-            r = self._send(method, route, params, json_body)
-            if r.status_code == 401:
-                self._mark_expired(); raise self._reauth()
-        if r.status_code == 429:
-            raise GitLabError("gitlab_rate_limited", "GitLab is rate limiting this sign-in. Wait a minute and try again.", 429)
-        return r
-
-    def json(self, r: httpx.Response):
-        try: return r.json()
-        except ValueError: raise GitLabError("gitlab_bad_response", "GitLab sent an unexpected answer.", 502) from None
+        return self._call(lambda: self._send(method, route, params, json_body))
 
     def user(self) -> dict:
         r = self.request("GET", "/user")

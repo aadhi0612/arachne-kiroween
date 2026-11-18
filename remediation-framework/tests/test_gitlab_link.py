@@ -583,7 +583,7 @@ def test_publish_validates_the_name_strictly(lw, name):
 
 def test_publish_provider_dispatch_and_validation(lw):
     a = person(lw)
-    r = a.c.post("/v1/scaffold/publish", json={**PUB, "provider": "bitbucket"})
+    r = a.c.post("/v1/scaffold/publish", json={**PUB, "provider": "azure"})
     assert r.status_code == 422 and r.json()["error"] == "invalid_provider" and r.json()["field"] == "provider"
     assert a.c.post("/v1/scaffold/publish", json={**PUB, "provider": ["gitlab"]}).json()["error"] == "invalid_provider"
     assert a.c.post("/v1/scaffold/publish", json={k: v for k, v in PUB.items() if k != "provider"}).json()["error"] == "github_not_linked"

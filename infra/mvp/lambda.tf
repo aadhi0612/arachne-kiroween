@@ -162,6 +162,9 @@ resource "aws_lambda_function" "api" {
       # GitLab OAuth application for "Continue with GitLab" (gitlab.com only; "not-configured" = feature off)
       GITLAB_OAUTH_CLIENT_ID_SECRET_NAME     = local.secret_name.gitlab_oauth_client_id
       GITLAB_OAUTH_CLIENT_SECRET_SECRET_NAME = local.secret_name.gitlab_oauth_client_secret
+      # Bitbucket OAuth consumer for "Continue with Bitbucket" (Bitbucket Cloud only; "not-configured" = feature off)
+      BITBUCKET_OAUTH_CLIENT_ID_SECRET_NAME     = local.secret_name.bitbucket_oauth_client_id
+      BITBUCKET_OAUTH_CLIENT_SECRET_SECRET_NAME = local.secret_name.bitbucket_oauth_client_secret
       ORIGIN_VERIFY_SECRET_NAME              = local.secret_name.origin_verify
       BILLING_PROVIDER                       = "none" # payments off; the placeholder provider is refused under PROFILE=prod
 

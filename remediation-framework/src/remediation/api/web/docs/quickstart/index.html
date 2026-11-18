@@ -135,13 +135,43 @@ like the GitHub flow above, and a connected project behaves exactly like one con
 aws secretsmanager put-secret-value --secret-id &amp;lt;prefix&amp;gt;/gitlab_oauth_client_secret --secret-string '&amp;lt;secret&amp;gt;'</code></pre>
 <p>No redeploy is needed. The secret names can be overridden with <code>GITLAB_OAUTH_CLIENT_ID_SECRET_NAME</code> and <code>GITLAB_OAUTH_CLIENT_SECRET_SECRET_NAME</code>.</p>
 
+<h2 id="connect-bitbucket">Connect Bitbucket in one click<a class="anchor" href="#connect-bitbucket" aria-label="Link to this section">#</a></h2>
+<p>On the Connect tab, choose <strong>Bitbucket</strong> and press <strong>Continue with Bitbucket</strong>. A small window opens on
+bitbucket.org; approve access there and it closes by itself. Pick a <strong>workspace</strong>, and Arachne lists its repositories
+(name, public or private, default branch and last update). Search the list, tick the repositories you want and press
+<strong>Connect selected</strong>. It works like the GitLab flow above, and a connected repository behaves exactly like one connected by URL.</p>
+<ul>
+<li><strong>Bitbucket Cloud only.</strong> The one-click flow is for bitbucket.org. Bitbucket Server and Data Center are a different product and are not supported by the one-click flow or by the connection form.</li>
+<li><strong>What you approve.</strong> Bitbucket shows the permissions the operator gave Arachne's OAuth consumer (Account read, Repositories read and write, Pull requests read and write; see the operator steps below). Bitbucket fixes these on the consumer, so Arachne does not ask for a scope at sign-in.</li>
+<li><strong>The token stays on the server and renews itself.</strong> Bitbucket access tokens last 2 hours, so Arachne stores the access and refresh tokens write-only in AWS Secrets Manager, per person and organisation, and renews them on the server before they expire. They are never sent to your browser, logged, put in a URL or written to the audit log. If Bitbucket stops accepting the sign-in the page says <em>Your Bitbucket sign-in expired</em> and asks you to reconnect.</li>
+<li><strong>Disconnecting.</strong> <em>Disconnect Bitbucket</em> deletes the stored tokens and the token copies held by private repositories you connected this way. Bitbucket Cloud has no documented way for an application to revoke a token, so Arachne does not pretend to: for a hard revoke also remove Arachne in Bitbucket under <em>Personal settings, OAuth, Authorized apps</em>.</li>
+<li><strong>Public and private.</strong> Public repositories connect for scanning and fixing. Private repositories can be connected, but scanning and fixing them is not supported yet.</li>
+<li><strong>Pop-up blocked?</strong> The page falls back to signing in in the same tab and brings you back to the Connect tab.</li>
+</ul>
+
+<h3 id="bitbucket-oauth-app">Operators: the Bitbucket OAuth consumer<a class="anchor" href="#bitbucket-oauth-app" aria-label="Link to this section">#</a></h3>
+<p>Continue with Bitbucket stays off until the deployment has an OAuth consumer. In Bitbucket go to the workspace's <em>Settings, OAuth consumers, Add consumer</em> and enter:</p>
+<table>
+<thead><tr><th>Field</th><th>Value</th></tr></thead>
+<tbody>
+<tr><td>Name</td><td>Arachne</td></tr>
+<tr><td>Callback URL</td><td><code>https://arachne.withaadhi.com/auth/bitbucket/callback</code></td></tr>
+<tr><td>This is a private consumer</td><td>Yes (tick it, so the consumer has a secret)</td></tr>
+<tr><td>Permissions</td><td><strong>Account</strong>: Read. <strong>Repositories</strong>: Read and Write. <strong>Pull requests</strong>: Read and Write.</td></tr>
+</tbody>
+</table>
+<p>Store the consumer's Key and Secret in AWS Secrets Manager (Terraform creates the two secrets with the placeholder <code>not-configured</code>; it never overwrites the values you set):</p>
+<pre><code class="lang-bash">aws secretsmanager put-secret-value --secret-id &amp;lt;prefix&amp;gt;/bitbucket_oauth_client_id --secret-string '&amp;lt;key&amp;gt;'
+aws secretsmanager put-secret-value --secret-id &amp;lt;prefix&amp;gt;/bitbucket_oauth_client_secret --secret-string '&amp;lt;secret&amp;gt;'</code></pre>
+<p>No redeploy is needed. The secret names can be overridden with <code>BITBUCKET_OAUTH_CLIENT_ID_SECRET_NAME</code> and <code>BITBUCKET_OAUTH_CLIENT_SECRET_SECRET_NAME</code>.</p>
+
 <h2 id="connecting-repositories">Connecting repositories<a class="anchor" href="#connecting-repositories" aria-label="Link to this section">#</a></h2>
 <table>
 <thead><tr><th>Provider</th><th>Repository</th><th>Token for pull/merge requests</th><th>PR status</th></tr></thead>
 <tbody>
 <tr><td>GitHub</td><td><code>owner/repo</code> or URL</td><td>Fine-grained personal access token limited to this one repository: <strong>Contents</strong> read and write, <strong>Pull requests</strong> read and write (Metadata read is added automatically).</td><td>Live-tested</td></tr>
 <tr><td>GitLab</td><td><code>group/project</code> (subgroups allowed) or URL; optional self-hosted host (self-hosted is manual only: the one-click sign-in is gitlab.com)</td><td>Project access token, role Developer or higher, scope <code>api</code> (merge requests need the API; <code>write_repository</code> alone only covers git push).</td><td>Beta</td></tr>
-<tr><td>Bitbucket Cloud</td><td><code>workspace/repo</code> or URL</td><td>Repository access token with <code>repository:write</code> and <code>pullrequest:write</code>. App passwords are deprecated by Atlassian and not supported.</td><td>Beta</td></tr>
+<tr><td>Bitbucket Cloud</td><td><code>workspace/repo</code> or URL (one-click sign-in available; Bitbucket Server and Data Center are not supported)</td><td>Repository access token with <code>repository:write</code> and <code>pullrequest:write</code>. App passwords are deprecated by Atlassian and not supported.</td><td>Beta</td></tr>
 <tr><td>Azure DevOps</td><td><code>org/project/repo</code> or <code>https://dev.azure.com/org/project/_git/repo</code></td><td>Personal access token for that organisation with <strong>Code (Read &amp; write)</strong> (<code>vso.code_write</code>, which covers pushes and creating pull requests). Pull Request Threads is only for comments and is not needed.</td><td>Beta</td></tr>
 <tr><td>Any Git</td><td><code>https://</code> clone URL on a public host name</td><td>None: there is no pull request API. Verified fixes are exported as a patch.</td><td>Patch only</td></tr>
 </tbody>
@@ -233,7 +263,7 @@ generates only the basic setup, never application code:</p>
   </tbody>
 </table>
 <p>The files appear in a read-only preview with a tab per file. Copy one, or download everything as a <code>.zip</code>. Nothing is
-stored, and nothing is pushed anywhere unless you create a GitHub repository or GitLab project from it (below). If version data is not available for a package (for example the registry is unreachable, or
+stored, and nothing is pushed anywhere unless you create a GitHub repository, GitLab project or Bitbucket repository from it (below). If version data is not available for a package (for example the registry is unreachable, or
 Swift, which has no package registry), Arachne leaves it unpinned and says so in the README; it never invents a version. Any
 other language gets a clear <em>language not supported yet</em> answer that lists the supported ones.</p>
 <h3 id="vulnerability-check">Vulnerability check<a class="anchor" href="#vulnerability-check" aria-label="Link to this section">#</a></h3>
@@ -248,13 +278,21 @@ tells you. It never overwrites, force-pushes or deletes. GitHub adds its own fir
 is that commit plus one Arachne commit holding every file. Then <strong>Connect it</strong> adds it as a project and, for a public
 repository, <strong>Scan it</strong> opens its findings.</p>
 <h3 id="create-gitlab-project">Create a GitLab project<a class="anchor" href="#create-gitlab-project" aria-label="Link to this section">#</a></h3>
-<p>Under the generated files, <strong>Create it on</strong> lets you choose GitHub or GitLab. After
+<p>Under the generated files, <strong>Create it on</strong> lets you choose GitHub, GitLab or Bitbucket. After
 <a href="#connect-gitlab">Continue with GitLab</a>, <strong>Create GitLab project</strong> creates a new project on gitlab.com in
 your own namespace (or a group you belong to), private or public, with GitLab's initial README, and pushes the generated files in one
 commit (the README is replaced by Arachne's). It uses your GitLab sign-in, never Arachne's own credentials, refuses a name that is
 taken without creating anything, and never overwrites, force-pushes or deletes. <strong>Connect it</strong> and
 <strong>Scan it</strong> then work as for GitHub. Over the API this is the same <code>POST /v1/scaffold/publish</code> with
 <code>"provider": "gitlab"</code> added (default <code>github</code>).</p>
+<h3 id="create-bitbucket-repository">Create a Bitbucket repository<a class="anchor" href="#create-bitbucket-repository" aria-label="Link to this section">#</a></h3>
+<p>Under the generated files, <strong>Create it on</strong> also offers <strong>Bitbucket Cloud</strong>. After
+<a href="#connect-bitbucket">Continue with Bitbucket</a>, choose one of your workspaces (Bitbucket has no default one) and
+<strong>Create Bitbucket repository</strong> creates a new repository there, private or public, and pushes the generated files as one
+commit on <code>main</code>. The name may use letters, numbers, hyphens and underscores. It uses your Bitbucket sign-in, never
+Arachne's own credentials, refuses a name that is taken without creating anything, and never overwrites, force-pushes or deletes.
+<strong>Connect it</strong> and <strong>Scan it</strong> then work as for GitHub. Over the API this is the same
+<code>POST /v1/scaffold/publish</code> with <code>"provider": "bitbucket"</code> and <code>"owner": "&lt;workspace&gt;"</code> added.</p>
 <p>The same thing is available over the API for a signed-in person (a read-only role is enough):
 <code>GET /v1/scaffold/languages</code>, <code>POST /v1/scaffold</code> with
 <code>{"language": "python", "project_name": "demo", "packages": [{"name": "requests"}, {"name": "flask", "version": "3.0.0"}]}</code>,
@@ -266,7 +304,7 @@ and <code>POST /v1/scaffold/zip</code> for the archive. Up to 50 packages; names
 approved it in the web app. Start with <a href="/docs/mcp/install/">Install &amp; connect</a>.</p>
 <nav class="pager" aria-label="Previous and next pages"><a class="prev" href="/docs/"><span>Previous</span>Introduction</a><a class="next" href="/docs/how-it-works/"><span>Next</span>How it works</a></nav>
 </main>
-<aside class="toc" aria-label="On this page"><p class="toc-title">On this page</p><ul><li class="toc-h2"><a href="#sign-in">1. Sign in</a></li><li class="toc-h2"><a href="#connect">2. Connect a repository</a></li><li class="toc-h2"><a href="#connect-github">Connect GitHub in one click</a></li><li class="toc-h3"><a href="#github-oauth-app">Operators: create the GitHub OAuth App</a></li><li class="toc-h2"><a href="#connect-gitlab">Connect GitLab in one click</a></li><li class="toc-h3"><a href="#gitlab-oauth-app">Operators: the GitLab OAuth application</a></li><li class="toc-h2"><a href="#connecting-repositories">Connecting repositories</a></li><li class="toc-h2"><a href="#download-patch">No token? Download the patch</a></li><li class="toc-h2"><a href="#scan">3. Scan it</a></li><li class="toc-h2"><a href="#fix">4. Click &quot;Fix this&quot;</a></li><li class="toc-h2"><a href="#evidence">5. Read the evidence</a></li><li class="toc-h2"><a href="#approve">6. Approve, then open the PR</a></li><li class="toc-h2"><a href="#new-project">Starting a new project (no repository yet)</a></li><li class="toc-h3"><a href="#vulnerability-check">Vulnerability check</a></li><li class="toc-h3"><a href="#create-github-repo">Create a GitHub repository</a></li><li class="toc-h3"><a href="#create-gitlab-project">Create a GitLab project</a></li><li class="toc-h2"><a href="#from-your-assistant">Do the same from your AI assistant</a></li></ul></aside>
+<aside class="toc" aria-label="On this page"><p class="toc-title">On this page</p><ul><li class="toc-h2"><a href="#sign-in">1. Sign in</a></li><li class="toc-h2"><a href="#connect">2. Connect a repository</a></li><li class="toc-h2"><a href="#connect-github">Connect GitHub in one click</a></li><li class="toc-h3"><a href="#github-oauth-app">Operators: create the GitHub OAuth App</a></li><li class="toc-h2"><a href="#connect-gitlab">Connect GitLab in one click</a></li><li class="toc-h3"><a href="#gitlab-oauth-app">Operators: the GitLab OAuth application</a></li><li class="toc-h2"><a href="#connect-bitbucket">Connect Bitbucket in one click</a></li><li class="toc-h3"><a href="#bitbucket-oauth-app">Operators: the Bitbucket OAuth consumer</a></li><li class="toc-h2"><a href="#connecting-repositories">Connecting repositories</a></li><li class="toc-h2"><a href="#download-patch">No token? Download the patch</a></li><li class="toc-h2"><a href="#scan">3. Scan it</a></li><li class="toc-h2"><a href="#fix">4. Click &quot;Fix this&quot;</a></li><li class="toc-h2"><a href="#evidence">5. Read the evidence</a></li><li class="toc-h2"><a href="#approve">6. Approve, then open the PR</a></li><li class="toc-h2"><a href="#new-project">Starting a new project (no repository yet)</a></li><li class="toc-h3"><a href="#vulnerability-check">Vulnerability check</a></li><li class="toc-h3"><a href="#create-github-repo">Create a GitHub repository</a></li><li class="toc-h3"><a href="#create-gitlab-project">Create a GitLab project</a></li><li class="toc-h3"><a href="#create-bitbucket-repository">Create a Bitbucket repository</a></li><li class="toc-h2"><a href="#from-your-assistant">Do the same from your AI assistant</a></li></ul></aside>
 </div>
 </body>
 </html>
