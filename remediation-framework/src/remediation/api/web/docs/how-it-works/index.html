@@ -251,6 +251,9 @@ read or write is bound to exactly one tenant or person scope.</p>
 </ul>
 <p>More detail in <a href="/docs/security/">Security &amp; data handling</a>.</p>
 
+<h2 id="threat-data">Where the threat data comes from<a class="anchor" href="#threat-data" aria-label="Link to this section">#</a></h2>
+<p>The "Threat news" figures on the <a href="/#threats">home page</a> are read from the same advisory data Arachne uses to scan your repositories: a daily sync of OSV advisories, the CISA Known Exploited Vulnerabilities (KEV) catalogue and EPSS exploit-likelihood scores. The public endpoint <code>/api/public/threats</code> returns only counts and a short list of recent high and critical advisories, is cached for five minutes, and falls back to the bundled advisory set (marked <code>bundled</code>) when no synced feed is loaded. The "In the news" cards are curated by hand from linked public sources and are not produced by that feed.</p>
+
 <h2 id="current-limits">Current limits<a class="anchor" href="#current-limits" aria-label="Link to this section">#</a></h2>
 <div class="callout limits"><p class="callout-title">Not live yet</p>
 <ul>
@@ -264,7 +267,7 @@ read or write is bound to exactly one tenant or person scope.</p>
 </ul></div>
 <nav class="pager" aria-label="Previous and next pages"><a class="prev" href="/docs/quickstart/"><span>Previous</span>Quickstart</a><a class="next" href="/docs/concepts/"><span>Next</span>Concepts</a></nav>
 </main>
-<aside class="toc" aria-label="On this page"><p class="toc-title">On this page</p><ul><li class="toc-h2"><a href="#architecture">System architecture</a></li><li class="toc-h2"><a href="#scan-to-pr">From scan to pull request</a></li><li class="toc-h2"><a href="#job-lifecycle">Job lifecycle</a></li><li class="toc-h2"><a href="#gates">The five verification gates</a></li><li class="toc-h3"><a href="#generated-tests">Generated tests</a></li><li class="toc-h2"><a href="#usage-flow">How usage is metered</a></li><li class="toc-h2"><a href="#trust-boundaries">Trust boundaries</a></li><li class="toc-h2"><a href="#current-limits">Current limits</a></li></ul></aside>
+<aside class="toc" aria-label="On this page"><p class="toc-title">On this page</p><ul><li class="toc-h2"><a href="#architecture">System architecture</a></li><li class="toc-h2"><a href="#scan-to-pr">From scan to pull request</a></li><li class="toc-h2"><a href="#job-lifecycle">Job lifecycle</a></li><li class="toc-h2"><a href="#gates">The five verification gates</a></li><li class="toc-h3"><a href="#generated-tests">Generated tests</a></li><li class="toc-h2"><a href="#usage-flow">How usage is metered</a></li><li class="toc-h2"><a href="#trust-boundaries">Trust boundaries</a></li><li class="toc-h2"><a href="#threat-data">Where the threat data comes from</a></li><li class="toc-h2"><a href="#current-limits">Current limits</a></li></ul></aside>
 </div>
 </body>
 </html>

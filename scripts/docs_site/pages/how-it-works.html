@@ -210,6 +210,9 @@ flowchart TB
 </ul>
 <p>More detail in <a href="/docs/security/">Security &amp; data handling</a>.</p>
 
+<h2 id="threat-data">Where the threat data comes from</h2>
+<p>The "Threat news" figures on the <a href="/#threats">home page</a> are read from the same advisory data Arachne uses to scan your repositories: a daily sync of OSV advisories, the CISA Known Exploited Vulnerabilities (KEV) catalogue and EPSS exploit-likelihood scores. The public endpoint <code>/api/public/threats</code> returns only counts and a short list of recent high and critical advisories, is cached for five minutes, and falls back to the bundled advisory set (marked <code>bundled</code>) when no synced feed is loaded. The "In the news" cards are curated by hand from linked public sources and are not produced by that feed.</p>
+
 <h2 id="current-limits">Current limits</h2>
 <div class="callout limits"><p class="callout-title">Not live yet</p>
 <ul>
