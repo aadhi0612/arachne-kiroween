@@ -61,6 +61,15 @@ the built-in advisory set" means no feed has been published yet.</p>
   <li>Client tries to "sign in" and fails: it is attempting OAuth discovery. Configure the PAT header instead.</li>
 </ol>
 
+<h3 id="gitlab-signin">Continue with GitLab does not work</h3>
+<ul>
+  <li><strong>"GitLab sign-in is not configured yet"</strong>: the deployment has no GitLab OAuth application. Connect by URL instead, or see <a href="/docs/quickstart/#gitlab-oauth-app">Operators: the GitLab OAuth application</a>.</li>
+  <li><strong>"Your GitLab link expired"</strong>: the sign-in page is valid for 10 minutes and only in the browser that started it. Close the window and press <em>Continue with GitLab</em> again.</li>
+  <li><strong>"Your GitLab sign-in expired"</strong>: GitLab tokens last 2 hours and Arachne renews them on the server; if GitLab refuses the renewal (you revoked the app under GitLab Preferences, Applications, or it was unused for a long time) press <em>Continue with GitLab</em> to reconnect.</li>
+  <li><strong>My self-hosted GitLab is not offered</strong>: one-click sign-in is gitlab.com only. Use <em>Enter a URL instead</em> with an access token.</li>
+  <li><strong>A private project connected but cannot be scanned</strong>: expected. Scanning and fixing private repositories is not supported yet. Its saved token is the sign-in token, which GitLab renews every 2 hours; a project connected with your own project access token is not affected.</li>
+</ul>
+
 <h3 id="github-signin">Continue with GitHub does not work</h3>
 <ul>
   <li><strong>"GitHub sign-in is not configured yet"</strong>: the deployment has no GitHub OAuth App. Connect by URL instead, or see <a href="/docs/quickstart/#github-oauth-app">Operators: create the GitHub OAuth App</a>.</li>

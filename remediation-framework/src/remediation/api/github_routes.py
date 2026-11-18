@@ -16,7 +16,6 @@ The token never appears in a response, log, audit record or URL. Every refusal i
 """
 from __future__ import annotations
 
-import base64
 import hashlib
 import html
 import json
@@ -26,7 +25,6 @@ import secrets
 import time
 
 import httpx
-from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
 
@@ -35,6 +33,7 @@ from .. import obs
 from .. import scaffold as S
 from ..auth import AuthError, Principal
 from . import web_assets
+from .oauth_common import StateSealer
 from .auth_routes import SESSION_COOKIE, RateLimiter, _client_ip, _ct_equal, _s256
 from .scaffold_routes import _in_thread, _registry
 
@@ -58,10 +57,11 @@ async def _body(request: Request) -> dict | JSONResponse:
     return data if isinstance(data, dict) else _err("invalid_json", "The request body must be a JSON object.")
 
 
-def popup_page(origin: str, ok: bool, title: str, text: str, reason: str = "") -> str:
-    """The page GitHub's redirect lands on in the popup: tells the opener (and only the opener, at this exact origin)
-    and closes itself; the visible text is the fallback when there is no opener."""
-    msg = {"type": "arachne-github", "ok": ok}
+def popup_page(origin: str, ok: bool, title: str, text: str, reason: str = "", provider: str = "github",
+               label: str = "GitHub") -> str:
+    """The page the provider's redirect lands on in the popup: tells the opener (and only the opener, at this exact
+    origin) and closes itself; the visible text is the fallback when there is no opener. Shared with GitLab."""
+    msg = {"type": f"arachne-{provider}", "ok": ok}
     if reason: msg["reason"] = reason
     js = ("(function(){try{if(window.opener&&!window.opener.closed){window.opener.postMessage("
           + json.dumps(msg, separators=(",", ":")) + "," + json.dumps(origin) + ");}}catch(e){}"
@@ -76,7 +76,7 @@ def popup_page(origin: str, ok: bool, title: str, text: str, reason: str = "") -
 <meta name="theme-color" content="#eef7f6">
 <meta name="color-scheme" content="light dark">
 <meta name="robots" content="noindex">
-<title>GitHub — Arachne</title>
+<title>{esc(label)} — Arachne</title>
 <script id="theme-init"></script>
 <link rel="stylesheet" href="/static/app.css">
 </head>
@@ -88,7 +88,7 @@ def popup_page(origin: str, ok: bool, title: str, text: str, reason: str = "") -
 <main class="app wrap" id="main">
 <div class="state glass login-fail" role="{'status' if ok else 'alert'}">
 <div class="ring" aria-hidden="true"></div>
-<div class="k">GitHub</div>
+<div class="k">{esc(label)}</div>
 <h1 class="lf-title">{esc(title)}</h1>
 <p>{esc(text)}</p>
 <div class="row"><a class="btn primary" href="/app#connect">Back to Arachne</a></div>
@@ -101,31 +101,22 @@ def popup_page(origin: str, ok: bool, title: str, text: str, reason: str = "") -
     return web_assets.version_refs(web_assets.sync_theme(doc))
 
 
-def github_router(svc, browser, public_url: str, *, limiter: RateLimiter | None = None, env=os.environ) -> APIRouter:
+def github_router(svc, browser, public_url: str, *, limiter: RateLimiter | None = None, env=os.environ,
+                  publishers: dict | None = None) -> APIRouter:
+    """`publishers` maps another provider's name to its async `(principal, body) -> response` publish handler: the one
+    `POST /v1/scaffold/publish` route dispatches on the body's `provider` (default github)."""
     r = APIRouter()
     limiter = limiter or RateLimiter(rate=40, per=60.0)
     publish_limiter = RateLimiter(rate=5, per=60.0)
     origin = public_url.rstrip("/")
     redirect_uri = origin + "/auth/github/callback"
     used: dict[str, float] = {}                          # state hashes already consumed (this process; best effort)
-    aead = AESGCM(browser.state_key)
+    sealer = StateSealer(browser.state_key, _AAD)
+    seal, unseal = sealer.seal, sealer.unseal
     default_http = httpx.Client(timeout=15, follow_redirects=False)
 
     def http():
         return getattr(svc, "github_http", None) or default_http
-
-    def seal(d: dict) -> str:
-        iv = secrets.token_bytes(12)
-        return base64.urlsafe_b64encode(iv + aead.encrypt(iv, json.dumps(d).encode(), _AAD)).decode()
-
-    def unseal(v: str | None) -> dict | None:
-        if not v: return None
-        try:
-            raw = base64.urlsafe_b64decode(v.encode())
-            d = json.loads(aead.decrypt(raw[:12], raw[12:], _AAD))
-        except Exception:
-            return None
-        return d if isinstance(d, dict) and d.get("e", 0) > time.time() else None
 
     def cookie_kw() -> dict:
         return {"httponly": True, "secure": browser.cookie_secure, "samesite": "lax", "path": "/"}
@@ -305,6 +296,11 @@ def github_router(svc, browser, public_url: str, *, limiter: RateLimiter | None 
         if not publish_limiter.allow(f"{p.tenant}:{p.sub}"): raise HTTPException(429, "too many requests")
         data = await _body(request)
         if isinstance(data, JSONResponse): return data
+        provider = data.get("provider", "github")
+        if provider != "github":
+            handler = (publishers or {}).get(provider) if isinstance(provider, str) else None
+            if handler is None: return _err("invalid_provider", "'provider' must be github or gitlab.", field="provider")
+            return await handler(p, data)
         priv = data.get("private", True)
         owner = data.get("owner")
         if not isinstance(priv, bool): return _err("invalid_private", "'private' must be true or false.", field="private")

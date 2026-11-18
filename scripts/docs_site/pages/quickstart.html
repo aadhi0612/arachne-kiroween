@@ -54,12 +54,41 @@ selected</strong>. Nothing to type, no token to create.</p>
 aws secretsmanager put-secret-value --secret-id &lt;prefix&gt;/github_oauth_client_secret --secret-string '&lt;client secret&gt;'</code></pre>
 <p>No redeploy is needed: the app reads them when a person opens the Connect tab. Organisations that restrict third-party OAuth apps must approve Arachne before their members can create repositories there.</p>
 
+<h2 id="connect-gitlab">Connect GitLab in one click</h2>
+<p>On the Connect tab, choose <strong>GitLab</strong> and press <strong>Continue with GitLab</strong>. A small window opens on
+gitlab.com; approve access there and it closes by itself. Arachne then lists your projects (path, public or private, default
+branch and last activity). Search the list, tick the projects you want and press <strong>Connect selected</strong>. It works exactly
+like the GitHub flow above, and a connected project behaves exactly like one connected by URL.</p>
+<ul>
+<li><strong>gitlab.com only.</strong> The one-click flow is for gitlab.com. A self-hosted GitLab would need its own OAuth application, so connect those with <em>Enter a URL instead</em> and an access token (see the table below).</li>
+<li><strong>What you approve.</strong> GitLab shows Arachne's OAuth application asking for the <code>api</code> and <code>read_user</code> scopes. GitLab has no narrower scope that can list private projects and create merge requests, so <code>api</code> is the minimum; Arachne only reads project names and metadata with it, plus creating a project when you ask it to (see <a href="#create-gitlab-project">Create a GitLab project</a>).</li>
+<li><strong>The token stays on the server and renews itself.</strong> GitLab access tokens last 2 hours, so Arachne stores the access and refresh tokens write-only in AWS Secrets Manager, per person and organisation, and renews them on the server before they expire. They are never sent to your browser, logged, put in a URL or written to the audit log. If GitLab stops accepting the sign-in (you revoked the app, or the refresh failed) the page says <em>Your GitLab sign-in expired</em> and asks you to reconnect; nothing else is affected. <em>Disconnect GitLab</em> revokes the tokens at GitLab and deletes them.</li>
+<li><strong>Public and private.</strong> Public projects connect for scanning and fixing. Private projects can be connected, but scanning and fixing them is not supported yet.</li>
+<li><strong>Pop-up blocked?</strong> The page falls back to signing in in the same tab and brings you back to the Connect tab.</li>
+</ul>
+
+<h3 id="gitlab-oauth-app">Operators: the GitLab OAuth application</h3>
+<p>Continue with GitLab stays off until the deployment has an OAuth application. In gitlab.com go to <em>Preferences, Applications, Add new application</em> (or the group's or admin area's Applications page) and enter:</p>
+<table>
+<thead><tr><th>Field</th><th>Value</th></tr></thead>
+<tbody>
+<tr><td>Name</td><td>Arachne</td></tr>
+<tr><td>Redirect URI</td><td><code>https://arachne.withaadhi.com/auth/gitlab/callback</code></td></tr>
+<tr><td>Confidential</td><td>Yes (leave ticked)</td></tr>
+<tr><td>Scopes</td><td><code>api</code>, <code>read_api</code>, <code>read_user</code>, <code>read_repository</code>, <code>write_repository</code>, <code>profile</code>, <code>email</code> (Arachne requests only <code>api read_user</code> at sign-in)</td></tr>
+</tbody>
+</table>
+<p>Store the Application ID and Secret in AWS Secrets Manager (Terraform creates the two secrets with the placeholder <code>not-configured</code>; it never overwrites the values you set):</p>
+<pre><code class="lang-bash">aws secretsmanager put-secret-value --secret-id &lt;prefix&gt;/gitlab_oauth_client_id --secret-string '&lt;application id&gt;'
+aws secretsmanager put-secret-value --secret-id &lt;prefix&gt;/gitlab_oauth_client_secret --secret-string '&lt;secret&gt;'</code></pre>
+<p>No redeploy is needed. The secret names can be overridden with <code>GITLAB_OAUTH_CLIENT_ID_SECRET_NAME</code> and <code>GITLAB_OAUTH_CLIENT_SECRET_SECRET_NAME</code>.</p>
+
 <h2 id="connecting-repositories">Connecting repositories</h2>
 <table>
 <thead><tr><th>Provider</th><th>Repository</th><th>Token for pull/merge requests</th><th>PR status</th></tr></thead>
 <tbody>
 <tr><td>GitHub</td><td><code>owner/repo</code> or URL</td><td>Fine-grained personal access token limited to this one repository: <strong>Contents</strong> read and write, <strong>Pull requests</strong> read and write (Metadata read is added automatically).</td><td>Live-tested</td></tr>
-<tr><td>GitLab</td><td><code>group/project</code> (subgroups allowed) or URL; optional self-hosted host</td><td>Project access token, role Developer or higher, scope <code>api</code> (merge requests need the API; <code>write_repository</code> alone only covers git push).</td><td>Beta</td></tr>
+<tr><td>GitLab</td><td><code>group/project</code> (subgroups allowed) or URL; optional self-hosted host (self-hosted is manual only: the one-click sign-in is gitlab.com)</td><td>Project access token, role Developer or higher, scope <code>api</code> (merge requests need the API; <code>write_repository</code> alone only covers git push).</td><td>Beta</td></tr>
 <tr><td>Bitbucket Cloud</td><td><code>workspace/repo</code> or URL</td><td>Repository access token with <code>repository:write</code> and <code>pullrequest:write</code>. App passwords are deprecated by Atlassian and not supported.</td><td>Beta</td></tr>
 <tr><td>Azure DevOps</td><td><code>org/project/repo</code> or <code>https://dev.azure.com/org/project/_git/repo</code></td><td>Personal access token for that organisation with <strong>Code (Read &amp; write)</strong> (<code>vso.code_write</code>, which covers pushes and creating pull requests). Pull Request Threads is only for comments and is not needed.</td><td>Beta</td></tr>
 <tr><td>Any Git</td><td><code>https://</code> clone URL on a public host name</td><td>None: there is no pull request API. Verified fixes are exported as a patch.</td><td>Patch only</td></tr>
@@ -152,7 +181,7 @@ generates only the basic setup, never application code:</p>
   </tbody>
 </table>
 <p>The files appear in a read-only preview with a tab per file. Copy one, or download everything as a <code>.zip</code>. Nothing is
-stored, and nothing is pushed anywhere unless you create a GitHub repository from it (below). If version data is not available for a package (for example the registry is unreachable, or
+stored, and nothing is pushed anywhere unless you create a GitHub repository or GitLab project from it (below). If version data is not available for a package (for example the registry is unreachable, or
 Swift, which has no package registry), Arachne leaves it unpinned and says so in the README; it never invents a version. Any
 other language gets a clear <em>language not supported yet</em> answer that lists the supported ones.</p>
 <h3 id="vulnerability-check">Vulnerability check</h3>
@@ -166,6 +195,14 @@ GitHub sign-in, never Arachne's own credentials. The name is checked strictly; i
 tells you. It never overwrites, force-pushes or deletes. GitHub adds its own first commit when a repository is created, so the history
 is that commit plus one Arachne commit holding every file. Then <strong>Connect it</strong> adds it as a project and, for a public
 repository, <strong>Scan it</strong> opens its findings.</p>
+<h3 id="create-gitlab-project">Create a GitLab project</h3>
+<p>Under the generated files, <strong>Create it on</strong> lets you choose GitHub or GitLab. After
+<a href="#connect-gitlab">Continue with GitLab</a>, <strong>Create GitLab project</strong> creates a new project on gitlab.com in
+your own namespace (or a group you belong to), private or public, with GitLab's initial README, and pushes the generated files in one
+commit (the README is replaced by Arachne's). It uses your GitLab sign-in, never Arachne's own credentials, refuses a name that is
+taken without creating anything, and never overwrites, force-pushes or deletes. <strong>Connect it</strong> and
+<strong>Scan it</strong> then work as for GitHub. Over the API this is the same <code>POST /v1/scaffold/publish</code> with
+<code>"provider": "gitlab"</code> added (default <code>github</code>).</p>
 <p>The same thing is available over the API for a signed-in person (a read-only role is enough):
 <code>GET /v1/scaffold/languages</code>, <code>POST /v1/scaffold</code> with
 <code>{"language": "python", "project_name": "demo", "packages": [{"name": "requests"}, {"name": "flask", "version": "3.0.0"}]}</code>,

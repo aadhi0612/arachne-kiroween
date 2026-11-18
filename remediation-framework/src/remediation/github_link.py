@@ -119,14 +119,14 @@ def read_link(svc, tenant: str, account_id: str) -> dict | None:
     return d if isinstance(d, dict) and isinstance(d.get("token"), str) and d["token"] else None
 
 
-def drop_token_copies(svc, tenant: str, actor: str, token: str) -> int:
+def drop_token_copies(svc, tenant: str, actor: str, token: str, provider: str = "github") -> int:
     """Delete every connection secret in this organisation that holds a copy of `token` (private repositories connected
     through GitHub sign-in) and mark those connections token-less. Only an exact match is touched."""
     store, n = getattr(svc, "secret_store", None), 0
     if store is None: return 0
     for p in svc.projects(tenant):
         b = svc.scm_block(p) or {}
-        if not (b.get("token") and b.get("provider") == "github"): continue
+        if not (b.get("token") and b.get("provider") == provider): continue
         name = scm_secret_name(tenant, str(p["id"]))
         try:
             if store.get(name) != token: continue
@@ -134,8 +134,8 @@ def drop_token_copies(svc, tenant: str, actor: str, token: str) -> int:
             continue
         store.delete(name)
         svc.add_project(tenant, actor, p["name"], p["repo"], p.get("local_path"), p.get("params"),
-                        scm_block={**b, "token": False}, provider="github")
-        svc.audit(tenant, actor, "scm.token_delete", str(p["id"]), {"provider": "github", "repo": p["repo"]})
+                        scm_block={**b, "token": False}, provider=provider)
+        svc.audit(tenant, actor, "scm.token_delete", str(p["id"]), {"provider": provider, "repo": p["repo"]})
         n += 1
     return n
 
