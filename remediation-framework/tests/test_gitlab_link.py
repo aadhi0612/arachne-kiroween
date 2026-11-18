@@ -227,11 +227,17 @@ def test_a_missing_cookie_or_another_browsers_state_is_refused(lw):
 
 def test_a_github_state_cookie_is_not_a_gitlab_one(lw):
     a = person(lw)
-    a.c.get("/auth/github/start", follow_redirects=False)         # GitHub is unconfigured here: no cookie; use GitLab's cookie name
-    r = a.c.get("/auth/gitlab/start", follow_redirects=False)
-    state = parse_qs(urlsplit(r.headers["location"]).query)["state"][0]
-    a.c.cookies.set("__Host-gl-link", "AAAA" + a.c.cookies.get("__Host-gl-link")[4:], path="/")   # tampered
-    assert a.c.get(f"/auth/gitlab/callback?code=x&state={state}").status_code == 400
+    lw.svc.secrets.put("github_oauth_client_id", "Iv1.testclientid")
+    lw.svc.secrets.put("github_oauth_client_secret", "gh-client-secret-0123456789")
+    r = a.c.get("/auth/github/start", follow_redirects=False)
+    gh_state = parse_qs(urlsplit(r.headers["location"]).query)["state"][0]
+    gh_cookie = a.c.cookies.get("__Host-gh-link")
+    assert gh_cookie
+    a.c.cookies.set("__Host-gl-link", gh_cookie, path="/")                  # a real, valid GitHub state cookie under GitLab's name
+    n = len(lw.gl.calls)
+    assert a.c.get(f"/auth/gitlab/callback?code=x&state={gh_state}").status_code == 400
+    assert len(lw.gl.calls) == n
+    with pytest.raises(Exception): lw.svc.secret_store.get(L.link_secret_name(a.tenant, a.aid))
 
 
 def test_replaying_a_used_state_is_refused(lw):
@@ -412,12 +418,47 @@ def test_a_transient_refresh_error_does_not_expire_the_link(lw):
     assert a.c.get("/v1/scm/gitlab/repos").status_code == 200
 
 
+def test_reconnecting_after_expiry_heals_a_private_connections_token_copy(lw):
+    a = person(lw)
+    link(a)
+    lw.svc.scm_net = probe_net(private_names=["gluser/app-05"])
+    priv = a.c.post("/v1/scm/gitlab/connect", json={"repos": ["gluser/app-05"]}).json()["results"][0]["connection"]
+    expire(lw, a.tenant, a.aid)
+    lw.gl.refresh_fail = True
+    assert a.c.get("/v1/scm/gitlab/repos").json()["error"] == "gitlab_reauth"
+    assert lw.svc.secret_store.get(scm_secret_name(a.tenant, priv["id"])) == TOKEN                 # dead copy
+    lw.gl.refresh_fail = False
+    lw.gl.token = "glpat-reconnected00000000000000"
+    lw.gl.issue = lambda rotate=True: {"access_token": lw.gl.token, "refresh_token": "glrt-reconnected0000000000", "expires_in": 7200}
+    assert link(a).status_code == 200
+    assert lw.svc.secret_store.get(scm_secret_name(a.tenant, priv["id"])) == "glpat-reconnected00000000000000"
+    assert a.c.delete("/v1/scm/gitlab").json()["connections_cleared"] == 1
+
+
 def test_a_token_without_a_refresh_token_expires_cleanly(lw):
     a = person(lw)
     link(a)
     expire(lw, a.tenant, a.aid, refresh="")
     assert a.c.get("/v1/scm/gitlab/repos").json()["error"] == "gitlab_reauth"
     assert a.c.get("/v1/scm/gitlab/status").json()["expired"] is True
+
+
+def test_a_refused_refresh_does_not_clobber_a_pair_another_instance_already_rotated():
+    stored_now = {"token": "glpat-newer0000000000000000", "refresh": "glrt-newer00000000000000", "exp": time.time() + 7000,
+                  "login": "gluser", "expired": False}
+    saved = []
+    mine = {"token": TOKEN, "refresh": REFRESH, "exp": time.time() - 5, "login": "gluser", "expired": False}
+    fake = FakeGitLab(); fake.refresh_fail = True; fake.token = stored_now["token"]
+    gl = L.GitLabUser(mine, fake.client, cfg=L.OAuthConfig(CLIENT_ID, CLIENT_SECRET), redirect_uri="https://wb.test/auth/gitlab/callback",
+                      save=saved.append, reload=lambda: stored_now)
+    # reload() returns the newer pair on the first look (inside the lock) -> adopted without calling GitLab at all
+    assert gl.user()["username"] == "gluser" and gl.token == stored_now["token"] and saved == []
+    # a stale reload at first, newer only after GitLab refuses: still adopted, never marked expired
+    seq = iter([None, stored_now, stored_now])
+    gl2 = L.GitLabUser(dict(mine), fake.client, cfg=L.OAuthConfig(CLIENT_ID, CLIENT_SECRET), redirect_uri="x",
+                       save=saved.append, reload=lambda: next(seq))
+    gl2._refresh()
+    assert gl2.token == stored_now["token"] and saved == []
 
 
 # ---------------------------------------------------------------- isolation

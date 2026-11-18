@@ -307,7 +307,7 @@ def test_connection_token_opens_a_gitlab_merge_request_via_its_own_adapter(wc):
     assert r.json()["url"].endswith("/merge_requests/9")
     enc = c["repo_id"].replace("/", "%2F")
     assert seen and all(q.url.raw_path.decode().startswith(f"/api/v4/projects/{enc}") for q in seen)
-    assert all(q.headers["private-token"] == TOKEN for q in seen)
+    assert all(q.headers["authorization"] == f"Bearer {TOKEN}" for q in seen)
 
 
 def test_provider_failure_turns_into_a_patch_offer_without_the_token(wc):

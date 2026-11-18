@@ -217,6 +217,9 @@ class GitLabUser:
                 new = link_from_token(r.json() if r.status_code == 200 else None, self.link.get("login", ""), self.clock())
             except (GitLabError, ValueError):
                 obs.log(log, logging.INFO, "gitlab token refresh refused", status=r.status_code)
+                latest = self.reload() if self.reload else None          # another instance may have used the single-use token
+                if latest and not latest.get("expired") and latest.get("token") and latest["token"] != self.link["token"]:
+                    self.link = latest; return
                 self._mark_expired(); raise self._reauth() from None
             old = self.link["token"]
             self.link = new

@@ -61,10 +61,10 @@ def test_gitlab_happy_path_matches_documented_shapes():
     a.push_branch("group/proj", BRANCH, FILES, sha, "msg")
     pr = a.open_pull_request("group/proj", BRANCH, "main", "title", "body")
     assert pr.number == 12 and pr.created and pr.url.endswith("/merge_requests/12")
-    # every request: the project's own API prefix (encoded path id), PRIVATE-TOKEN header, never another repo
+    # every request: the project's own API prefix (encoded path id), Bearer authorization, never another repo
     for r in fake.seen:
         assert r.url.raw_path.decode().startswith("/api/v4/projects/group%2Fproj")
-        assert r.headers["private-token"] == TOKEN and r.url.host == "gitlab.com"
+        assert r.headers["authorization"] == f"Bearer {TOKEN}" and "private-token" not in r.headers and r.url.host == "gitlab.com"
     commit = next(json.loads(r.content) for r in fake.seen if r.url.path.endswith("/repository/commits"))
     assert commit["branch"] == BRANCH and {x["action"] for x in commit["actions"]} == {"update", "create"}
     mr = next(json.loads(r.content) for r in fake.seen if r.method == "POST" and r.url.path.endswith("/merge_requests"))
