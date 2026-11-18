@@ -90,6 +90,11 @@ class VulnStore:
         """Synced-feed facts for the UI banner (manifest only; never loads shards)."""
         return self._remote.info() if self._remote is not None else {"enabled": False}
 
+    def feed_loaded(self) -> str | None:
+        """fetched_at of the synced feed data in use ("" if it carries none); None when no feed data is loaded."""
+        d = getattr(self._remote, "data", None) if self._remote is not None else None
+        return None if d is None else (d.fetched_at or "")
+
     @property
     def kev(self) -> set[str]:
         self._maybe_refresh(); return self._kev
