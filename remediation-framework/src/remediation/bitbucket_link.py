@@ -2,7 +2,7 @@
 repositories, connect them in one click, and create a new repository from a generated scaffold. Mirrors gitlab_link.py.
 
 Bitbucket Cloud (bitbucket.org) only: the host is fixed. Bitbucket Server / Data Center is a different product with its own
-OAuth, so it stays on the manual connection form.
+OAuth, and the manual connection form is pinned to bitbucket.org too, so it is not supported yet.
 
 The OAuth token pair is the person's, not Arachne's. Access tokens last 2 hours, so the pair {token, refresh, exp} is stored
 WRITE-ONLY in the secret store under `remediation/tenants/<tenant>/scm/bitbucket-oauth-<hash of the account id>` and refreshed
@@ -70,8 +70,12 @@ def valid_full_name(name) -> bool:
     return isinstance(name, str) and bool(FULL_NAME.match(name))
 
 
+_WS = re.compile(r"[A-Za-z0-9](?:[A-Za-z0-9._-]{0,98}[A-Za-z0-9])?\Z")
+
+
 def valid_workspace(ws) -> bool:
-    return isinstance(ws, str) and bool(re.fullmatch(_SEG, ws)) and ws not in (".", "..")
+    """A workspace slug: letters, digits, '.', '_' and '-', starting and ending with a letter or digit, never '..'."""
+    return isinstance(ws, str) and bool(_WS.match(ws)) and ".." not in ws
 
 
 # ---------------------------------------------------------------- configuration (the OAuth consumer's key and secret)
@@ -316,13 +320,16 @@ def publish(bb: BitbucketUser, files: dict[str, str], repo_name: str, private: b
                            "nothing was created or changed.", 409, "repo_name")
     r = bb.request("GET", base)
     if r.status_code == 200: raise taken
+    if r.status_code == 403: raise taken                  # a repository with that name exists that this sign-in cannot see
     if r.status_code != 404:
         raise BitbucketError("bitbucket_error", f"Bitbucket could not check the name ({r.status_code}).", 502)
     r = bb.request("POST", base, json_body={"scm": "git", "is_private": bool(private), "name": name})
     if r.status_code == 400 and "already exists" in r.text.lower(): raise taken
     if r.status_code in (403, 404):
-        raise BitbucketError("bitbucket_forbidden", "Bitbucket did not allow creating a repository there. You need permission "
-                             "to create repositories in the workspace.", 403)
+        raise BitbucketError("bitbucket_forbidden", "Bitbucket did not allow creating a repository there. You need permission to create "
+                             "repositories in the workspace, and Arachne's Bitbucket consumer needs the Repositories: Admin "
+                             "permission. Ask your operator to tick Admin on the consumer, then Disconnect Bitbucket and "
+                             "Continue with Bitbucket again so the new permission is granted.", 403)
     if r.status_code not in (200, 201):
         raise BitbucketError("bitbucket_error", f"Bitbucket refused to create the repository ({r.status_code}).", 502)
     made = bb.json(r)
