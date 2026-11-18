@@ -42,7 +42,7 @@ MAX_CONNECT = 20
 MAX_PAGES = 5                                     # workspaces are followed through `next` at most this many pages
 _SEG = r"[A-Za-z0-9._-]{1,100}"
 _ALLOW = {
-    "GET": [r"/user", r"/workspaces", rf"/repositories/{_SEG}", rf"/repositories/{_SEG}/{_SEG}"],
+    "GET": [r"/user", r"/user/workspaces", rf"/repositories/{_SEG}", rf"/repositories/{_SEG}/{_SEG}"],
     "POST": [rf"/repositories/{_SEG}/{_SEG}", rf"/repositories/{_SEG}/{_SEG}/src"],
 }
 _ALLOW = {m: [re.compile(p + r"\Z") for p in ps] for m, ps in _ALLOW.items()}
@@ -204,7 +204,7 @@ class BitbucketUser(T.ExpiringLinkClient):
 
     def workspaces(self) -> list[dict]:
         """The workspaces the person is a member of, following `next` (api.bitbucket.org only): [{slug, name}]."""
-        out, route, params = [], "/workspaces", {"role": "member", "pagelen": 100}
+        out, route, params = [], "/user/workspaces", {"pagelen": 100}   # Bitbucket removed /workspaces; this lists the caller's own
         for i in range(MAX_PAGES):
             r = self.request("GET", route, params=params)
             if r.status_code != 200:
@@ -213,9 +213,11 @@ class BitbucketUser(T.ExpiringLinkClient):
             d = self.json(r)
             rows = d.get("values") if isinstance(d, dict) else None
             if not isinstance(rows, list): raise BitbucketError("bitbucket_bad_response", "Bitbucket sent an unexpected answer.", 502)
-            out += [{"slug": w["slug"], "name": str(w.get("name") or w["slug"])[:100]} for w in rows
-                    if isinstance(w, dict) and valid_workspace(w.get("slug"))]
-            nxt = self.next_page(d, "/workspaces")
+            for w in rows:       # rows are workspaces, or wrappers {"workspace": {...}} (the shape differs between API versions)
+                w = w.get("workspace") if isinstance(w, dict) and isinstance(w.get("workspace"), dict) else w
+                if isinstance(w, dict) and valid_workspace(w.get("slug")):
+                    out.append({"slug": w["slug"], "name": str(w.get("name") or w["slug"])[:100]})
+            nxt = self.next_page(d, "/user/workspaces")
             if not nxt: break
             route, params = nxt
         return out
