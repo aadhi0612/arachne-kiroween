@@ -61,6 +61,18 @@ the built-in advisory set" means no feed has been published yet.</p>
   <li>Client tries to "sign in" and fails: it is attempting OAuth discovery. Configure the PAT header instead.</li>
 </ol>
 
+<h3 id="bitbucket-signin">Continue with Bitbucket does not work</h3>
+<ul>
+  <li><strong>"Bitbucket sign-in is not configured yet"</strong>: the deployment has no Bitbucket OAuth consumer. Connect by URL instead, or see <a href="/docs/quickstart/#bitbucket-oauth-app">Operators: the Bitbucket OAuth consumer</a>.</li>
+  <li><strong>"Your Bitbucket link expired"</strong>: the sign-in page is valid for 10 minutes and only in the browser that started it. Close the window and press <em>Continue with Bitbucket</em> again.</li>
+  <li><strong>"Your Bitbucket sign-in expired"</strong>: Bitbucket tokens last 2 hours and Arachne renews them on the server; if Bitbucket refuses the renewal (you removed Arachne under Personal settings, OAuth, Authorized apps, or the consumer was changed) press <em>Continue with Bitbucket</em> to reconnect.</li>
+  <li><strong>My Bitbucket Server or Data Center is not offered</strong>: only Bitbucket Cloud (bitbucket.org) is supported.</li>
+  <li><strong>The workspace list is empty or my repository is missing</strong>: Arachne lists the workspaces and repositories your Bitbucket account is a member of. Pick the right workspace, or use <em>Enter a URL instead</em> for a public repository.</li>
+  <li><strong>Creating a repository is refused</strong>: you need permission to create repositories in the workspace. If Bitbucket still refuses, the operator's consumer may need a wider Repositories permission.</li>
+  <li><strong>I disconnected Bitbucket but Arachne still shows under my authorized apps</strong>: expected. Bitbucket Cloud has no way for Arachne to revoke access, so remove it under Personal settings, OAuth, Authorized apps for a hard revoke.</li>
+  <li><strong>A private repository connected but cannot be scanned</strong>: expected. Scanning and fixing private repositories is not supported yet. Its saved token is a copy of your sign-in token, which Arachne renews only while you use the Bitbucket panel.</li>
+</ul>
+
 <h3 id="gitlab-signin">Continue with GitLab does not work</h3>
 <ul>
   <li><strong>"GitLab sign-in is not configured yet"</strong>: the deployment has no GitLab OAuth application. Connect by URL instead, or see <a href="/docs/quickstart/#gitlab-oauth-app">Operators: the GitLab OAuth application</a>.</li>

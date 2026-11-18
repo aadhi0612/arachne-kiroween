@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="theme-color" content="#eef7f6">
 <meta name="color-scheme" content="light dark">
-<meta name="arachne-version" content="b080c856d9">
+<meta name="arachne-version" content="63161a8858">
 <title>Arachne — Work mode</title>
 <script id="theme-init">(function(){var d=document.documentElement,K='arachne-theme',E='arachne-themechange',m=window.matchMedia?window.matchMedia('(prefers-color-scheme: dark)'):null;function g(k){try{return localStorage.getItem(k)}catch(e){return null}}function s(k,v){try{localStorage.setItem(k,v)}catch(e){}}function ok(v){return v==='light'||v==='dark'}var t=g(K);if(!ok(t)){t=g('arachne-docs-theme');if(ok(t))s(K,t);else t=null}if(t)d.setAttribute('data-theme',t);function dark(){var a=d.getAttribute('data-theme');return a?a==='dark':!!(m&&m.matches)}function paint(){var on=dark(),i,b=document.querySelectorAll('[data-theme-toggle]'),c=document.querySelector('meta[name=theme-color]');d.setAttribute('data-scheme',on?'dark':'light');for(i=0;i<b.length;i++)b[i].setAttribute('aria-pressed',on?'true':'false');if(c)c.setAttribute('content',on?'#0a1819':'#eef7f6')}function apply(v,save){if(ok(v))d.setAttribute('data-theme',v);else d.removeAttribute('data-theme');if(save&&ok(v))s(K,v);paint();try{window.dispatchEvent(new CustomEvent(E,{detail:{theme:dark()?'dark':'light'}}))}catch(e){}}window.arachneTheme={isDark:dark,set:function(v){apply(v,true)},toggle:function(){apply(dark()?'light':'dark',true)}};if(m){var f=function(){if(!d.getAttribute('data-theme'))apply(null)};if(m.addEventListener)m.addEventListener('change',f);else if(m.addListener)m.addListener(f)}window.addEventListener('storage',function(e){if(e.key===K&&ok(e.newValue))apply(e.newValue)});document.addEventListener('click',function(e){var x=e.target&&e.target.closest?e.target.closest('[data-theme-toggle]'):null;if(x){e.preventDefault();window.arachneTheme.toggle()}});document.addEventListener('DOMContentLoaded',paint);paint()})();</script>
 <link rel="stylesheet" href="/static/app.css?v=3ecd0b91a4">
@@ -516,7 +516,7 @@ const PROVIDERS = [
     steps: ['Project → Settings → Access tokens → Add new token (a project access token).',
       'Role: Developer (or higher). Scope: api — merge requests need the API; write_repository alone only covers git push.',
       'Set an expiry, create, and paste the token here.'] },
-  { id: 'bitbucket', name: 'Bitbucket', desc: 'Bitbucket Cloud (bitbucket.org)', label: 'Repository', ph: 'workspace/repo or https://bitbucket.org/workspace/repo',
+  { id: 'bitbucket', name: 'Bitbucket', desc: 'Bitbucket Cloud one-click (bitbucket.org)', label: 'Repository', ph: 'workspace/repo or https://bitbucket.org/workspace/repo',
     hint: 'workspace/repo, or paste the repository URL.', beta: true,
     steps: ['Repository → Repository settings → Security → Access tokens → Create repository access token.',
       'Scopes: Repositories — Write (repository:write) and Pull requests — Write (pullrequest:write).',
@@ -837,6 +837,156 @@ function gitlabPanel({ refreshList, setManual }) {
   render();
   return out;
 }
+// ---- "Continue with Bitbucket" (Bitbucket Cloud, bitbucket.org only): the same one-click experience as GitLab above, plus a
+// workspace picker (Bitbucket lists repositories per workspace). The token pair stays on the server (refreshed there every
+// 2 hours); this page only ever sees repository names. Bitbucket Server and Data Center are not supported.
+const BB = { status: null, spaces: null };
+async function bbStatus(force) { if (force || !BB.status) BB.status = await api('/v1/scm/bitbucket/status'); return BB.status; }
+async function bbSpaces(force) { if (force || !BB.spaces) BB.spaces = (await api('/v1/scm/bitbucket/owners')).owners; return BB.spaces; }
+const BB_WHY = { not_configured: 'Bitbucket sign-in is not configured yet.', denied: 'Bitbucket sign-in was cancelled. Nothing was changed.',
+  invalid_state: 'That Bitbucket sign-in expired. Start again.', exchange_failed: 'Bitbucket did not complete the sign-in. Try again.',
+  rate_limited: 'Too many attempts. Wait a few minutes and try again.' };
+function continueWithBitbucket(onResult) {
+  const popup = window.open('/auth/bitbucket/start?mode=popup', 'arachne-bitbucket', 'popup=yes,width=640,height=780');
+  if (!popup) { location.assign('/auth/bitbucket/start?mode=redirect'); return; }   // popup blocked: same tab, back to /app#connect
+  let poll = 0;
+  const finish = (ok, reason) => { window.removeEventListener('message', onMsg); clearInterval(poll); onResult(ok, reason); };
+  const onMsg = ev => {
+    if (ev.origin !== location.origin || !ev.data || ev.data.type !== 'arachne-bitbucket') return;
+    finish(!!ev.data.ok, String(ev.data.reason || ''));
+  };
+  window.addEventListener('message', onMsg);
+  poll = setInterval(() => { if (popup.closed) finish(null, 'closed'); }, 700);
+}
+const BB_RELINK = new Set(['bitbucket_reauth', 'bitbucket_not_linked']);
+const BB_REVOKE_NOTE = 'Bitbucket Cloud has no way to revoke access from outside, so for a hard revoke also remove Arachne under Bitbucket personal settings, OAuth, Authorized apps.';
+function bitbucketSignInButton(onDone, say) {
+  return actBtn('Continue with Bitbucket', 'primary gh-btn', async () => {
+    await new Promise(res => continueWithBitbucket(async (ok, reason) => {
+      try {
+        const st = await bbStatus(true);
+        if (ok === false && say) { say.className = 'formmsg err'; say.textContent = BB_WHY[reason] || 'Bitbucket sign-in did not finish.'; }
+        else if (st.linked) { BB.spaces = null; await onDone(); }
+      } catch (e) { if (say) { say.className = 'formmsg err'; say.textContent = ghText(e); } }
+      res();
+    }));
+  });
+}
+function bitbucketPanel({ refreshList, setManual }) {
+  const node = h('div', { class: 'gh bb' }, h('div', { class: 'loading' }, h('i'), 'Loading'));
+  const say = h('p', { class: 'formmsg', role: 'status' }, '');
+  let override = false, manualOk = false, selected = new Set(), q = '', page = 1, repos = [], more = false, ticket = 0, timer = 0, ws = '';
+  const out = { node, manualVisible: () => manualOk };
+  const setM = v => { manualOk = v; setManual(v); };
+  if (new URLSearchParams(location.search).get('bitbucket') === 'ok') {
+    notify('Bitbucket connected.', { kind: 'info' }); history.replaceState(null, '', location.pathname + location.hash);
+  }
+  function relink(e) {
+    if (e instanceof ApiError && BB_RELINK.has(e.body.error)) {
+      if (BB.status) { BB.status.linked = false; BB.status.expired = e.body.error === 'bitbucket_reauth'; }
+      render().then(() => { say.className = 'formmsg err'; say.textContent = ghText(e); });
+      return true;
+    }
+    return false;
+  }
+  const manualLink = h('button', { class: 'linkbtn', type: 'button', onclick: () => { override = true; render(); } }, 'Enter a URL instead');
+  async function render() {
+    let st;
+    try { st = await bbStatus(); } catch (e) { node.replaceChildren(h('p', { class: 'hint' }, 'Bitbucket sign-in is unavailable right now. Enter a repository URL instead.')); setM(true); return; }
+    say.textContent = '';
+    if (!st.configured) {
+      node.replaceChildren(h('div', { class: 'limits', role: 'note' }, h('b', {}, 'Bitbucket sign-in is not configured yet'),
+        'You can still connect a Bitbucket repository with its URL below.'));
+      setM(true); return;
+    }
+    if (override) {
+      node.replaceChildren(h('button', { class: 'linkbtn', type: 'button', onclick: () => { override = false; render(); } }, 'Choose from your Bitbucket repositories instead'));
+      setM(true); return;
+    }
+    setM(false);
+    if (!st.linked) {
+      node.replaceChildren(
+        st.expired ? h('div', { class: 'limits', role: 'note' }, h('b', {}, 'Your Bitbucket sign-in expired'), 'Bitbucket no longer accepts the saved sign-in. Reconnect to keep using your repositories here.') : '',
+        h('p', { class: 'hint' }, 'Sign in with Bitbucket, then pick the repositories to connect. Bitbucket Cloud only (bitbucket.org): Bitbucket Server and Data Center are not supported. Arachne keeps the token on the server, never in your browser, and asks for the access your Arachne consumer in Bitbucket was set up with.'),
+        h('div', { class: 'row' }, bitbucketSignInButton(render, say), manualLink), say);
+      return;
+    }
+    let spaces;
+    try { spaces = await bbSpaces(); } catch (e) { if (!relink(e)) { node.replaceChildren(h('p', { class: 'hint' }, ghText(e)), h('div', { class: 'row' }, manualLink)); } return; }
+    if (!spaces.some(s => s.login === ws)) ws = spaces.length ? spaces[0].login : '';
+    const wsSel = h('select', { id: 'bb-ws', 'aria-label': 'Workspace' }, spaces.map(s => h('option', { value: s.login }, s.name || s.login)));
+    wsSel.value = ws;
+    wsSel.addEventListener('change', () => { ws = wsSel.value; selected = new Set(); q = ''; search.value = ''; page = 1; load(); });
+    const search = h('input', { type: 'search', placeholder: 'Search this workspace', 'aria-label': 'Search your Bitbucket repositories', autocomplete: 'off', spellcheck: 'false', value: q });
+    search.addEventListener('input', () => { clearTimeout(timer); timer = setTimeout(() => { q = search.value.trim(); page = 1; load(); }, 300); });
+    const list = h('ul', { class: 'repos ghlist', 'aria-label': 'Your Bitbucket repositories' });
+    const moreBtn = actBtn('Load more', 'sm', async () => { page += 1; await load(true); });
+    const connectBtn = actBtn('Connect selected', 'primary', async () => {
+      if (!selected.size) return;
+      say.className = 'formmsg'; say.textContent = 'Connecting…';
+      try {
+        const res = await api('/v1/scm/bitbucket/connect', { method: 'POST', body: JSON.stringify({ repos: [...selected] }) });
+        const bad = res.results.filter(x => !x.ok);
+        if (res.connected) notify(`Connected ${res.connected} ${res.connected === 1 ? 'repository' : 'repositories'}.`, { kind: 'info' });
+        selected = new Set(bad.map(x => x.full_name).filter(n => repos.some(r => r.full_name === n)));
+        say.className = bad.length ? 'formmsg err' : 'formmsg ok';
+        say.textContent = bad.length ? bad.map(x => `${x.full_name}: ${x.detail}`).join(' ') : `Connected ${res.connected}.`;
+        page = 1; await load(); await refreshList();
+      } catch (e) {
+        if (isQuota(e)) { say.textContent = ''; showQuotaModal(e.body); return; }
+        if (!relink(e)) { say.className = 'formmsg err'; say.textContent = ghText(e); }
+      }
+    });
+    const count = h('span', { class: 'hint' }, '');
+    const privNote = h('div', { class: 'limits', role: 'note' }, h('b', {}, 'Private repositories'),
+      'You can connect them, but scanning and automatic fix jobs support public repositories only for now.');
+    const dis = actBtn('Disconnect Bitbucket', 'sm danger', async () => {
+      try {
+        await api('/v1/scm/bitbucket', { method: 'DELETE' }); await bbStatus(true); BB.spaces = null;
+        notify('Bitbucket disconnected here. ' + BB_REVOKE_NOTE, { kind: 'info' });
+        await render();
+      }
+      catch (e) { say.className = 'formmsg err'; say.textContent = ghText(e); }
+    });
+    function row(r) {
+      const cb = h('input', { type: 'checkbox', disabled: r.connected, checked: selected.has(r.full_name) && !r.connected, 'aria-label': `Select ${r.full_name}` });
+      cb.addEventListener('change', () => { if (cb.checked) selected.add(r.full_name); else selected.delete(r.full_name); sync(); });
+      const meta = [r.default_branch ? 'branch ' + r.default_branch : '', r.pushed_at ? 'updated ' + new Date(r.pushed_at).toLocaleDateString() : ''].filter(Boolean).join(' · ');
+      return h('li', { class: 'repo ghrepo' + (r.connected ? ' done' : ''), 'data-repo': r.full_name },
+        h('label', { class: 'ghrow' }, cb,
+          h('span', { class: 'nm' }, h('b', {}, r.full_name), h('span', {}, meta)),
+          h('span', { class: 'badges' }, r.visibility === 'private' ? pill('vis-private', 'Private') : pill('vis-public', 'Public'),
+            r.language ? pill('prov-badge', r.language) : '', r.connected ? pill('pr-on', 'Connected') : '')));
+    }
+    function sync() {
+      connectBtn.disabled = !selected.size;
+      count.textContent = selected.size ? `${selected.size} selected` : '';
+      privNote.hidden = !repos.some(r => r.visibility === 'private');
+    }
+    async function load(append) {
+      const t = ++ticket;
+      if (!ws) { repos = []; list.replaceChildren(h('li', { class: 'hint' }, 'Choose a workspace to list its repositories. This Bitbucket account has no workspace yet.')); moreBtn.hidden = true; sync(); return; }
+      if (!append) list.replaceChildren(h('li', { class: 'loading' }, h('i'), 'Loading'));
+      try {
+        const res = await api(`/v1/scm/bitbucket/repos?workspace=${encodeURIComponent(ws)}&page=${page}&per_page=30&q=${encodeURIComponent(q)}`);
+        if (t !== ticket) return;
+        repos = append ? repos.concat(res.repos) : res.repos; more = res.has_more;
+        const rows = repos.map(row);
+        list.replaceChildren(...(rows.length ? rows : [h('li', { class: 'hint' }, q ? 'No repository matches that search.' : 'No repositories found in this workspace.')]));
+        moreBtn.hidden = !more;
+        sync();
+      } catch (e) { if (t === ticket && !relink(e)) list.replaceChildren(h('li', { class: 'hint' }, ghText(e))); }
+    }
+    node.replaceChildren(
+      h('div', { class: 'ghbar' }, h('span', { class: 'hint' }, 'Signed in to Bitbucket as ', h('b', {}, st.login || 'you')), dis),
+      privNote, h('div', { class: 'field' }, h('label', { for: 'bb-ws' }, 'Workspace'), wsSel), search, list, h('div', { class: 'row' }, moreBtn),
+      h('div', { class: 'row' }, connectBtn, count, manualLink), say);
+    connectBtn.disabled = true; moreBtn.hidden = true;
+    await load();
+  }
+  render();
+  return out;
+}
 function vulnPanel(vc) {
   const rows = (vc && vc.packages) || [];
   const head = h('div', { class: 'vc-h' }, h('b', {}, 'Vulnerability check'),
@@ -988,17 +1138,86 @@ function gitlabPublishPanel(getSent, getProject) {
   render();
   return node;
 }
-// "Create it on": GitHub or GitLab for the generated project.
+// "Create Bitbucket repository": a workspace the person belongs to (Bitbucket has no default one); same flow as GitLab's above.
+function bitbucketPublishPanel(getSent, getProject) {
+  const node = h('div', { class: 'pub' });
+  async function render() {
+    let st;
+    try { st = await bbStatus(); } catch (_) { node.replaceChildren(); return; }
+    const title = h('b', {}, 'Create a Bitbucket repository');
+    if (!st.configured) { node.replaceChildren(title, h('p', { class: 'hint' }, 'Bitbucket sign-in is not configured yet, so Arachne cannot create the repository. Download the .zip instead.')); return; }
+    const say = h('p', { class: 'formmsg', role: 'status' }, '');
+    if (!st.linked) {
+      node.replaceChildren(title, st.expired ? h('p', { class: 'hint' }, 'Your Bitbucket sign-in expired. Reconnect to create this repository.') : h('p', { class: 'hint' }, 'Sign in with Bitbucket (Cloud) to create this project as a new repository in one of your workspaces.'),
+        h('div', { class: 'row' }, bitbucketSignInButton(render, say)), say);
+      return;
+    }
+    const name = h('input', { id: 'bbpub-name', value: getProject(), maxlength: '100', autocomplete: 'off', spellcheck: 'false', 'aria-describedby': 'bbpub-err' });
+    const err = h('p', { class: 'ferr', id: 'bbpub-err', role: 'alert' }, '');
+    const owner = h('select', { id: 'bbpub-owner', 'aria-label': 'Workspace' }, h('option', { value: '' }, 'Loading…'));
+    guarded(async () => {
+      const o = await bbSpaces();
+      owner.replaceChildren(...(o.length ? o.map(x => h('option', { value: x.login }, x.name || x.login)) : [h('option', { value: '' }, 'No workspace found')]));
+    });
+    const priv = h('input', { type: 'radio', name: 'bbpub-vis', value: 'private', checked: true }), pubr = h('input', { type: 'radio', name: 'bbpub-vis', value: 'public' });
+    const result = h('div', { class: 'pub-res', hidden: true });
+    const create = actBtn('Create Bitbucket repository', 'primary', async () => {
+      err.textContent = ''; name.removeAttribute('aria-invalid'); say.className = 'formmsg';
+      if (!owner.value) { say.className = 'formmsg err'; say.textContent = 'Choose a workspace first.'; return; }
+      say.textContent = 'Creating the repository…';
+      try {
+        const res = await api('/v1/scaffold/publish', { method: 'POST', body: JSON.stringify({ ...getSent(), provider: 'bitbucket', repo_name: name.value.trim(), private: priv.checked, owner: owner.value }) });
+        say.textContent = ''; showResult(res.repo);
+      } catch (e) {
+        say.textContent = '';
+        if (e instanceof ApiError && BB_RELINK.has(e.body.error)) { BB.status.linked = false; BB.status.expired = e.body.error === 'bitbucket_reauth'; await render(); return; }
+        if (e instanceof ApiError && e.body.field === 'repo_name') { err.textContent = ghText(e); name.setAttribute('aria-invalid', 'true'); name.focus(); return; }
+        if (isQuota(e)) { showQuotaModal(e.body); return; }
+        say.className = 'formmsg err'; say.textContent = ghText(e);
+      }
+    });
+    function showResult(repo) {
+      const made = h('p', { class: 'formmsg ok' }, 'Created ', h('a', { href: repo.html_url, target: '_blank', rel: 'noopener' }, repo.full_name), ` (${repo.visibility}) with the generated files in one commit.`);
+      const rsay = h('p', { class: 'formmsg', role: 'status' }, '');
+      const acts = h('div', { class: 'row' });
+      const conn = actBtn('Connect it', 'primary', async () => {
+        try {
+          const res = await api('/v1/scm/bitbucket/connect', { method: 'POST', body: JSON.stringify({ repos: [repo.full_name] }) });
+          const r0 = res.results[0];
+          if (!r0.ok) { rsay.className = 'formmsg err'; rsay.textContent = r0.detail; return; }
+          notify(`Connected ${repo.full_name}.`, { kind: 'info' }); conn.hidden = true;
+          const c = r0.connection;
+          if (c.fix_jobs) { acts.append(h('button', { class: 'btn primary', type: 'button', onclick: () => go('findings_project', { id: c.id, name: c.name, repo: c.repo }) }, 'Scan it')); rsay.textContent = ''; }
+          else { rsay.className = 'formmsg'; rsay.textContent = 'Connected. Scanning and fixing private repositories is not supported yet.'; }
+        } catch (e) { if (isQuota(e)) { showQuotaModal(e.body); return; } rsay.className = 'formmsg err'; rsay.textContent = ghText(e); }
+      });
+      acts.append(conn);
+      result.replaceChildren(made, acts, rsay); result.hidden = false; create.hidden = true;
+    }
+    node.replaceChildren(title,
+      h('p', { class: 'hint' }, `Creates a new repository on Bitbucket Cloud as ${st.login || 'you'} and pushes these files in a single commit. It never overwrites or deletes anything: if the name is taken, nothing is created. Use letters, numbers, hyphens and underscores in the name.`),
+      h('div', { class: 'scf-cols' },
+        h('div', { class: 'field' }, h('label', { for: 'bbpub-name' }, 'Repository name'), name, err),
+        h('div', { class: 'field' }, h('label', { for: 'bbpub-owner' }, 'Workspace'), owner)),
+      h('div', { class: 'access', role: 'radiogroup', 'aria-label': 'Visibility' },
+        h('label', { class: 'check' }, priv, 'Private (only you and people you invite)'), h('label', { class: 'check' }, pubr, 'Public (anyone can see it; Arachne can scan it)')),
+      h('div', { class: 'row' }, create), say, result);
+  }
+  render();
+  return node;
+}
+// "Create it on": GitHub, GitLab or Bitbucket for the generated project.
 function publishChooser(getSent, getProject) {
-  const ghp = publishPanel(getSent, getProject), glp = gitlabPublishPanel(getSent, getProject);
-  glp.hidden = true;
+  const ghp = publishPanel(getSent, getProject), glp = gitlabPublishPanel(getSent, getProject), bbp = bitbucketPublishPanel(getSent, getProject);
+  glp.hidden = true; bbp.hidden = true;
   const ghR = h('input', { type: 'radio', name: 'pub-prov', value: 'github', checked: true }), glR = h('input', { type: 'radio', name: 'pub-prov', value: 'gitlab' });
-  const show = id => { ghp.hidden = id !== 'github'; glp.hidden = id !== 'gitlab'; };
-  ghR.addEventListener('change', () => show('github')); glR.addEventListener('change', () => show('gitlab'));
+  const bbR = h('input', { type: 'radio', name: 'pub-prov', value: 'bitbucket' });
+  const show = id => { ghp.hidden = id !== 'github'; glp.hidden = id !== 'gitlab'; bbp.hidden = id !== 'bitbucket'; };
+  ghR.addEventListener('change', () => show('github')); glR.addEventListener('change', () => show('gitlab')); bbR.addEventListener('change', () => show('bitbucket'));
   return h('div', { class: 'pubsel' },
     h('div', { class: 'access', role: 'radiogroup', 'aria-label': 'Create it on' }, h('b', {}, 'Create it on'),
-      h('label', { class: 'check' }, ghR, 'GitHub'), h('label', { class: 'check' }, glR, 'GitLab (gitlab.com)')),
-    ghp, glp);
+      h('label', { class: 'check' }, ghR, 'GitHub'), h('label', { class: 'check' }, glR, 'GitLab (gitlab.com)'), h('label', { class: 'check' }, bbR, 'Bitbucket Cloud')),
+    ghp, glp, bbp);
 }
 // ---- Connect, second card: start a NEW project. Language + packages -> the basic setup files (manifest pinned to safe
 // versions, README, .gitignore). Nothing is stored and nothing is pushed; the files are only shown, copied or zipped.
@@ -1088,11 +1307,12 @@ function newProjectPanel() {
       h('div', {}, h('div', { class: 'field' }, h('label', { for: 'np-pkgs' }, 'Packages'), pk, hint, err))),
     h('div', { class: 'row' }, gen), msg, out);
   return h('div', { class: 'scf' }, panel('Start a new project', h('span', { class: 'n' }, 'no repository yet'),
-    h('p', { class: 'scf-intro' }, 'Starting from scratch? Pick a language and the packages you need. Arachne writes only the basic setup: the dependency manifest with safe versions, a README and a .gitignore. No application code. Nothing is pushed anywhere unless you create a GitHub repository or GitLab project from it.'),
+    h('p', { class: 'scf-intro' }, 'Starting from scratch? Pick a language and the packages you need. Arachne writes only the basic setup: the dependency manifest with safe versions, a README and a .gitignore. No application code. Nothing is pushed anywhere unless you create a GitHub repository, GitLab project or Bitbucket repository from it.'),
     form));
 }
 VIEWS.connect = async function renderConnect() {
   const fromGitlab = new URLSearchParams(location.search).get('gitlab') === 'ok';   // same-tab sign-in just finished
+  const fromBitbucket = new URLSearchParams(location.search).get('bitbucket') === 'ok';
   let prov = 'github', access = 'public';
   const repo = h('input', { id: 'c-repo', autocomplete: 'off', autocapitalize: 'off', spellcheck: 'false', 'aria-describedby': 'c-repo-hint c-repo-err' });
   const repoLabel = h('label', { for: 'c-repo' }, '');
@@ -1139,7 +1359,7 @@ VIEWS.connect = async function renderConnect() {
     prov = id; const p = PROV[id];
     for (const c of provCards) { const on = c.dataset.provider === id; c.classList.toggle('on', on); c.querySelector('input').checked = on; }
     repoLabel.textContent = p.label; repo.placeholder = p.ph; repoHint.textContent = p.hint;
-    gh.node.hidden = id !== 'github'; gl.node.hidden = id !== 'gitlab'; syncManual();
+    gh.node.hidden = id !== 'github'; gl.node.hidden = id !== 'gitlab'; bb.node.hidden = id !== 'bitbucket'; syncManual();
     shRow.hidden = id !== 'gitlab'; if (id !== 'gitlab') { selfHosted.checked = false; hostField.hidden = true; }
     const tokenOk = id !== 'git';
     accCards[1].hidden = !tokenOk; if (!tokenOk && access === 'token') setAccess('public');
@@ -1188,11 +1408,12 @@ VIEWS.connect = async function renderConnect() {
   });
   const gh = githubPanel({ refreshList: () => paintList(), setManual: () => syncManual() });
   const gl = gitlabPanel({ refreshList: () => paintList(), setManual: () => syncManual() });
-  const syncManual = () => { manual.hidden = (prov === 'github' && !gh.manualVisible()) || (prov === 'gitlab' && !gl.manualVisible()); };
+  const bb = bitbucketPanel({ refreshList: () => paintList(), setManual: () => syncManual() });
+  const syncManual = () => { manual.hidden = (prov === 'github' && !gh.manualVisible()) || (prov === 'gitlab' && !gl.manualVisible()) || (prov === 'bitbucket' && !bb.manualVisible()); };
   const manual = h('div', { class: 'manual' });
   const form = h('form', { novalidate: true, onsubmit: e => { e.preventDefault(); btn.click(); } },
     h('fieldset', { class: 'cstep' }, h('legend', {}, h('i', {}, '01'), 'Source control'), h('div', { class: 'provs', role: 'radiogroup', 'aria-label': 'Source control provider' }, provCards)),
-    gh.node, gl.node, manual);
+    gh.node, gl.node, bb.node, manual);
   manual.append(
     h('fieldset', { class: 'cstep' }, h('legend', {}, h('i', {}, '02'), 'Repository'),
       h('div', { class: 'field' }, repoLabel, repo, repoHint, repoErr), shRow, hostField,
@@ -1202,7 +1423,7 @@ VIEWS.connect = async function renderConnect() {
         'Connect with a token to open PRs; scanning and automatic fix jobs currently support public repositories only.'),
       h('div', { class: 'access', role: 'radiogroup', 'aria-label': 'Access' }, accCards), tokBox),
     h('div', { class: 'row' }, btn), msg);
-  setProv(fromGitlab ? 'gitlab' : 'github');
+  setProv(fromGitlab ? 'gitlab' : fromBitbucket ? 'bitbucket' : 'github');
 
   const list = h('div', {}, h('div', { class: 'loading' }, h('i'), 'Loading'));
   async function paintList() {

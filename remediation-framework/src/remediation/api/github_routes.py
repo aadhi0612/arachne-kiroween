@@ -299,7 +299,7 @@ def github_router(svc, browser, public_url: str, *, limiter: RateLimiter | None 
         provider = data.get("provider", "github")
         if provider != "github":
             handler = (publishers or {}).get(provider) if isinstance(provider, str) else None
-            if handler is None: return _err("invalid_provider", "'provider' must be github or gitlab.", field="provider")
+            if handler is None: return _err("invalid_provider", "'provider' must be github, gitlab or bitbucket.", field="provider")
             return await handler(p, data)
         priv = data.get("private", True)
         owner = data.get("owner")
