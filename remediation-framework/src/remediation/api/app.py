@@ -13,6 +13,7 @@ from .auth_routes import BrowserAuth, auth_router
 from .billing_routes import billing_router
 from .scaffold_routes import scaffold_router
 from .scm_routes import scm_router
+from .threats_routes import threats_router
 from .github_routes import github_router
 from .gitlab_routes import gitlab_router
 from .token_routes import token_router
@@ -127,6 +128,7 @@ def create_app(svc: Service, validator: TokenValidator, resource: str, secrets, 
         publishers: dict = {}                       # provider -> publish handler for POST /v1/scaffold/publish
         app.include_router(github_router(svc, browser_auth, resource, publishers=publishers))
         app.include_router(gitlab_router(svc, browser_auth, resource, publishers=publishers))
+    app.include_router(threats_router(lambda: getattr(svc, "vulns", None)))   # public, no auth: landing "Threat news"
     app.include_router(usage_router(authenticate))
     app.include_router(scaffold_router(authenticate, svc))
     from ..billing import NullProvider

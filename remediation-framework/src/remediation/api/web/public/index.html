@@ -8,7 +8,7 @@
 <meta name="theme-color" content="#eef7f6">
 <meta name="color-scheme" content="light dark">
 <script id="theme-init">(function(){var d=document.documentElement,K='arachne-theme',E='arachne-themechange',m=window.matchMedia?window.matchMedia('(prefers-color-scheme: dark)'):null;function g(k){try{return localStorage.getItem(k)}catch(e){return null}}function s(k,v){try{localStorage.setItem(k,v)}catch(e){}}function ok(v){return v==='light'||v==='dark'}var t=g(K);if(!ok(t)){t=g('arachne-docs-theme');if(ok(t))s(K,t);else t=null}if(t)d.setAttribute('data-theme',t);function dark(){var a=d.getAttribute('data-theme');return a?a==='dark':!!(m&&m.matches)}function paint(){var on=dark(),i,b=document.querySelectorAll('[data-theme-toggle]'),c=document.querySelector('meta[name=theme-color]');d.setAttribute('data-scheme',on?'dark':'light');for(i=0;i<b.length;i++)b[i].setAttribute('aria-pressed',on?'true':'false');if(c)c.setAttribute('content',on?'#0a1819':'#eef7f6')}function apply(v,save){if(ok(v))d.setAttribute('data-theme',v);else d.removeAttribute('data-theme');if(save&&ok(v))s(K,v);paint();try{window.dispatchEvent(new CustomEvent(E,{detail:{theme:dark()?'dark':'light'}}))}catch(e){}}window.arachneTheme={isDark:dark,set:function(v){apply(v,true)},toggle:function(){apply(dark()?'light':'dark',true)}};if(m){var f=function(){if(!d.getAttribute('data-theme'))apply(null)};if(m.addEventListener)m.addEventListener('change',f);else if(m.addListener)m.addListener(f)}window.addEventListener('storage',function(e){if(e.key===K&&ok(e.newValue))apply(e.newValue)});document.addEventListener('click',function(e){var x=e.target&&e.target.closest?e.target.closest('[data-theme-toggle]'):null;if(x){e.preventDefault();window.arachneTheme.toggle()}});document.addEventListener('DOMContentLoaded',paint);paint()})();</script>
-<link rel="stylesheet" href="/static/landing.css?v=15ecee3d0b">
+<link rel="stylesheet" href="/static/landing.css?v=c78e537d4f">
 <script type="importmap">
 { "imports": {
   "three": "/static/vendor/three/three.module.min.js?v=08fd7545d1",
@@ -59,6 +59,7 @@
     <a class="brandmark" href="#top"><span class="glyph" aria-hidden="true"></span><b>ARACHNE</b><span class="sep">/</span><span class="sub">VULNERABILITY REMEDIATION PLATFORM</span></a>
     <nav class="hud-nav">
       <a href="#how">How it works</a>
+      <a href="#threats">Threats</a>
       <a href="#pricing">Pricing</a>
       <a href="/docs/">Docs</a>
       <button type="button" class="theme-toggle" data-theme-toggle aria-pressed="false" aria-label="Dark mode" title="Dark mode"><svg class="ico-moon" viewBox="0 0 24 24" aria-hidden="true"><path d="M20.5 14.2A8.5 8.5 0 1 1 9.8 3.5a7 7 0 0 0 10.7 10.7z"/></svg><svg class="ico-sun" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="4.2"/><path d="M12 2.5v2.2M12 19.3v2.2M4.6 4.6l1.6 1.6M17.8 17.8l1.6 1.6M2.5 12h2.2M19.3 12h2.2M4.6 19.4l1.6-1.6M17.8 6.2l1.6-1.6"/></svg><span class="theme-txt">Dark</span></button>
@@ -202,8 +203,63 @@
     </ol>
   </section>
 
+  <section class="scene threats" id="threats" aria-labelledby="threats-h">
+    <div class="sec-k">02 &middot; THREAT NEWS</div>
+    <h2 id="threats-h">Attackers do not wait for your next sprint</h2>
+    <p class="th-lead">Open-source dependencies are a well-documented route into large organisations. The figures below are read live from the advisory data Arachne itself syncs every day.</p>
+
+    <div class="th-strip" id="th-strip" aria-live="polite">
+      <div class="th-stat"><div class="th-num sk" id="th-total">&nbsp;</div><div class="th-lab">advisories tracked</div></div>
+      <div class="th-stat th-hot"><div class="th-num sk" id="th-kev">&nbsp;</div><div class="th-lab">known exploited (CISA KEV)</div></div>
+      <div class="th-stat"><div class="th-num sk" id="th-eco">&nbsp;</div><div class="th-lab">ecosystems</div></div>
+      <div class="th-stat"><div class="th-num sk" id="th-upd">&nbsp;</div><div class="th-lab">data last synced</div></div>
+    </div>
+    <p class="th-sub" id="th-epss" hidden></p>
+
+    <h3 class="th-h3">Latest high and critical advisories</h3>
+    <div class="th-list" id="th-list">
+      <div class="th-card sk-card" aria-hidden="true"><i class="sk"></i><i class="sk"></i><i class="sk"></i></div>
+      <div class="th-card sk-card" aria-hidden="true"><i class="sk"></i><i class="sk"></i><i class="sk"></i></div>
+      <div class="th-card sk-card" aria-hidden="true"><i class="sk"></i><i class="sk"></i><i class="sk"></i></div>
+    </div>
+    <p class="th-fallback" id="th-fallback" hidden>The live advisory list is not available right now. Arachne checks OSV, the CISA Known Exploited Vulnerabilities catalogue and EPSS every day. Sign in to see what applies to your own repositories.</p>
+
+    <h3 class="th-h3" id="news-h">In the news</h3>
+    <p class="th-sub">Well-documented incidents involving a vulnerable or tampered dependency. Each card says what a named source reported.</p>
+    <div class="th-news" id="th-news"></div>
+    <p class="th-note">Sources are linked; Arachne is not affiliated with any company named. <span id="th-verified"></span></p>
+    <script type="application/json" id="th-news-data">
+{"verified_on":"2026-11-18","items":[
+ {"year":2021,"name":"Log4Shell","component":"Apache Log4j 2 (CVE-2021-44228)",
+  "text":"A remote code execution flaw in a widely used Java logging library.",
+  "reported":"Reported by CISA and the U.S. Coast Guard: threat actors, including suspected state-sponsored groups, exploited it on unpatched, public-facing VMware Horizon and Unified Access Gateway servers. The advisory describes the affected organisations only as anonymised victims.",
+  "sources":[{"name":"CISA advisory AA22-174A","url":"https://www.cisa.gov/news-events/cybersecurity-advisories/aa22-174a"}]},
+ {"year":2024,"name":"xz-utils backdoor","component":"XZ Utils 5.6.0 and 5.6.1 (CVE-2024-3094)",
+  "text":"Malicious code was found in release tarballs of a compression library present in many Linux distributions.",
+  "reported":"Reported by Red Hat: the affected packages were only in Fedora 41 and Fedora Rawhide, and no version of Red Hat Enterprise Linux was affected. Reported by Kali Linux: Kali was affected for users who updated between 26 and 29 March 2024.",
+  "sources":[{"name":"Red Hat","url":"https://access.redhat.com/security/cve/CVE-2024-3094"},{"name":"Kali Linux","url":"https://www.kali.org/blog/about-the-xz-backdoor/"}]},
+ {"year":2018,"name":"event-stream","component":"npm package event-stream 3.3.6, via flatmap-stream",
+  "text":"A new maintainer added a malicious dependency to a popular npm package.",
+  "reported":"Reported by npm: the injected code targeted the Copay wallet. Copay confirmed the malicious code was deployed in versions 5.0.2 through 5.1.0, and BitPay advised users of those versions not to open the app.",
+  "sources":[{"name":"npm blog","url":"https://blog.npmjs.org/post/180565383195/details-about-the-event-stream-incident"}]},
+ {"year":2021,"name":"Codecov Bash Uploader","component":"Codecov Bash Uploader script",
+  "text":"A CI tool script was altered by a third party, potentially exposing credentials in customers' build environments.",
+  "reported":"Reported by Codecov: unauthorised alterations from 31 January to 1 April 2021. Reported by HashiCorp: a subset of its CI pipelines used the component, so it rotated an exposed release-signing key and found no evidence the key was misused.",
+  "sources":[{"name":"Codecov","url":"https://about.codecov.io/security-update/"},{"name":"HashiCorp","url":"https://discuss.hashicorp.com/t/hcsec-2021-12-codecov-security-event-and-hashicorp-gpg-key-exposure/23512"}]},
+ {"year":2023,"name":"MOVEit Transfer","component":"Progress MOVEit Transfer (CVE-2023-34362)",
+  "text":"A previously unknown SQL injection flaw in a file transfer product was used to steal data from internet-facing servers.",
+  "reported":"Reported by CISA and the FBI: exploited by the CL0P group. Reported by Help Net Security: British Airways, the BBC, Aer Lingus and Boots were affected through their payroll supplier Zellis, which told the BBC that data was taken from eight of its client firms.",
+  "sources":[{"name":"CISA advisory AA23-158A","url":"https://www.cisa.gov/news-events/cybersecurity-advisories/aa23-158a"},{"name":"Help Net Security","url":"https://www.helpnetsecurity.com/2023/06/06/moveit-transfer-hack-fallout/"}]},
+ {"year":2017,"name":"Equifax and Apache Struts","component":"Apache Struts (CVE-2017-5638)",
+  "text":"A known web-framework flaw stayed unpatched on a consumer dispute portal.",
+  "reported":"Alleged by the U.S. Federal Trade Commission: US-CERT alerted Equifax to the Struts flaw, Equifax failed to patch its dispute portal for months, and the 2017 breach involved more than 147 million consumers.",
+  "sources":[{"name":"FTC complaint, July 2019","url":"https://www.ftc.gov/system/files/documents/cases/172_3203_equifax_complaint_7-22-19.pdf"}]}
+]}
+    </script>
+  </section>
+
   <section class="scene" id="pricing">
-    <div class="sec-k">02 &middot; PLANS</div>
+    <div class="sec-k">03 &middot; PLANS</div>
     <h2>Plans</h2>
     <p class="mut">Hatchling is free forever. Everything else scales with how much fixing you need.</p>
     <div class="plans">
@@ -242,6 +298,68 @@
   </footer>
 </main>
 
+<script>
+/* Threat news: figures come only from GET /api/public/threats; every string is set with textContent. */
+(function(){
+  var $=function(i){return document.getElementById(i)};
+  function el(tag,cls,txt){var e=document.createElement(tag);if(cls)e.className=cls;if(txt!=null)e.textContent=txt;return e}
+  function unsk(n,t){var e=$(n);if(e){e.textContent=t;e.className=e.className.replace(/\bsk\b/,'').trim()}}
+  function ago(iso){var t=Date.parse(iso);if(!t)return null;var h=Math.max(0,Math.round((Date.now()-t)/36e5));
+    if(h<1)return '<1h ago';if(h<48)return h+'h ago';return Math.round(h/24)+'d ago'}
+  function fmt(n){try{return Number(n).toLocaleString('en-US')}catch(e){return String(n)}}
+  function card(a){
+    var c=el('article','th-card'),top=el('div','th-top'),sev=String(a.severity||'').toUpperCase();
+    top.appendChild(el('span','pill '+(sev==='CRITICAL'?'crit':'high'),sev));
+    if(a.kev)top.appendChild(el('span','pill kev','Actively exploited'));
+    c.appendChild(top);
+    var idl=el('div','th-id',a.id);
+    (a.aliases||[]).slice(0,1).forEach(function(x){idl.appendChild(el('span','th-alias',' / '+x))});
+    c.appendChild(idl);
+    c.appendChild(el('p','th-sum',a.summary||'No summary published.'));
+    var pk=(a.packages||[]).join(', ');
+    var meta=el('div','th-meta');
+    meta.appendChild(el('span','th-pkg',(pk||'unknown package')+(a.ecosystem?' ('+a.ecosystem+')':'')));
+    meta.appendChild(el('span','th-fix',a.fixed?'Fixed in '+a.fixed:'No fixed version listed'));
+    c.appendChild(meta);
+    var foot=el('div','th-foot');
+    foot.appendChild(el('span','th-hint',a.fixed?'Arachne would open a fix PR':'Arachne would flag it and track a fix'));
+    if(typeof a.epss==='number'&&a.epss>0)foot.appendChild(el('span','th-epss','EPSS '+Math.round(a.epss*100)+'%'));
+    if(a.modified)foot.appendChild(el('span','th-date',a.modified));
+    c.appendChild(foot);return c}
+  function live(d){
+    var c=d.counts||{},eco=Object.keys(c.ecosystems||{}).length;
+    unsk('th-total',fmt(c.total));unsk('th-kev',fmt(c.known_exploited));unsk('th-eco',fmt(eco));
+    var a=d.fetched_at?ago(d.fetched_at):null;
+    unsk('th-upd',a||(d.source==='bundled'?'bundled set':'daily'));
+    if(c.epss_high>0){var p=$('th-epss');p.textContent=fmt(c.epss_high)+(c.epss_high===1?' advisory has':' advisories have')+' an EPSS exploit-likelihood score of '+Math.round((c.epss_threshold||0.5)*100)+'% or more.';p.hidden=false}
+    var l=$('th-list');l.textContent='';
+    (d.latest||[]).forEach(function(a){l.appendChild(card(a))});
+    if(!l.firstChild){$('th-fallback').hidden=false}}
+  function fail(){
+    ['th-total','th-kev','th-eco','th-upd'].forEach(function(n){unsk(n,'—')});
+    $('th-list').textContent='';$('th-fallback').hidden=false}
+  function news(){
+    var raw;try{raw=JSON.parse($('th-news-data').textContent)}catch(e){return}
+    var box=$('th-news');
+    raw.items.forEach(function(n){
+      var c=el('article','th-card th-new');
+      c.appendChild(el('div','th-yr',String(n.year)));
+      c.appendChild(el('h4','th-nm',n.name));
+      c.appendChild(el('div','th-comp',n.component));
+      c.appendChild(el('p','th-sum',n.text));
+      c.appendChild(el('p','th-rep',n.reported));
+      var s=el('div','th-src');s.appendChild(el('span',null,'Source: '));
+      n.sources.forEach(function(x,i){
+        if(i)s.appendChild(document.createTextNode(' · '));
+        var a=el('a',null,x.name);a.href=x.url;a.target='_blank';a.rel='noopener noreferrer';s.appendChild(a)});
+      c.appendChild(s);box.appendChild(c)});
+    $('th-verified').textContent='Checked against the linked sources on '+raw.verified_on+'.'}
+  news();
+  if(!window.fetch){fail();return}
+  fetch('/api/public/threats',{headers:{accept:'application/json'},credentials:'omit'})
+    .then(function(r){if(!r.ok)throw new Error(r.status);return r.json()}).then(live).catch(fail)
+})();
+</script>
 <script type="module" src="/static/arachne3d.js?v=df67f74e1f"></script>
 </body>
 </html>
