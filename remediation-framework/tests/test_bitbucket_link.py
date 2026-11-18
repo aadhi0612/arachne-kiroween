@@ -81,12 +81,12 @@ class FakeBitbucket:
         if req.headers.get("authorization") != f"Bearer {self.token}": return httpx.Response(401, json={"error": {"message": "Bad credentials"}})
         q = parse_qs(urlsplit(str(req.url)).query)
         if p == "/user": return httpx.Response(200, json={"account_id": "557058:abc", "nickname": self.user, "display_name": "BB User", "email": "private@example.com"})
-        if p == "/workspaces":
+        if p == "/user/workspaces":
             page, size = int(q.get("page", ["1"])[0]), self.ws_page_size
             rows = [{"slug": s, "name": s.title(), "uuid": "{LEAK}"} for s in self.workspaces]
             out = {"values": rows[(page - 1) * size: page * size], "page": page}
             if page * size < len(rows):
-                out["next"] = f"https://{self.next_host}/2.0/workspaces?role=member&pagelen=100&page={page + 1}"
+                out["next"] = f"https://{self.next_host}/2.0/user/workspaces?pagelen=100&page={page + 1}"
             return httpx.Response(200, json=out)
         mm = re.fullmatch(r"/repositories/([^/]+)", p)
         if mm and m == "GET":
@@ -298,15 +298,15 @@ def test_workspaces_follow_next_pages_on_the_api_host_only(bw):
     link(a)
     assert a.c.get("/v1/scm/bitbucket/owners").json()["owners"] == [
         {"login": "bbuser", "kind": "org", "name": "Bbuser"}, {"login": "acme", "kind": "org", "name": "Acme"}]
-    pages = [c for c in bw.bb.calls if "/2.0/workspaces" in c[1]]
-    assert len(pages) == 2 and "role=member" in pages[0][1] and "page=2" in pages[1][1]
+    pages = [c for c in bw.bb.calls if "/2.0/user/workspaces" in c[1]]
+    assert len(pages) == 2 and "pagelen=100" in pages[0][1] and "page=2" in pages[1][1]
     # a `next` that points at another host is never followed (and never sent the token)
     bw.bb.next_host = "evil.example.com"
     n = len(bw.bb.calls)
     owners = a.c.get("/v1/scm/bitbucket/owners").json()["owners"]
     assert [o["login"] for o in owners] == ["bbuser"]
     assert not any("evil.example.com" in c[1] for c in bw.bb.calls)
-    assert len([c for c in bw.bb.calls[n:] if "/2.0/workspaces" in c[1]]) == 1
+    assert len([c for c in bw.bb.calls[n:] if "/2.0/user/workspaces" in c[1]]) == 1
 
 
 def test_next_page_helper_refuses_foreign_hosts_paths_and_schemes():
@@ -783,3 +783,19 @@ def test_no_audit_record_or_log_carries_a_token(bw, monkeypatch, caplog):
     blob = json.dumps(seen, default=str) + caplog.text
     for secret in (TOKEN, REFRESH, CLIENT_SECRET, BASIC, bw.bb.token, bw.bb.refresh):
         assert secret not in blob
+
+
+def test_workspaces_accept_wrapped_rows_and_use_the_user_endpoint():
+    """Bitbucket removed GET /workspaces: the caller's own list is /user/workspaces, whose rows may be wrapped."""
+    from remediation import bitbucket_link as L
+    assert any(p.match("/user/workspaces") for p in L._ALLOW["GET"]) and not any(p.match("/workspaces") for p in L._ALLOW["GET"])
+
+    class FakeClient(L.BitbucketUser):
+        def __init__(self): pass
+        def request(self, method, route, **kw):
+            import httpx
+            assert route == "/user/workspaces"
+            return httpx.Response(200, json={"values": [{"workspace": {"slug": "acme", "name": "Acme"}}, {"slug": "solo"}, {"workspace": {"slug": "a..b"}}]})
+        def json(self, r): return r.json()
+        def next_page(self, d, route): return None
+    assert FakeClient().workspaces() == [{"slug": "acme", "name": "Acme"}, {"slug": "solo", "name": "solo"}]
