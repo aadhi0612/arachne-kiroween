@@ -5,6 +5,7 @@ Layout (bucket root):
   versions/<version>/osv/<Eco>.jsonl.gz  licence-filtered OSV records, one per line
   versions/<version>/kev.json.gz         ["CVE-...", ...]
   versions/<version>/epss.json.gz        {"CVE-...": 0.97, ...}
+  versions/<version>/news.json.gz        {fetched_at, kev_recent, kev_vendors_30d, advisories} (sync/news_feed.py; optional)
 Every version directory the manifest points into is complete for what it references (a source that did not change, or
 failed, is copied forward), so expiring old versions after N days never removes a shard a live manifest names.
 
@@ -74,6 +75,7 @@ class FeedData:
     advisories: list[Advisory] = field(default_factory=list)
     kev: set[str] = field(default_factory=set)
     epss: dict[str, float] = field(default_factory=dict)
+    news: dict | None = None       # allowlisted news document; None when no usable news shard
 
 
 class FeedReader:
@@ -104,6 +106,13 @@ class FeedReader:
         data = FeedData(manifest["version"], manifest.get("fetched_at", ""))
         epss: dict = {}
         for name, meta in sorted(shards.items()):
+            if name == "news":                    # optional: a bad news shard must never cost the advisories
+                try:
+                    from ..sync import news_feed
+                    data.news = news_feed.sanitize(json.loads(self._shard(name, meta)))
+                except Exception as e:
+                    log.warning("news shard ignored: %s", e)
+                continue
             body = self._shard(name, meta)
             if name.startswith("osv:"):
                 for line in body.decode().splitlines():

@@ -95,6 +95,12 @@ class VulnStore:
         d = getattr(self._remote, "data", None) if self._remote is not None else None
         return None if d is None else (d.fetched_at or "")
 
+    def news(self) -> dict | None:
+        """The synced security-news document (sync/news_feed.py), None when no feed or no news shard is loaded."""
+        self._maybe_refresh()
+        d = getattr(self._remote, "data", None) if self._remote is not None else None
+        return getattr(d, "news", None)
+
     @property
     def kev(self) -> set[str]:
         self._maybe_refresh(); return self._kev

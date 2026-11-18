@@ -14,7 +14,7 @@
 #   anchor    cron :05 hourly    audit_anchor: each audit chain head to the blob store (spec 2.7, hourly). SKIPPED
 #                                (returns "skipped: no blob store") until BLOB_BUCKET/BLOB_KMS_KEY_ID and the S3/KMS
 #                                grants exist: owner decision (Object Lock bucket + CMK).
-#   advisory  rate(1 day)        advisory_sync: OSV bulk + CISA KEV + EPSS -> versioned shards + manifest.json (last) in the
+#   advisory  rate(6 hours)      advisory_sync: OSV bulk + CISA KEV + EPSS + CISA news -> versioned shards + manifest.json (last) in the
 #                                advisory bucket (advisories.tf). Skips unchanged sources by ETag; a failing source keeps its
 #                                last good shard. Minutes, not seconds: see the timeout/memory note on the function.
 #
@@ -35,7 +35,7 @@ locals {
     billing   = { expression = "cron(15 * * * ? *)", units = ["billing_sweep"] }
     deletions = { expression = "rate(30 minutes)", units = ["finish_deletions"] }
     anchor    = { expression = "cron(5 * * * ? *)", units = ["audit_anchor"] }
-    advisory  = { expression = "rate(1 day)", units = ["advisory_sync"] }
+    advisory  = { expression = "rate(6 hours)", units = ["advisory_sync"] }
   }
 }
 
@@ -52,7 +52,7 @@ resource "aws_lambda_function" "worker" {
   image_uri     = "${aws_ecr_repository.app.repository_url}:${var.image_tag}"
   architectures = ["x86_64"]
   memory_size   = var.worker_memory_mb # bootstrap loads the same Service/KB as the API; advisory_sync holds one OSV all.zip in memory
-  # A tick is seconds (a dispatch is a claim + StartBuild; it stops claiming with < 10 s left). The daily advisory_sync
+  # A tick is seconds (a dispatch is a claim + StartBuild; it stops claiming with < 10 s left). The 6-hourly advisory_sync
   # downloads and publishes the OSV bulk zips and stops starting new sources when < 45 s remain, so it needs minutes.
   # Reserved concurrency 1 means other invocations queue behind it (async queue, 600 s max age): dispatch is delayed and a queued invocation older than that is dropped (the next tick/hour replaces it).
   timeout                        = var.worker_timeout_seconds

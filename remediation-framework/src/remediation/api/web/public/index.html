@@ -8,7 +8,7 @@
 <meta name="theme-color" content="#eef7f6">
 <meta name="color-scheme" content="light dark">
 <script id="theme-init">(function(){var d=document.documentElement,K='arachne-theme',E='arachne-themechange',m=window.matchMedia?window.matchMedia('(prefers-color-scheme: dark)'):null;function g(k){try{return localStorage.getItem(k)}catch(e){return null}}function s(k,v){try{localStorage.setItem(k,v)}catch(e){}}function ok(v){return v==='light'||v==='dark'}var t=g(K);if(!ok(t)){t=g('arachne-docs-theme');if(ok(t))s(K,t);else t=null}if(t)d.setAttribute('data-theme',t);function dark(){var a=d.getAttribute('data-theme');return a?a==='dark':!!(m&&m.matches)}function paint(){var on=dark(),i,b=document.querySelectorAll('[data-theme-toggle]'),c=document.querySelector('meta[name=theme-color]');d.setAttribute('data-scheme',on?'dark':'light');for(i=0;i<b.length;i++)b[i].setAttribute('aria-pressed',on?'true':'false');if(c)c.setAttribute('content',on?'#0a1819':'#eef7f6')}function apply(v,save){if(ok(v))d.setAttribute('data-theme',v);else d.removeAttribute('data-theme');if(save&&ok(v))s(K,v);paint();try{window.dispatchEvent(new CustomEvent(E,{detail:{theme:dark()?'dark':'light'}}))}catch(e){}}window.arachneTheme={isDark:dark,set:function(v){apply(v,true)},toggle:function(){apply(dark()?'light':'dark',true)}};if(m){var f=function(){if(!d.getAttribute('data-theme'))apply(null)};if(m.addEventListener)m.addEventListener('change',f);else if(m.addListener)m.addListener(f)}window.addEventListener('storage',function(e){if(e.key===K&&ok(e.newValue))apply(e.newValue)});document.addEventListener('click',function(e){var x=e.target&&e.target.closest?e.target.closest('[data-theme-toggle]'):null;if(x){e.preventDefault();window.arachneTheme.toggle()}});document.addEventListener('DOMContentLoaded',paint);paint()})();</script>
-<link rel="stylesheet" href="/static/landing.css?v=c78e537d4f">
+<link rel="stylesheet" href="/static/landing.css?v=4781acb34d">
 <script type="importmap">
 { "imports": {
   "three": "/static/vendor/three/three.module.min.js?v=08fd7545d1",
@@ -206,7 +206,7 @@
   <section class="scene threats" id="threats" aria-labelledby="threats-h">
     <div class="sec-k">02 &middot; THREAT NEWS</div>
     <h2 id="threats-h">Attackers do not wait for your next sprint</h2>
-    <p class="th-lead">Open-source dependencies are a well-documented route into large organisations. The figures below are read live from the advisory data Arachne itself syncs every day.</p>
+    <p class="th-lead">Open-source dependencies are a well-documented route into large organisations. The figures below are read live from the advisory data Arachne itself syncs every six hours.</p>
 
     <div class="th-strip" id="th-strip" aria-live="polite">
       <div class="th-stat"><div class="th-num sk" id="th-total">&nbsp;</div><div class="th-lab">advisories tracked</div></div>
@@ -216,13 +216,32 @@
     </div>
     <p class="th-sub" id="th-epss" hidden></p>
 
+    <div id="th-live-news">
+      <h3 class="th-h3 th-h3-big" id="kevnews-h">Just added to CISA's Known Exploited list</h3>
+      <p class="th-sub">Each card is one vulnerability CISA added to its Known Exploited Vulnerabilities catalogue. Listing means exploitation in the wild was reported to CISA; it does not mean any particular customer was breached.</p>
+      <div class="th-kev" id="th-kev-list">
+        <div class="th-card sk-card" aria-hidden="true"><i class="sk"></i><i class="sk"></i><i class="sk"></i></div>
+        <div class="th-card sk-card" aria-hidden="true"><i class="sk"></i><i class="sk"></i><i class="sk"></i></div>
+        <div class="th-card sk-card" aria-hidden="true"><i class="sk"></i><i class="sk"></i><i class="sk"></i></div>
+      </div>
+
+      <h3 class="th-h3 th-h3-big" id="vendors-h">Vendors with actively exploited products this month</h3>
+      <p class="th-sub">Products from these vendors were added to CISA's Known Exploited Vulnerabilities catalog in the last 30 days. The number is how many entries were added.</p>
+      <ul class="th-chips" id="th-vendors" aria-labelledby="vendors-h"><li class="th-chip sk">&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;</li><li class="th-chip sk">&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;</li><li class="th-chip sk">&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;</li></ul>
+
+      <h3 class="th-h3 th-h3-big" id="cisaadv-h">Latest CISA advisories</h3>
+      <ul class="th-adv" id="th-adv" aria-labelledby="cisaadv-h"><li class="sk">&nbsp;</li><li class="sk">&nbsp;</li><li class="sk">&nbsp;</li></ul>
+      <p class="th-fallback" id="th-news-fallback" hidden>Live security news is not available right now. Arachne reads CISA's public Known Exploited Vulnerabilities catalogue and advisory feed every six hours; the figures and advisories below are unaffected.</p>
+      <p class="th-note" id="th-news-src" hidden>Source: <a href="https://www.cisa.gov/known-exploited-vulnerabilities-catalog" target="_blank" rel="noopener noreferrer">CISA Known Exploited Vulnerabilities catalog</a> and <a href="https://www.cisa.gov/news-events/cybersecurity-advisories" target="_blank" rel="noopener noreferrer">CISA cybersecurity advisories</a> (public domain). Arachne is not affiliated with any company named. <span id="th-news-upd"></span></p>
+    </div>
+
     <h3 class="th-h3">Latest high and critical advisories</h3>
     <div class="th-list" id="th-list">
       <div class="th-card sk-card" aria-hidden="true"><i class="sk"></i><i class="sk"></i><i class="sk"></i></div>
       <div class="th-card sk-card" aria-hidden="true"><i class="sk"></i><i class="sk"></i><i class="sk"></i></div>
       <div class="th-card sk-card" aria-hidden="true"><i class="sk"></i><i class="sk"></i><i class="sk"></i></div>
     </div>
-    <p class="th-fallback" id="th-fallback" hidden>The live advisory list is not available right now. Arachne checks OSV, the CISA Known Exploited Vulnerabilities catalogue and EPSS every day. Sign in to see what applies to your own repositories.</p>
+    <p class="th-fallback" id="th-fallback" hidden>The live advisory list is not available right now. Arachne checks OSV, the CISA Known Exploited Vulnerabilities catalogue and EPSS every six hours. Sign in to see what applies to your own repositories.</p>
 
     <h3 class="th-h3" id="news-h">In the news</h3>
     <p class="th-sub">Well-documented incidents involving a vulnerable or tampered dependency. Each card says what a named source reported.</p>
@@ -330,12 +349,43 @@
     var c=d.counts||{},eco=Object.keys(c.ecosystems||{}).length;
     unsk('th-total',fmt(c.total));unsk('th-kev',fmt(c.known_exploited));unsk('th-eco',fmt(eco));
     var a=d.fetched_at?ago(d.fetched_at):null;
-    unsk('th-upd',a||(d.source==='bundled'?'bundled set':'daily'));
+    unsk('th-upd',a||(d.source==='bundled'?'bundled set':'6-hourly'));
     if(c.epss_high>0){var p=$('th-epss');p.textContent=fmt(c.epss_high)+(c.epss_high===1?' advisory has':' advisories have')+' an EPSS exploit-likelihood score of '+Math.round((c.epss_threshold||0.5)*100)+'% or more.';p.hidden=false}
+    liveNews(d.news||null);
     var l=$('th-list');l.textContent='';
     (d.latest||[]).forEach(function(a){l.appendChild(card(a))});
     if(!l.firstChild){$('th-fallback').hidden=false}}
+  function liveNews(n){
+    var kl=$('th-kev-list'),vl=$('th-vendors'),al=$('th-adv'),any=false;
+    kl.textContent='';vl.textContent='';al.textContent='';
+    if(n){
+      (n.kev_recent||[]).forEach(function(k){
+        var c=el('article','th-card th-k'),top=el('div','th-top');
+        if(k.date_added)top.appendChild(el('span','th-date',k.date_added));
+        if(k.ransomware===true)top.appendChild(el('span','pill ransom','Ransomware use reported'));
+        c.appendChild(top);
+        c.appendChild(el('h4','th-vendor',k.vendor||'Unknown vendor'));
+        c.appendChild(el('div','th-prod',k.product||''));
+        c.appendChild(el('div','th-id',k.cveID));
+        c.appendChild(el('p','th-sum',k.name||''));
+        if(k.due_date)c.appendChild(el('div','th-due','CISA remediation due date: '+k.due_date));
+        kl.appendChild(c);any=true});
+      (n.vendors||[]).forEach(function(v){
+        var li=el('li','th-chip');li.appendChild(el('span','th-chip-n',v.vendor));li.appendChild(el('b',null,String(v.count)));
+        vl.appendChild(li);any=true});
+      (n.advisories||[]).forEach(function(x){
+        if(!/^https:\/\/www\.cisa\.gov\//.test(String(x.link||'')))return;
+        var li=el('li'),a=el('a',null,x.title);
+        a.href=x.link;a.target='_blank';a.rel='noopener noreferrer';
+        li.appendChild(a);li.appendChild(el('span','th-date',x.published||''));al.appendChild(li);any=true});
+    }
+    var ids=['th-kev-list','th-vendors','th-adv'],hs=['kevnews-h','vendors-h','cisaadv-h'];
+    ids.forEach(function(id,j){var e=$(id),h=$(hs[j]),sub=h.nextElementSibling;
+      e.hidden=!e.firstChild;h.hidden=e.hidden;if(sub&&sub.className==='th-sub')sub.hidden=e.hidden});
+    if(!any){$('th-news-fallback').hidden=false}else{$('th-news-src').hidden=false;
+      var t=n&&n.fetched_at?ago(n.fetched_at):null;if(t)$('th-news-upd').textContent='Updated '+t+'.'}}
   function fail(){
+    liveNews(null);
     ['th-total','th-kev','th-eco','th-upd'].forEach(function(n){unsk(n,'—')});
     $('th-list').textContent='';$('th-fallback').hidden=false}
   function news(){
