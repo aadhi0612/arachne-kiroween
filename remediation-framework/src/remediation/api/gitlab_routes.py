@@ -151,7 +151,10 @@ def gitlab_router(svc, browser, public_url: str, *, limiter: RateLimiter | None 
         try:
             link = L.exchange_code(http(), c, code, redirect_uri, str(st["v"]))
             login = L.GitLabUser(link, http(), cfg=c, redirect_uri=redirect_uri).user()["username"]
+            prev = L.read_link(svc, str(st["t"]), str(st["a"]))
             L.save_link(svc, str(st["t"]), str(st["a"]), {**link, "login": login})
+            if prev and prev["token"] != link["token"]:      # private projects connected earlier hold a copy of the old token
+                L.rotate_token_copies(svc, str(st["t"]), prev["token"], link["token"])
         except L.GitLabError as e:
             browser.limiter.record_failure(ip)
             return fail(400 if e.status < 500 else 502, "GitLab did not complete the sign-in",

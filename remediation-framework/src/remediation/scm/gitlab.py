@@ -9,7 +9,8 @@ Endpoints (all under /api/v4/projects/:id, :id = the URL-encoded project path; t
   POST /projects/:id/repository/commits {branch, commit_message, actions[create|update]}   docs.gitlab.com/api/commits/
   GET  /projects/:id/merge_requests?source_branch=&state=opened
   POST /projects/:id/merge_requests {source_branch, target_branch, title, description}     docs.gitlab.com/api/merge_requests/
-Auth: `PRIVATE-TOKEN: <token>` (personal, project or group access token). Scope: `api` - creating a merge request
+Auth: `Authorization: Bearer <token>` (OAuth token from "Continue with GitLab", or a personal, project or group access token;
+the `PRIVATE-TOKEN` header would not accept an OAuth token). Scope: `api` - creating a merge request
 through the REST API needs `api`; `write_repository` alone only covers git-over-HTTPS
 (docs.gitlab.com/user/profile/personal_access_tokens/#personal-access-token-scopes,
  docs.gitlab.com/user/project/settings/project_access_tokens/), role Developer or higher.
@@ -36,7 +37,7 @@ class GitLabAdapter(RestAdapter):
         return f"https://{self.host}/api/v4/projects/{quote(self.guard.allowed_repo, safe='')}"
 
     def auth_headers(self, token):
-        return {"PRIVATE-TOKEN": token}
+        return {"Authorization": f"Bearer {token}"}
 
     def authorize(self, method, rest, body):
         g = self.guard

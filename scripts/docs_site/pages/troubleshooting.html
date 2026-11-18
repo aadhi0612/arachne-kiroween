@@ -67,7 +67,7 @@ the built-in advisory set" means no feed has been published yet.</p>
   <li><strong>"Your GitLab link expired"</strong>: the sign-in page is valid for 10 minutes and only in the browser that started it. Close the window and press <em>Continue with GitLab</em> again.</li>
   <li><strong>"Your GitLab sign-in expired"</strong>: GitLab tokens last 2 hours and Arachne renews them on the server; if GitLab refuses the renewal (you revoked the app under GitLab Preferences, Applications, or it was unused for a long time) press <em>Continue with GitLab</em> to reconnect.</li>
   <li><strong>My self-hosted GitLab is not offered</strong>: one-click sign-in is gitlab.com only. Use <em>Enter a URL instead</em> with an access token.</li>
-  <li><strong>A private project connected but cannot be scanned</strong>: expected. Scanning and fixing private repositories is not supported yet. Its saved token is the sign-in token, which GitLab renews every 2 hours; a project connected with your own project access token is not affected.</li>
+  <li><strong>A private project connected but cannot be scanned</strong>: expected. Scanning and fixing private repositories is not supported yet. Its saved token is a copy of your sign-in token. GitLab tokens last 2 hours and Arachne renews them only while you use the GitLab panel, so open it (or reconnect) to refresh the copy; a project connected with your own project access token is not affected.</li>
 </ul>
 
 <h3 id="github-signin">Continue with GitHub does not work</h3>
