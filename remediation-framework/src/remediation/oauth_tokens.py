@@ -95,7 +95,7 @@ def rotate_token_copies(svc, provider: str, tenant: str, old: str, new: str) -> 
 
 
 def token_ok(tok) -> bool:
-    return isinstance(tok, str) and 8 <= len(tok) <= 1024 and tok.isascii() and not any(c.isspace() for c in tok)
+    return isinstance(tok, str) and 8 <= len(tok) <= 4096 and tok.isascii() and not any(c.isspace() for c in tok)
 
 
 # ---------------------------------------------------------------- the client base

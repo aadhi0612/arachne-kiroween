@@ -138,7 +138,10 @@ resource "aws_lambda_function" "api" {
   image_uri     = "${aws_ecr_repository.app.repository_url}:${var.image_tag}"
   architectures = ["x86_64"] # match the build host; switch to arm64 (cheaper) only with an arm64 image
   memory_size   = var.lambda_memory_mb
-  timeout       = 29 # API Gateway HTTP APIs stop waiting at 30 s
+  ephemeral_storage {
+    size = 4096 # MB: scans clone the connected repo into /tmp; a big working tree overflowed the 512 MB default
+  }
+  timeout = 29 # API Gateway HTTP APIs stop waiting at 30 s
 
   logging_config {
     log_format = "Text" # the app already writes JSON lines (obs.JsonFormatter)
@@ -165,8 +168,8 @@ resource "aws_lambda_function" "api" {
       # Bitbucket OAuth consumer for "Continue with Bitbucket" (Bitbucket Cloud only; "not-configured" = feature off)
       BITBUCKET_OAUTH_CLIENT_ID_SECRET_NAME     = local.secret_name.bitbucket_oauth_client_id
       BITBUCKET_OAUTH_CLIENT_SECRET_SECRET_NAME = local.secret_name.bitbucket_oauth_client_secret
-      ORIGIN_VERIFY_SECRET_NAME              = local.secret_name.origin_verify
-      BILLING_PROVIDER                       = "none" # payments off; the placeholder provider is refused under PROFILE=prod
+      ORIGIN_VERIFY_SECRET_NAME                 = local.secret_name.origin_verify
+      BILLING_PROVIDER                          = "none" # payments off; the placeholder provider is refused under PROFILE=prod
 
       PUBLIC_URL         = local.public_url
       OAUTH_AUDIENCE     = local.public_url
