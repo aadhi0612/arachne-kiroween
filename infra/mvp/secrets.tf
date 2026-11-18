@@ -35,8 +35,12 @@ locals {
     # values out-of-band (aws secretsmanager put-secret-value); ignore_changes below keeps Terraform from resetting them.
     github_oauth_client_id     = "not-configured"
     github_oauth_client_secret = "not-configured"
+    # "Continue with GitLab" (api/gitlab_routes.py, gitlab.com only): the GitLab OAuth application's id and secret, same
+    # placeholder mechanism as the GitHub pair above.
+    gitlab_oauth_client_id     = "not-configured"
+    gitlab_oauth_client_secret = "not-configured"
   }
-  placeholder_secrets = toset(["billing_webhook_secret", "github_oauth_client_id", "github_oauth_client_secret"])
+  placeholder_secrets = toset(["billing_webhook_secret", "github_oauth_client_id", "github_oauth_client_secret", "gitlab_oauth_client_id", "gitlab_oauth_client_secret"])
   secret_name         = { for k in keys(local.secret_values) : k => "${local.p}/${k}" }
 }
 

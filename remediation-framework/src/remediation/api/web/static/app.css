@@ -459,6 +459,9 @@ html[data-scheme="dark"] .prov.on{box-shadow:0 0 0 3px var(--coral-soft),0 0 22p
 .vc-pk{display:flex;align-items:center;gap:8px;flex-wrap:wrap;font-size:13px}
 .vc-adv{list-style:none;margin:6px 0 0;padding:0;display:grid;gap:6px}
 .vc-adv li{display:flex;align-items:center;gap:8px;flex-wrap:wrap;font-size:12.5px}
+.pubsel{margin-top:18px;border-top:1px solid var(--line);padding-top:16px}
+.pubsel .access{display:grid;gap:4px;margin:0 0 6px}
+.pubsel .pub{margin-top:8px;border-top:0;padding-top:0}
 .pub{margin-top:18px;border-top:1px solid var(--line);padding-top:16px}
 .pub .access{display:grid;gap:4px;margin:6px 0 12px}
 .pub-res{margin-top:12px}
