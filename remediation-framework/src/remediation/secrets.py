@@ -79,13 +79,20 @@ class AwsSecretsManagerProvider:
             raise
 
     def put(self, name: str, value: str, tags: dict | None = None) -> None:
-        """Create (tagged) or replace the value. IAM: CreateSecret, TagResource, PutSecretValue on the name's ARN only."""
+        """Replace the value, or create the secret (tagged) when it does not exist yet. Replace is tried FIRST so a
+        caller that may only rotate existing secrets (the dispatcher: PutSecretValue, no CreateSecret) works.
+        IAM: PutSecretValue (+ CreateSecret, TagResource to create) on the name's ARN only."""
+        try:
+            self.c.put_secret_value(SecretId=name, SecretString=value)
+            return
+        except Exception as e:
+            if type(e).__name__ != "ResourceNotFoundException": raise
         try:
             self.c.create_secret(Name=name, SecretString=value,
                                  Tags=[{"Key": k, "Value": str(v)} for k, v in (tags or {}).items()])
         except Exception as e:
             if type(e).__name__ != "ResourceExistsException": raise
-            self.c.put_secret_value(SecretId=name, SecretString=value)
+            self.c.put_secret_value(SecretId=name, SecretString=value)      # lost a create race
 
     def delete(self, name: str) -> None:
         """Immediate deletion (no recovery window): a disconnected repository's token must stop existing now."""

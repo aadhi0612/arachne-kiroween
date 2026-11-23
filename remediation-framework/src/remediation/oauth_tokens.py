@@ -136,14 +136,22 @@ class ExpiringLinkClient:
         exp = self.link.get("exp")
         if isinstance(exp, (int, float)) and exp - self.clock() < REFRESH_MARGIN: self._refresh()
 
-    def _refresh(self):
+    def refresh_if_due(self, margin: float = REFRESH_MARGIN) -> bool:
+        """Renew the pair when fewer than `margin` seconds remain (the clone path asks for an hour, so a fix job's
+        clone never meets a token about to lapse). True when the link changed (renewed here or adopted)."""
+        if self.link.get("expired"): raise self._reauth()
+        exp, before = self.link.get("exp"), self.link.get("token")
+        if isinstance(exp, (int, float)) and exp - self.clock() < margin: self._refresh(margin)
+        return self.link.get("token") != before
+
+    def _refresh(self, margin: float = REFRESH_MARGIN):
         with _REFRESH_LOCK:
             latest = self.reload() if self.reload else None
             if latest and latest.get("expired"):
                 self.link = latest; raise self._reauth()
             if latest and latest.get("token") and latest["token"] != self.link["token"]:          # another request rotated it
                 self.link = latest
-                if latest.get("exp", 0) - self.clock() >= REFRESH_MARGIN: return
+                if latest.get("exp", 0) - self.clock() >= margin: return
             ref = self.link.get("refresh")
             if not ref or self.cfg is None:
                 self._mark_expired(); raise self._reauth()

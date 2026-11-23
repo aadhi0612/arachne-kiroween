@@ -7,7 +7,7 @@ from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
 from pydantic import BaseModel
 from .. import obs, webhooks, evidence
 from ..auth import AuthError, TokenValidator, bearer_from_header, protected_resource_metadata, Principal, SCOPES
-from ..service import Service, NotApproved, NotFound, PrivateRepoUnsupported, PrUnavailable
+from ..service import CloneCredentialUnavailable, Service, NotApproved, NotFound, PrivateRepoUnsupported, PrUnavailable
 from . import web_assets
 from .auth_routes import BrowserAuth, auth_router
 from .billing_routes import billing_router
@@ -97,7 +97,12 @@ def create_app(svc: Service, validator: TokenValidator, resource: str, secrets, 
 
     @app.exception_handler(PrivateRepoUnsupported)
     async def private_repo(request, e: PrivateRepoUnsupported):
-        return JSONResponse({"error": "private_repo_unsupported", "detail": str(e)}, 409)
+        return JSONResponse({"error": e.code, "detail": str(e)}, 409)
+
+    @app.exception_handler(CloneCredentialUnavailable)
+    async def clone_credential_unavailable(request, e: CloneCredentialUnavailable):
+        return JSONResponse({"error": "scm_unavailable", "detail": "Could not read the repository's saved token just "
+                             "now. Try again in a moment."}, 503)
 
     @app.exception_handler(PrUnavailable)
     async def pr_unavailable(request, e: PrUnavailable):
