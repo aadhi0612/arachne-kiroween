@@ -32,11 +32,45 @@ APPROVAL_KINDS = ("major_bump", "open_pr")
 class NotApproved(PermissionError): pass
 class NotFound(KeyError): pass
 class PrivateRepoUnsupported(RuntimeError):
-    """Scans and fix jobs clone anonymously (credentials never enter the fix-job build, Ruling 31): a repository
-    connected as private cannot be scanned or fixed yet. The API answers 409 with this message."""
-    def __init__(self):
-        super().__init__("This repository is private. Scanning and automatic fix jobs currently support public "
-                         "repositories only; the token you added is used only to open pull requests.")
+    """A connected repository cannot be cloned for a scan or fix job. The API answers 409 `{error: code, detail}`.
+    The base class is the ARACHNE_PRIVATE_REPOS-off refusal (scans and fix jobs clone anonymously); the subclasses
+    below are the flag-on refusals."""
+    code = "private_repo_unsupported"
+
+    def __init__(self, message: str | None = None):
+        super().__init__(message or "This repository is private. Private-repository scanning and fixing is not "
+                         "enabled on this server; the token you added is used only to open pull requests.")
+
+
+class PrivateNeedsToken(PrivateRepoUnsupported):
+    """ARACHNE_PRIVATE_REPOS on, but the private repository has no stored token (or its provider has no supported
+    clone credential)."""
+    code = "private_needs_token"
+
+
+class ScmReauthRequired(PrivateRepoUnsupported):
+    """The provider refused to renew the saved sign-in (GitLab/Bitbucket refresh refused, or the token was revoked):
+    the person must reconnect. Never retried."""
+    code = "scm_reauth"
+
+
+class CloneCredentialUnavailable(RuntimeError):
+    """A transient failure getting the clone credential (provider unreachable during a refresh, secret store error).
+    Retried: the scan answers 503, a fix job is requeued."""
+
+
+class _CloneAuthRefused(RuntimeError):
+    """git said the host wants (other) credentials; the message is git's stderr tail with any token redacted."""
+
+
+PRIVATE_REPOS_ENV = "ARACHNE_PRIVATE_REPOS"
+
+
+def private_repos_enabled(env=None) -> bool:
+    """Feature flag: '1' turns on private-repository scans and fix jobs (clone with the connection's own token). Default
+    off: private repositories are refused exactly as before (public-only)."""
+    import os
+    return (os.environ if env is None else env).get(PRIVATE_REPOS_ENV, "").strip() == "1"
 class PrUnavailable(RuntimeError):
     """A verified fix cannot become a pull request here (no token, Any Git, or the provider refused): download the patch."""
 class SandboxRequired(RuntimeError):
@@ -69,6 +103,10 @@ class Service:
         self.scm_net = None                                       # scm.probe.ScmNet, created on first use
         self.secret_store = None                                  # secrets.SecretWriter; None = token storage off
         self.scm_http = None                                      # httpx.Client for connection adapters (tests)
+        # The CloneCredential seam (clone_credentials.py): `.token(tenant, project) -> str | None` for a private
+        # connection's clone. None = the default (the per-connection secret, renewing an expiring GitLab/Bitbucket
+        # sign-in first). The CodeBuild fix job installs a job-scoped provider (one secret, temporary credentials).
+        self.clone_credentials = None
 
     # ---- scopes
     @property
@@ -174,23 +212,91 @@ class Service:
 
     @staticmethod
     def require_public(project: dict):
+        """Refuse a private connection that cannot be cloned. ARACHNE_PRIVATE_REPOS off: every private connection
+        (PrivateRepoUnsupported, the old public-only behaviour). On: a private connection without a stored token, or
+        on a provider without a supported clone credential (PrivateNeedsToken)."""
         b = Service.scm_block(project)
-        if b and b.get("visibility") == "private": raise PrivateRepoUnsupported()
+        if not b or b.get("visibility") != "private": return
+        if not private_repos_enabled(): raise PrivateRepoUnsupported()
+        from .scm.probe import CLONE_USERS
+        from .scm.registry import LABELS
+        label = LABELS.get(b.get("provider"), "This provider")
+        if b.get("provider") not in CLONE_USERS:
+            raise PrivateNeedsToken(f"Private {label} repositories cannot be scanned or fixed yet (only GitHub, GitLab "
+                                    "and Bitbucket). The token you added is used only to open pull requests.")
+        if not b.get("token"):
+            raise PrivateNeedsToken(f"This repository is private and has no token. Add a token on the Connect page, or "
+                                    f"connect it with Continue with {label}, so Arachne can clone it for scans and fixes.")
 
-    def _clone_connection(self, block: dict, dest: Path) -> Path:
-        """Anonymous, hardened clone of a connected repository: the clone URL is derived again from the stored
-        provider/host/path (never taken from storage), the host is DNS-checked again and pinned, https only, no
-        redirects, no credential prompt. No token is ever used here (scans and fix jobs are public-only)."""
-        from .scm.probe import git_argv, git_env
+    def clone_credential(self, tenant: str, project: dict) -> str | None:
+        """THE clone-credential seam: the token a private connection's clone uses, or None. Delegates to
+        `self.clone_credentials` (clone_credentials.CloneCredentialProvider); the default reads the per-connection
+        secret after renewing an expiring GitLab/Bitbucket sign-in. A GitHub App installation-token provider plugs in
+        here later without touching the clone itself."""
+        from .clone_credentials import default_provider
+        return (self.clone_credentials or default_provider(self)).token(str(tenant), project)
+
+    def _clone_connection(self, block: dict, dest: Path, project: dict | None = None) -> Path:
+        """Hardened clone of a connected repository: the clone URL is derived again from the stored provider/host/path
+        (never taken from storage), the host is DNS-checked again and pinned, https only, no redirects, no credential
+        prompt or helper, no hooks. Anonymous unless ARACHNE_PRIVATE_REPOS is on AND the connection is private (or the
+        anonymous clone is refused) AND it has a token: then the token goes ONLY into this one git process's
+        environment as an http.extraheader scoped to the repository host (scm.probe.clone_auth_env): never into the
+        URL, argv, the repo config, a log line or the work tree (.git is removed after the clone)."""
+        from .scm.probe import CLONE_USERS
         from .scm.registry import from_params
         ref = from_params(block)
-        addrs = self.net().check(ref)
-        argv = git_argv(ref.host, addrs[0]) + ["clone", "--depth", "1", "--", ref.clone_url, str(dest)]
-        r = self.net().run(argv, capture_output=True, text=True, timeout=300, env=git_env())
-        if r.returncode: raise RuntimeError("clone failed: " + (r.stderr or "")[-200:])
+        private_ok = private_repos_enabled() and project is not None and ref.provider in CLONE_USERS
+        token = None
+        if private_ok and block.get("visibility") == "private":
+            token = self._clone_token(project)
+        try:
+            self._git_clone(ref, dest, token)
+        except _CloneAuthRefused as e:
+            if token is not None:                    # the provider refused the saved token itself
+                from .scm.registry import LABELS
+                label = LABELS.get(ref.provider, "The provider")
+                raise ScmReauthRequired(f"{label} refused the saved token for this repository. Reconnect {label} "
+                                        f"(Continue with {label} on the Connect page) or update the token there.") from None
+            if not (private_ok and block.get("token")):
+                if private_ok:
+                    raise PrivateNeedsToken("The repository refused an anonymous clone (it may have become private). "
+                                            "Add a token on the Connect page so Arachne can clone it.") from None
+                raise RuntimeError("clone failed: " + str(e)) from None
+            token = self._clone_token(project)       # public at connect time, private now: retry with its token
+            try:
+                self._git_clone(ref, dest, token)
+            except _CloneAuthRefused:
+                raise ScmReauthRequired("The provider refused the saved token for this repository. Reconnect or "
+                                        "update the token on the Connect page.") from None
         shutil.rmtree(dest / ".git", ignore_errors=True)
         strip_escaping_symlinks(dest)
         return dest
+
+    def _clone_token(self, project: dict) -> str:
+        tenant = project.get("tenant_id")
+        tok = self.clone_credential(str(tenant), project) if tenant else None
+        if not tok:
+            raise PrivateNeedsToken("This repository is private and its token could not be found. Add the token again "
+                                    "on the Connect page.")
+        return tok
+
+    def _git_clone(self, ref, dest: Path, token: str | None) -> None:
+        from .scm.probe import _AUTH_HINTS, clone_auth_env, git_argv, git_env, redact
+        addrs = self.net().check(ref)
+        argv = git_argv(ref.host, addrs[0]) + ["-c", "core.hooksPath=/dev/null", "clone", "--depth", "1", "--",
+                                               ref.clone_url, str(dest)]
+        env = git_env()
+        if token: env.update(clone_auth_env(ref, token))
+        try:
+            r = self.net().run(argv, capture_output=True, text=True, timeout=300, env=env)
+        except subprocess.TimeoutExpired:
+            raise RuntimeError("clone failed: timed out after 300 s") from None
+        if r.returncode:
+            err = redact(r.stderr or "", token)[-200:]
+            shutil.rmtree(dest, ignore_errors=True)
+            if any(h in err.lower() for h in _AUTH_HINTS): raise _CloneAuthRefused(err)
+            raise RuntimeError("clone failed: " + err)
 
     def checkout(self, project: dict, dest: Path, token_provider=None) -> Path:
         if project.get("local_path"):
@@ -200,7 +306,7 @@ class Service:
         block = Service.scm_block(project)          # static: tests drive checkout with a stand-in `self`
         if block:
             Service.require_public(project)
-            return self._clone_connection(block, dest)
+            return self._clone_connection(block, dest, project)
         argv = ["git"]
         implicit = token_provider is None
         if implicit:   # private repos: the SCM adapter hands out its token for its own allowlisted repo only

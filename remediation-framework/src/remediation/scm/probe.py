@@ -36,6 +36,32 @@ def git_argv(host: str, addr: str) -> list[str]:
             "-c", "credential.helper=", "-c", f"http.curloptResolve={host}:443:{pin}"]
 
 
+# Basic-auth user names each provider documents for a token used over https git. Azure DevOps and Any Git are not here:
+# private repositories on them are refused for scans and fix jobs.
+CLONE_USERS = {"github": "x-access-token", "gitlab": "oauth2", "bitbucket": "x-token-auth"}
+
+
+def clone_auth_env(ref: RepoRef, token: str) -> dict:
+    """Environment entries that give ONE git process an `Authorization: Basic base64(user:token)` header, scoped to
+    https://<host>/ (`http.<url>.extraHeader`) and set through GIT_CONFIG_COUNT/KEY/VALUE (git >= 2.31), not `-c`:
+    so the token is never in argv (process listings, TimeoutExpired messages, logs), never in the URL, never written to
+    any config file. Merge into git_env() for that one call only."""
+    user = CLONE_USERS[ref.provider]
+    import base64
+    hdr = "Authorization: Basic " + base64.b64encode(f"{user}:{token}".encode()).decode()
+    return {"GIT_CONFIG_COUNT": "1", "GIT_CONFIG_KEY_0": f"http.https://{ref.host}/.extraheader", "GIT_CONFIG_VALUE_0": hdr}
+
+
+def redact(text: str, token: str | None) -> str:
+    """`text` with the token and every base64 header form of it replaced (git never prints them; defence in depth)."""
+    if not token or not text: return text or ""
+    import base64
+    out = text.replace(token, "[redacted]")
+    for user in set(CLONE_USERS.values()):
+        out = out.replace(base64.b64encode(f"{user}:{token}".encode()).decode(), "[redacted]")
+    return out
+
+
 def git_env() -> dict:
     keep = {k: os.environ[k] for k in ("PATH", "HOME", "LANG", "SSL_CERT_FILE", "SSL_CERT_DIR", "HTTPS_PROXY", "NO_PROXY")
             if k in os.environ}

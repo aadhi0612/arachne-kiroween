@@ -121,7 +121,7 @@ def test_private_repo_needs_a_token_and_then_refuses_scans_and_jobs_with_409(wc)
     assert c["visibility"] == "private" and c["token"] is True and c["pr"] == "enabled" and c["fix_jobs"] is False
     scan = a.c.post(f"/api/projects/{c['id']}/scan")
     assert scan.status_code == 409 and scan.json()["error"] == "private_repo_unsupported"
-    assert "public repositories only" in scan.json()["detail"]
+    assert "not enabled on this server" in scan.json()["detail"]
     job = a.c.post("/api/jobs", json={"project_id": c["id"], "idempotency_key": uuid.uuid4().hex})
     assert job.status_code == 409 and job.json()["error"] == "private_repo_unsupported"
 
