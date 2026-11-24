@@ -141,3 +141,30 @@ def test_api_jobs_accepts_a_path_and_refuses_a_bad_one(w):
     assert bad.status_code == 422 and "folder inside the repository" in bad.text
     ok = a.c.post("/api/jobs", json={"project_id": pid, "idempotency_key": uuid.uuid4().hex, "path": "services/api"})
     assert ok.status_code == 202 and ok.json()["job_id"]
+
+
+# ---- versions the matcher has to tolerate (a scan must never die on one odd version)
+def test_semver_accepts_short_and_four_part_versions_and_still_refuses_garbage():
+    from remediation.versions import SemVer
+    assert SemVer("13.0") < SemVer("13.0.1") and SemVer("13.0") == SemVer("13.0.0") and SemVer("2") < SemVer("2.1.0")
+    assert SemVer("1.2.3.4") >= SemVer("1.2.3") and SemVer("v1.0.0-rc.1") < SemVer("1.0.0")
+    for bad in ("", "abc", "1.x", "1..2"):
+        with pytest.raises(ValueError):
+            SemVer(bad)
+
+
+def test_scan_skips_an_unreadable_version_and_finishes(W):
+    from conftest import REPOS
+    p = wperson(W)
+    pid = W.svc.add_project(p.tenant, "t", "pv", f"org/pv-{uuid.uuid4().hex[:6]}", str(REPOS / "py-yamlish"), account_id=p.aid)
+    real = W.svc.vulns
+
+    class Boom:
+        def __getattr__(self, n): return getattr(real, n)
+        def lookup(self, *a, **k): raise ValueError("invalid semver: 'x'")
+    W.svc.vulns = Boom()
+    try:
+        out, meta = W.svc._scan(p.tenant, pid)
+    finally:
+        W.svc.vulns = real
+    assert out == [] and meta["skipped"] == meta["dependencies"] > 0
