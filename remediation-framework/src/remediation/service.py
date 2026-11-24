@@ -404,13 +404,20 @@ class Service:
 
     # ---- find_affected (driver scan from declarations; no install, no sandbox)
     def find_affected(self, tenant, project_id) -> list[dict]:
+        return self._scan(tenant, project_id)[0]
+
+    def _scan(self, tenant, project_id) -> tuple[list[dict], dict]:
+        """(findings, what the scan saw): the ecosystem, the manifest files found at the root, and how many pinned
+        dependencies it could check, so an empty result can say WHY it is empty."""
         proj = self._project(tenant, project_id)
         self.require_public(proj)
-        deps, out = [], []
+        deps, out, meta = [], [], {"ecosystem": None, "manifests": [], "dependencies": 0}
         with tempfile.TemporaryDirectory(dir=self.workspace_root) as t:
             repo = self.checkout(proj, Path(t) / "r", manifests_only=True)      # a scan reads only the top-level manifests
             eco = ecosystems.detect(repo)
-            if not eco: return []
+            if not eco: return [], meta
+            meta["ecosystem"] = getattr(eco, "name", type(eco).__name__)
+            meta["manifests"] = [f for f in getattr(eco, "manifest_files", ()) if (Path(repo) / f).exists()][:8]
             for d in eco.declared_deps(repo):
                 deps.append(d)
                 for m in self.vulns.lookup(d.ecosystem, d.name, d.version):
@@ -425,7 +432,8 @@ class Service:
             except ScopeViolation:      # a value that cannot be a key part ('#'): reported, not stored
                 obs.log(log, logging.WARNING, "finding not stored", package=f["package"], advisory=f["advisory"])
         self._record_inventory(repos, tid, pid, deps)
-        return out
+        meta["dependencies"] = len(deps)
+        return out, meta
 
     # ---- background scans: the request returns at once; the scan runs elsewhere and records its state on the project
     SCAN_STALE_SECONDS = 600
@@ -470,8 +478,8 @@ class Service:
             return {"status": "error", "code": "not_found"}
         started = float((self.scan_state(tenant, project_id) or {}).get("started", time.time()))
         try:
-            out = self.find_affected(tenant, project_id)
-            state = {"status": "done", "started": started, "finished": time.time(), "count": len(out)}
+            out, meta = self._scan(tenant, project_id)
+            state = {"status": "done", "started": started, "finished": time.time(), "count": len(out), **meta}
         except PrivateRepoUnsupported as e:
             state = {"status": "error", "started": started, "code": e.code, "detail": str(e)}
         except CloneCredentialUnavailable:

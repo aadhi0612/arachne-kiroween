@@ -29,7 +29,7 @@ def test_start_returns_running_then_launcher_completes_it(W):
     assert W.svc.scan_state(p.tenant, pid)["status"] == "running"
     assert W.svc.start_scan(p.tenant, pid)["status"] == "running" and len(launched) == 1      # a second click adds no second scan
     done = W.svc.run_scan(p.tenant, pid)
-    assert done["status"] == "done" and isinstance(done["count"], int)
+    assert done["status"] == "done" and isinstance(done["count"], int) and "dependencies" in done and "ecosystem" in done
     assert W.svc.scan_state(p.tenant, pid)["status"] == "done"
 
 
@@ -39,7 +39,7 @@ def test_a_failing_scan_ends_in_error_not_running(W):
     W.svc.start_scan(p.tenant, pid)
 
     def boom(*a, **k): raise RuntimeError("clone failed: secret-detail")
-    W.svc.find_affected = boom
+    W.svc._scan = boom
     st = W.svc.run_scan(p.tenant, pid)
     assert st["status"] == "error" and st["code"] == "scan_failed" and "secret-detail" not in st["detail"]
     assert W.svc.scan_state(p.tenant, pid)["status"] == "error"
