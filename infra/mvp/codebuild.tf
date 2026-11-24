@@ -196,7 +196,7 @@ resource "aws_codebuild_project" "fix_job" {
     privileged_mode             = true # the build runs its own dockerd for the sandbox containers
 
     dynamic "environment_variable" {
-      for_each = {
+      for_each = merge(local.private_env, {
         PROFILE              = "prod"
         LOG_LEVEL            = "INFO"
         REMEDIATION_STORE    = "dynamodb"
@@ -214,7 +214,7 @@ resource "aws_codebuild_project" "fix_job" {
         JOB_REGISTRIES       = "public"
         LEASE_SECONDS        = "300"
         ADVISORY_BUCKET      = aws_s3_bucket.advisories.bucket # fix jobs resolve against the same synced feed as scans
-      }
+      })
       content {
         name  = environment_variable.key
         value = environment_variable.value

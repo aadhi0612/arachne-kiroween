@@ -11,7 +11,9 @@ dispatcher pass reaps it (requeue with backoff, or dead after max_attempts), exa
 """
 from __future__ import annotations
 
+import json
 import logging
+import os
 import uuid
 
 from . import obs
@@ -20,6 +22,11 @@ from .store.scopes import SystemScope
 log = logging.getLogger("remediation.dispatcher")
 OWNER_PREFIX = "codebuild-"
 DEFAULT_DISPATCH_LEASE = 900
+
+
+def redact_creds(text: str) -> str:
+    import re
+    return re.sub(r"(?i)(AccessKeyId|SecretAccessKey|SessionToken)\W+[A-Za-z0-9/+=]{8,}", r"\1 [redacted]", text)[:300]
 
 
 class DispatchConfigError(RuntimeError):
@@ -44,6 +51,46 @@ class CodeBuildDispatcher:
         self.svc, self.project, self.lease, self.max_builds = service, project, int(lease_seconds), int(max_builds)
         self.q = service.storage.bind(SystemScope("dispatcher")).jobs
         self._codebuild = codebuild
+
+    def clone_env(self, job: dict) -> list[dict]:
+        """Build env entries that let the job clone ITS private repository and nothing else: temporary credentials from
+        assuming TENANT_SECRET_READER_ROLE_ARN with a session policy limited to that one secret (15 minutes). [] for a
+        public repo, a repo without a stored token, or when private repositories are off. The build role itself has
+        no tenant-secret access. A failure raises (the caller requeues the job with backoff)."""
+        from .service import private_repos_enabled
+        role = os.environ.get("TENANT_SECRET_READER_ROLE_ARN", "")
+        if not private_repos_enabled() or not role: return []
+        tenant, pid = str(job["tenant_id"]), str(job["project_id"])
+        proj = self.svc._project(tenant, pid)
+        b = self.svc.scm_block(proj) or {}
+        if b.get("visibility") != "private" or not b.get("token"): return []
+        self.svc.require_public(proj)                         # provider supported, token present
+        refresh = getattr(self.svc, "clone_refresh", None)
+        if refresh: refresh(tenant, proj)                     # a token with at least an hour left
+        from .secrets import scm_secret_name
+        name = scm_secret_name(tenant, pid)
+        region, acct = os.environ.get("AWS_REGION", "us-east-1"), self.sts_account()
+        policy = {"Version": "2012-10-17", "Statement": [{"Effect": "Allow", "Action": "secretsmanager:GetSecretValue",
+                  "Resource": f"arn:aws:secretsmanager:{region}:{acct}:secret:{name}-??????"}]}
+        r = self.sts.assume_role(RoleArn=role, RoleSessionName=("job-" + str(job["id"]))[:64], DurationSeconds=900,
+                                 Policy=json.dumps(policy))["Credentials"]
+        return [{"name": "CLONE_SECRET_NAME", "value": name, "type": "PLAINTEXT"},
+                {"name": "CLONE_AWS_ACCESS_KEY_ID", "value": r["AccessKeyId"], "type": "PLAINTEXT"},
+                {"name": "CLONE_AWS_SECRET_ACCESS_KEY", "value": r["SecretAccessKey"], "type": "PLAINTEXT"},
+                {"name": "CLONE_AWS_SESSION_TOKEN", "value": r["SessionToken"], "type": "PLAINTEXT"}]
+
+    @property
+    def sts(self):
+        if getattr(self, "_sts", None) is None:
+            from .aws import client
+            self._sts = client("sts")
+        return self._sts
+
+    @sts.setter
+    def sts(self, c): self._sts = c
+
+    def sts_account(self) -> str:
+        return os.environ.get("AWS_ACCOUNT_ID") or self.sts.get_caller_identity()["Account"]
 
     @property
     def codebuild(self):
@@ -89,10 +136,11 @@ class CodeBuildDispatcher:
     def dispatch(self, job: dict, owner: str) -> str:
         tenant, jid = str(job["tenant_id"]), str(job["id"])
         try:
-            r = self.codebuild.start_build(projectName=self.project, environmentVariablesOverride=build_env(job, owner),
+            env_over = build_env(job, owner) + self.clone_env(job)
+            r = self.codebuild.start_build(projectName=self.project, environmentVariablesOverride=env_over,
                                            idempotencyToken=owner)
         except Exception as e:     # throttled, quota, misconfigured: give the slot back, retry with backoff
-            res = self.q.fail(tenant, jid, owner, f"codebuild StartBuild failed: {type(e).__name__}: {e}")
+            res = self.q.fail(tenant, jid, owner, f"codebuild StartBuild failed: {type(e).__name__}: {redact_creds(str(e))}")
             obs.log(log, logging.ERROR, "dispatch failed", job=jid, action=res, error=str(e))
             if res == "dead":
                 try:

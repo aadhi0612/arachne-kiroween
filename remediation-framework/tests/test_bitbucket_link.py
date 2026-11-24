@@ -757,8 +757,8 @@ def test_connect_page_bitbucket_flow_contract():
     for needle in ("Continue with Bitbucket", "arachne-bitbucket", "/auth/bitbucket/start?mode=", "/v1/scm/bitbucket/", "Enter a URL instead",
                    "Bitbucket sign-in is not configured yet", "Disconnect Bitbucket", "Create Bitbucket repository", "Create it on",
                    "Bitbucket Cloud only", "Bitbucket Server and Data Center are not supported yet", "Authorized apps", "Choose a workspace",
-                   "Scanning and fixing private repositories is not supported yet",
-                   "scanning and automatic fix jobs support public repositories only for now"):
+                   "Arachne will use its token to scan and fix it",
+                   "Arachne clones them for scans and fixes with the token you connect with"):
         assert needle in html, needle
     assert "innerHTML" not in html and "alert(" not in html and "postMessage('*'" not in html
     assert "Continue with GitHub" in html and "Continue with GitLab" in html                     # the others stay

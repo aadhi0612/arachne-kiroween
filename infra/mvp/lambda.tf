@@ -149,7 +149,7 @@ resource "aws_lambda_function" "api" {
   }
 
   environment {
-    variables = {
+    variables = merge(local.private_env, local.private_api_env, {
       PROFILE           = "prod"
       LOG_LEVEL         = "INFO"
       REMEDIATION_STORE = "dynamodb"
@@ -195,7 +195,7 @@ resource "aws_lambda_function" "api" {
       # GitHubGuard: writes only to this one repo; GITHUB_LIVE_WRITES=1 turns dry-run off (demo: real PRs)
       GITHUB_ALLOWED_REPO = var.github_allowed_repo
       GITHUB_LIVE_WRITES  = var.enable_github_scm ? "1" : "0"
-    }
+    })
   }
 
   depends_on = [aws_iam_role_policy.api, aws_iam_role_policy.api_advisories, aws_ecr_repository_policy.lambda_pull]

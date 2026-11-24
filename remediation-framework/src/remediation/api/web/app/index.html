@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="theme-color" content="#eef7f6">
 <meta name="color-scheme" content="light dark">
-<meta name="arachne-version" content="9034a4d565">
+<meta name="arachne-version" content="7029b01e73">
 <title>Arachne — Work mode</title>
 <script id="theme-init">(function(){var d=document.documentElement,K='arachne-theme',E='arachne-themechange',m=window.matchMedia?window.matchMedia('(prefers-color-scheme: dark)'):null;function g(k){try{return localStorage.getItem(k)}catch(e){return null}}function s(k,v){try{localStorage.setItem(k,v)}catch(e){}}function ok(v){return v==='light'||v==='dark'}var t=g(K);if(!ok(t)){t=g('arachne-docs-theme');if(ok(t))s(K,t);else t=null}if(t)d.setAttribute('data-theme',t);function dark(){var a=d.getAttribute('data-theme');return a?a==='dark':!!(m&&m.matches)}function paint(){var on=dark(),i,b=document.querySelectorAll('[data-theme-toggle]'),c=document.querySelector('meta[name=theme-color]');d.setAttribute('data-scheme',on?'dark':'light');for(i=0;i<b.length;i++)b[i].setAttribute('aria-pressed',on?'true':'false');if(c)c.setAttribute('content',on?'#0a1819':'#eef7f6')}function apply(v,save){if(ok(v))d.setAttribute('data-theme',v);else d.removeAttribute('data-theme');if(save&&ok(v))s(K,v);paint();try{window.dispatchEvent(new CustomEvent(E,{detail:{theme:dark()?'dark':'light'}}))}catch(e){}}window.arachneTheme={isDark:dark,set:function(v){apply(v,true)},toggle:function(){apply(dark()?'light':'dark',true)}};if(m){var f=function(){if(!d.getAttribute('data-theme'))apply(null)};if(m.addEventListener)m.addEventListener('change',f);else if(m.addListener)m.addListener(f)}window.addEventListener('storage',function(e){if(e.key===K&&ok(e.newValue))apply(e.newValue)});document.addEventListener('click',function(e){var x=e.target&&e.target.closest?e.target.closest('[data-theme-toggle]'):null;if(x){e.preventDefault();window.arachneTheme.toggle()}});document.addEventListener('DOMContentLoaded',paint);paint()})();</script>
 <link rel="stylesheet" href="/static/app.css?v=3ecd0b91a4">
@@ -648,7 +648,7 @@ function githubPanel({ refreshList, setManual }) {
     });
     const count = h('span', { class: 'hint' }, '');
     const privNote = h('div', { class: 'limits', role: 'note' }, h('b', {}, 'Private repositories'),
-      'You can connect them, but scanning and automatic fix jobs support public repositories only for now.');
+      'Arachne clones them for scans and fixes with the token you connect with; it never reaches the fix sandbox.');
     const dis = actBtn('Disconnect GitHub', 'sm danger', async () => {
       try {
         const r = await api('/v1/scm/github', { method: 'DELETE' }); await ghStatus(true);
@@ -790,7 +790,7 @@ function gitlabPanel({ refreshList, setManual }) {
     });
     const count = h('span', { class: 'hint' }, '');
     const privNote = h('div', { class: 'limits', role: 'note' }, h('b', {}, 'Private projects'),
-      'You can connect them, but scanning and automatic fix jobs support public repositories only for now.');
+      'Arachne clones them for scans and fixes with the token you connect with; it never reaches the fix sandbox.');
     const dis = actBtn('Disconnect GitLab', 'sm danger', async () => {
       try {
         const r = await api('/v1/scm/gitlab', { method: 'DELETE' }); await glStatus(true);
@@ -939,7 +939,7 @@ function bitbucketPanel({ refreshList, setManual }) {
     });
     const count = h('span', { class: 'hint' }, '');
     const privNote = h('div', { class: 'limits', role: 'note' }, h('b', {}, 'Private repositories'),
-      'You can connect them, but scanning and automatic fix jobs support public repositories only for now.');
+      'Arachne clones them for scans and fixes with the token you connect with; it never reaches the fix sandbox.');
     const dis = actBtn('Disconnect Bitbucket', 'sm danger', async () => {
       try {
         await api('/v1/scm/bitbucket', { method: 'DELETE' }); await bbStatus(true); BB.spaces = null;
@@ -1054,7 +1054,7 @@ function publishPanel(getSent, getProject) {
           notify(`Connected ${repo.full_name}.`, { kind: 'info' }); conn.hidden = true;
           const c = r0.connection;
           if (c.fix_jobs) { acts.append(h('button', { class: 'btn primary', type: 'button', onclick: () => go('findings_project', { id: c.id, name: c.name, repo: c.repo }) }, 'Scan it')); rsay.textContent = ''; }
-          else { rsay.className = 'formmsg'; rsay.textContent = 'Connected. Scanning and fixing private repositories is not supported yet.'; }
+          else { rsay.className = 'formmsg'; rsay.textContent = 'Connected. Arachne will use its token to scan and fix it.'; }
         } catch (e) { if (isQuota(e)) { showQuotaModal(e.body); return; } rsay.className = 'formmsg err'; rsay.textContent = ghText(e); }
       });
       acts.append(conn);
@@ -1120,7 +1120,7 @@ function gitlabPublishPanel(getSent, getProject) {
           notify(`Connected ${repo.full_name}.`, { kind: 'info' }); conn.hidden = true;
           const c = r0.connection;
           if (c.fix_jobs) { acts.append(h('button', { class: 'btn primary', type: 'button', onclick: () => go('findings_project', { id: c.id, name: c.name, repo: c.repo }) }, 'Scan it')); rsay.textContent = ''; }
-          else { rsay.className = 'formmsg'; rsay.textContent = 'Connected. Scanning and fixing private repositories is not supported yet.'; }
+          else { rsay.className = 'formmsg'; rsay.textContent = 'Connected. Arachne will use its token to scan and fix it.'; }
         } catch (e) { if (isQuota(e)) { showQuotaModal(e.body); return; } rsay.className = 'formmsg err'; rsay.textContent = ghText(e); }
       });
       acts.append(conn);
@@ -1188,7 +1188,7 @@ function bitbucketPublishPanel(getSent, getProject) {
           notify(`Connected ${repo.full_name}.`, { kind: 'info' }); conn.hidden = true;
           const c = r0.connection;
           if (c.fix_jobs) { acts.append(h('button', { class: 'btn primary', type: 'button', onclick: () => go('findings_project', { id: c.id, name: c.name, repo: c.repo }) }, 'Scan it')); rsay.textContent = ''; }
-          else { rsay.className = 'formmsg'; rsay.textContent = 'Connected. Scanning and fixing private repositories is not supported yet.'; }
+          else { rsay.className = 'formmsg'; rsay.textContent = 'Connected. Arachne will use its token to scan and fix it.'; }
         } catch (e) { if (isQuota(e)) { showQuotaModal(e.body); return; } rsay.className = 'formmsg err'; rsay.textContent = ghText(e); }
       });
       acts.append(conn);
@@ -1420,7 +1420,7 @@ VIEWS.connect = async function renderConnect() {
       h('div', { class: 'field' }, h('label', { for: 'c-name' }, 'Display name (optional)'), name)),
     h('fieldset', { class: 'cstep' }, h('legend', {}, h('i', {}, '03'), 'Access'),
       h('div', { class: 'limits', role: 'note' }, h('b', {}, 'Private repositories'),
-        'Connect with a token to open PRs; scanning and automatic fix jobs currently support public repositories only.'),
+        'Connect with a token: Arachne uses it to clone the repository for scans and fixes and to open PRs.'),
       h('div', { class: 'access', role: 'radiogroup', 'aria-label': 'Access' }, accCards), tokBox),
     h('div', { class: 'row' }, btn), msg);
   setProv(fromGitlab ? 'gitlab' : fromBitbucket ? 'bitbucket' : 'github');

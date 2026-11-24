@@ -107,6 +107,7 @@ class Service:
         # connection's clone. None = the default (the per-connection secret, renewing an expiring GitLab/Bitbucket
         # sign-in first). The CodeBuild fix job installs a job-scoped provider (one secret, temporary credentials).
         self.clone_credentials = None
+        self.clone_refresh = None                                 # clone_refresh.make_refresher(...): renews an expiring sign-in
 
     # ---- scopes
     @property

@@ -271,7 +271,7 @@ def connect_repos(svc, gl: GitLabUser, tenant: str, actor: str, account_id, name
                         "detail": "Connecting a private project needs an owner or admin role in this organisation."}); continue
         try:
             conn = C.connect(svc, tenant, actor, account_id, "gitlab", meta["full_name"],
-                             token=gl.token if meta["visibility"] == "private" else None)
+                             token=gl.token if meta["visibility"] == "private" else None, linked_by=account_id)
             out.append({"full_name": meta["full_name"], "ok": True, "connection": conn})
         except C.ConnectError as e:
             out.append({"full_name": name, "ok": False, "error": e.code, "detail": e.detail})

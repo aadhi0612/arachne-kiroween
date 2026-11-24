@@ -69,7 +69,7 @@ def _writer(svc: Service):
     return svc.secret_store
 
 
-def connect(svc: Service, tenant: str, actor: str, account_id, provider, repo, host=None, name=None, token=None) -> dict:
+def connect(svc: Service, tenant: str, actor: str, account_id, provider, repo, host=None, name=None, token=None, linked_by=None) -> dict:
     if provider not in registry.PROVIDERS:
         raise ConnectError("invalid_provider", "Choose a provider: GitHub, GitLab, Bitbucket, Azure DevOps or Any Git.", "provider")
     if host is not None and not isinstance(host, str) or not isinstance(repo, str):
@@ -91,11 +91,12 @@ def connect(svc: Service, tenant: str, actor: str, account_id, provider, repo, h
     if visibility == "private" and tok is None:
         raise ConnectError("private_needs_token",
                            f"{ref.repo_id} is private or does not exist. Check the name, or add a token so Arachne can "
-                           "open pull requests (scanning and fix jobs support public repositories only for now).", "repo")
+                           "open pull requests and to clone the repository for scans and fixes.", "repo")
     display = (name or "").strip()[:100] or ref.repo_id.split("/")[-1]
     if any(ord(c) < 32 for c in display): raise ConnectError("invalid_name", "The display name has control characters.", "name")
     block = {**ref.to_params(), "visibility": visibility, "token": False,
              "connected_at": dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds")}
+    if linked_by and tok is not None: block["linked_by"] = str(linked_by)     # whose sign-in minted the token (renewed before a clone)
     pid = svc.add_project(tenant, actor, display, ref.key, None, {}, account_id=account_id, scm_block=block,
                           provider=ref.provider)
     svc.audit(tenant, actor, "scm.connect", pid, {"provider": ref.provider, "repo": ref.key, "visibility": visibility})
