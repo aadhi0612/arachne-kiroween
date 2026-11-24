@@ -61,3 +61,28 @@ def test_launch_failure_is_recorded_as_error(W):
     W.svc.scan_launcher = nope
     st = W.svc.start_scan(p.tenant, pid)
     assert st["status"] == "error" and st["code"] == "scan_unavailable"
+
+
+def test_scan_finds_dependency_files_in_subfolders_and_reports_each_location(W):
+    import shutil, subprocess
+    from remediation.scm.probe import ScmNet
+    import httpx
+    from conftest import REPOS
+    state = {}
+
+    def run(argv, **kw):
+        if "clone" in argv:
+            dest = argv[-1]; state["dest"] = dest
+            shutil.copytree(REPOS / "py-yamlish", dest + "/services/api")          # nothing at the root, a project one folder down
+            (__import__("pathlib").Path(dest) / "README.md").write_text("x")
+            return subprocess.CompletedProcess(argv, 0, "", "")
+        return subprocess.CompletedProcess(argv, 0, "services/api/requirements.txt\n" if "ls-tree" in argv else "", "")
+
+    http = httpx.Client(transport=httpx.MockTransport(lambda r: httpx.Response(200, json={"private": False, "visibility": "public"})))
+    W.svc.scm_net = ScmNet(resolver=lambda h: ["140.82.112.3"], http=http, run=run)
+    W.svc.secret_store = MemorySecretStore()
+    p = wperson(W)
+    pid = C.connect(W.svc, p.tenant, "u", p.aid, "github", f"o/m-{uuid.uuid4().hex[:6]}")["id"]
+    out, meta = W.svc._scan(p.tenant, pid)
+    assert [l["path"] for l in meta["locations"]] == ["services/api"] and meta["dependencies"] > 0
+    assert meta["ecosystem"] == meta["locations"][0]["ecosystem"] and isinstance(out, list)

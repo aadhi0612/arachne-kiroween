@@ -285,7 +285,26 @@ class Service:
 
     # What a scan reads: the repository's top-level files only (manifests, lockfiles), plus the two directories some
     # ecosystems detect by. Everything else is never downloaded.
-    SCAN_SPARSE = ("/*", "!/*/", "/.meteor/", "/.github/workflows/")
+    SCAN_SPARSE = ("/*", "!/*/", "/.meteor/", "/.github/workflows/")      # the root-only fallback if the tree cannot be listed
+    SCAN_NAMES = frozenset({
+        "requirements.txt", "requirements.in", "pyproject.toml", "poetry.lock", "pipfile", "pipfile.lock",
+        "package.json", "package-lock.json", "yarn.lock", "pnpm-lock.yaml", "npm-shrinkwrap.json",
+        "go.mod", "go.sum", "pom.xml", "build.gradle", "build.gradle.kts", "gradle.lockfile",
+        "cargo.toml", "cargo.lock", "composer.json", "composer.lock", "gemfile", "gemfile.lock",
+        "packages.config", "packages.lock.json", "pubspec.yaml", "package.swift", "mix.exs", "rebar.config"})
+    SCAN_SKIP_DIRS = frozenset({"node_modules", "vendor", "dist", "build", "target", "venv", ".venv", "site-packages",
+                                "__pycache__", ".git", "bower_components", "third_party"})
+    SCAN_MAX_FILES, SCAN_MAX_DEPTH, SCAN_MAX_DIRS = 400, 6, 100
+
+    @classmethod
+    def scan_wanted(cls, path: str) -> bool:
+        """A dependency file worth fetching for a scan: right name (requirements*.txt, *.csproj and the lockfiles below),
+        not inside a vendored or build directory, not deeper than SCAN_MAX_DEPTH, and with no glob characters."""
+        parts = path.split("/")
+        if len(parts) > cls.SCAN_MAX_DEPTH or any(c in path for c in "*?[]\\!") or any(p in cls.SCAN_SKIP_DIRS for p in parts[:-1]):
+            return False
+        n = parts[-1].lower()
+        return n in cls.SCAN_NAMES or (n.startswith("requirements") and n.endswith(".txt")) or n.endswith(".csproj")
 
     def _git_clone(self, ref, dest: Path, token: str | None, manifests_only: bool = False) -> None:
         from .scm.probe import _AUTH_HINTS, clone_auth_env, git_argv, git_env, redact
@@ -296,9 +315,6 @@ class Service:
         clone = ["clone", "--depth", "1"]
         if manifests_only: clone += ["--filter=blob:none", "--no-checkout"]     # history-free, no file contents yet
         steps = [base + clone + ["--", ref.clone_url, str(dest)]]
-        if manifests_only:                                    # then fetch only the top-level files' contents
-            steps += [base + ["-C", str(dest), "sparse-checkout", "set", "--no-cone", *self.SCAN_SPARSE],
-                      base + ["-C", str(dest), "checkout"]]
         for argv in steps:
             try:
                 r = self.net().run(argv, capture_output=True, text=True, timeout=300, env=env)
@@ -310,6 +326,22 @@ class Service:
                 shutil.rmtree(dest, ignore_errors=True)
                 if any(h in err.lower() for h in _AUTH_HINTS): raise _CloneAuthRefused(err)
                 raise RuntimeError("clone failed: " + err)
+        if manifests_only: self._fetch_scan_files(base, dest, env)
+
+    def _fetch_scan_files(self, base: list, dest: Path, env: dict) -> None:
+        """The clone has every tree but no file contents. List the paths (trees only: no blob is downloaded), keep the
+        dependency files wherever they sit, and fetch just those. A repository whose tree cannot be listed falls back to
+        the top-level files."""
+        r = self.net().run(base + ["-C", str(dest), "ls-tree", "-r", "--name-only", "HEAD"], capture_output=True, text=True,
+                           timeout=120, env=env)
+        paths = [p for p in (r.stdout or "").splitlines() if self.scan_wanted(p)][: self.SCAN_MAX_FILES] if r.returncode == 0 else []
+        patterns = ["/" + p for p in sorted(paths, key=lambda p: (p.count("/"), p))] if paths else list(self.SCAN_SPARSE)
+        for argv, inp in ((base + ["-C", str(dest), "sparse-checkout", "set", "--no-cone", "--stdin"], "\n".join(patterns) + "\n"),
+                          (base + ["-C", str(dest), "checkout"], None)):
+            rr = self.net().run(argv, capture_output=True, text=True, timeout=300, env=env, **({"input": inp} if inp else {}))
+            if rr.returncode:
+                shutil.rmtree(dest, ignore_errors=True)
+                raise RuntimeError("clone failed: could not fetch the dependency files")
 
     def checkout(self, project: dict, dest: Path, token_provider=None, manifests_only: bool = False) -> Path:
         if project.get("local_path"):
@@ -407,32 +439,45 @@ class Service:
         return self._scan(tenant, project_id)[0]
 
     def _scan(self, tenant, project_id) -> tuple[list[dict], dict]:
-        """(findings, what the scan saw): the ecosystem, the manifest files found at the root, and how many pinned
-        dependencies it could check, so an empty result can say WHY it is empty."""
+        """(findings, what the scan saw). Every folder that holds a dependency file is checked as its own location
+        (the repository root first); `locations` lists each with its ecosystem, pinned-dependency count and findings, so
+        an empty result can say WHY it is empty."""
         proj = self._project(tenant, project_id)
         self.require_public(proj)
-        deps, out, meta = [], [], {"ecosystem": None, "manifests": [], "dependencies": 0}
+        deps, out, locs = [], [], []
         with tempfile.TemporaryDirectory(dir=self.workspace_root) as t:
-            repo = self.checkout(proj, Path(t) / "r", manifests_only=True)      # a scan reads only the top-level manifests
-            eco = ecosystems.detect(repo)
-            if not eco: return [], meta
-            meta["ecosystem"] = getattr(eco, "name", type(eco).__name__)
-            meta["manifests"] = [f for f in getattr(eco, "manifest_files", ()) if (Path(repo) / f).exists()][:8]
-            for d in eco.declared_deps(repo):
-                deps.append(d)
-                for m in self.vulns.lookup(d.ecosystem, d.name, d.version):
-                    out.append({"package": d.name, "version": d.version, "direct": d.direct, "advisory": m.advisory.id,
-                                "summary": m.advisory.summary, "fix_state": m.fix_state.value, "fixed_versions": m.fixed_versions,
-                                **self.vulns.enrich(m), "source": m.advisory.source, "license": m.advisory.license,
-                                "_severity": m.advisory.severity})
+            repo = Path(self.checkout(proj, Path(t) / "r", manifests_only=True))     # a scan reads only dependency files
+            dirs = sorted({str(p.parent.relative_to(repo)) for p in repo.rglob("*") if p.is_file() and ".git" not in p.parts},
+                          key=lambda d: (d != ".", d.count("/"), d))[: self.SCAN_MAX_DIRS]
+            seen = set()
+            for d in dirs:
+                root = repo if d == "." else repo / d
+                eco = ecosystems.detect(root)
+                if not eco: continue
+                ldeps, n_found = list(eco.declared_deps(root)), 0
+                for dep in ldeps:
+                    for m in self.vulns.lookup(dep.ecosystem, dep.name, dep.version):
+                        n_found += 1
+                        key = (dep.name, dep.version, m.advisory.id)
+                        if key in seen: continue
+                        seen.add(key)
+                        out.append({"package": dep.name, "version": dep.version, "direct": dep.direct, "advisory": m.advisory.id,
+                                    "summary": m.advisory.summary, "fix_state": m.fix_state.value, "fixed_versions": m.fixed_versions,
+                                    **self.vulns.enrich(m), "source": m.advisory.source, "license": m.advisory.license,
+                                    "_severity": m.advisory.severity, "path": d})
+                deps += ldeps
+                locs.append({"path": d, "ecosystem": getattr(eco, "name", type(eco).__name__),
+                             "manifests": [f for f in getattr(eco, "manifest_files", ()) if (root / f).exists()][:4],
+                             "dependencies": len(ldeps), "findings": n_found})
         repos, tid, pid = self._tenant(tenant), str(tenant), str(project_id)
         for f in out:
-            sev = f.pop("_severity")
+            sev, f = f.pop("_severity"), {k: v for k, v in f.items() if k != "path"}
             try: repos.findings.upsert(tid, pid, {**f, "severity": sev})
             except ScopeViolation:      # a value that cannot be a key part ('#'): reported, not stored
                 obs.log(log, logging.WARNING, "finding not stored", package=f["package"], advisory=f["advisory"])
         self._record_inventory(repos, tid, pid, deps)
-        meta["dependencies"] = len(deps)
+        meta = {"ecosystem": locs[0]["ecosystem"] if locs else None, "manifests": locs[0]["manifests"] if locs else [],
+                "dependencies": sum(l["dependencies"] for l in locs), "locations": locs[:100]}
         return out, meta
 
     # ---- background scans: the request returns at once; the scan runs elsewhere and records its state on the project
