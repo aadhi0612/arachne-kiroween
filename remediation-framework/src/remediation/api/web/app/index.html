@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="theme-color" content="#eef7f6">
 <meta name="color-scheme" content="light dark">
-<meta name="arachne-version" content="8370026030">
+<meta name="arachne-version" content="227c45d11f">
 <title>Arachne — Work mode</title>
 <script id="theme-init">(function(){var d=document.documentElement,K='arachne-theme',E='arachne-themechange',m=window.matchMedia?window.matchMedia('(prefers-color-scheme: dark)'):null;function g(k){try{return localStorage.getItem(k)}catch(e){return null}}function s(k,v){try{localStorage.setItem(k,v)}catch(e){}}function ok(v){return v==='light'||v==='dark'}var t=g(K);if(!ok(t)){t=g('arachne-docs-theme');if(ok(t))s(K,t);else t=null}if(t)d.setAttribute('data-theme',t);function dark(){var a=d.getAttribute('data-theme');return a?a==='dark':!!(m&&m.matches)}function paint(){var on=dark(),i,b=document.querySelectorAll('[data-theme-toggle]'),c=document.querySelector('meta[name=theme-color]');d.setAttribute('data-scheme',on?'dark':'light');for(i=0;i<b.length;i++)b[i].setAttribute('aria-pressed',on?'true':'false');if(c)c.setAttribute('content',on?'#0a1819':'#eef7f6')}function apply(v,save){if(ok(v))d.setAttribute('data-theme',v);else d.removeAttribute('data-theme');if(save&&ok(v))s(K,v);paint();try{window.dispatchEvent(new CustomEvent(E,{detail:{theme:dark()?'dark':'light'}}))}catch(e){}}window.arachneTheme={isDark:dark,set:function(v){apply(v,true)},toggle:function(){apply(dark()?'light':'dark',true)}};if(m){var f=function(){if(!d.getAttribute('data-theme'))apply(null)};if(m.addEventListener)m.addEventListener('change',f);else if(m.addListener)m.addListener(f)}window.addEventListener('storage',function(e){if(e.key===K&&ok(e.newValue))apply(e.newValue)});document.addEventListener('click',function(e){var x=e.target&&e.target.closest?e.target.closest('[data-theme-toggle]'):null;if(x){e.preventDefault();window.arachneTheme.toggle()}});document.addEventListener('DOMContentLoaded',paint);paint()})();</script>
 <link rel="stylesheet" href="/static/app.css?v=3ecd0b91a4">
@@ -1483,6 +1483,17 @@ VIEWS.findings_project = async function renderFindingsProject(project) {
   }
   const body = h('div', {}, h('div', { class: 'loading' }, h('i'), 'Loading'));
   const pid = encodeURIComponent(project.id);
+  // Why a scan found nothing: nothing to read, nothing pinned, or checked and clean.
+  function emptyScan(st) {
+    if (st && st.status === 'done' && !st.ecosystem)
+      return empty('No supported dependency file at the top of this repository.', 'Arachne reads requirements.txt, package.json, go.mod, pom.xml, Cargo.toml and similar files in the repository root.');
+    if (st && st.status === 'done' && st.dependencies === 0)
+      return empty('Found ' + ((st.manifests || []).join(', ') || 'a dependency file') + ', but no pinned versions to check.',
+        'Pin versions (for example requests==2.31.0) or commit a lockfile, so Arachne can match them against advisories.');
+    if (st && st.status === 'done')
+      return empty('No known vulnerabilities.', 'Checked ' + st.dependencies + ' pinned ' + (st.dependencies === 1 ? 'dependency' : 'dependencies') + '. Press "Scan now" to check again.');
+    return empty('No vulnerable dependencies found.', 'Press "Scan now" to check again.');
+  }
   const scanBtn = actBtn('Scan now', 'primary', async () => {
     try { await api(`/api/projects/${pid}/scan/start`, { method: 'POST' }); await followScan(); }
     catch (e) { if (isQuota(e)) showQuotaModal(e.body); else throw e; }
@@ -1491,12 +1502,12 @@ VIEWS.findings_project = async function renderFindingsProject(project) {
   async function followScan() {
     const t0 = navToken;
     scanBtn.disabled = true;
-    body.replaceChildren(h('div', { class: 'loading' }, h('i'), 'Scanning in progress… this usually takes a few seconds.'));
+    body.replaceChildren(h('div', { class: 'loading' }, h('i'), 'Scanning for vulnerabilities… this usually takes a few seconds.'));
     try {
       for (let i = 0; i < 150; i++) {
         const st = await api(`/api/projects/${pid}/scan`);
         if (t0 !== navToken) return;
-        if (st.status === 'done') { paintFindings((await api('/api/findings')).filter(f => f.project_id === project.id)); return; }
+        if (st.status === 'done') { paintFindings((await api('/api/findings')).filter(f => f.project_id === project.id), st); return; }
         if (st.status === 'error') { body.replaceChildren(empty('The scan did not complete.', st.detail || 'Try again.')); return; }
         if (st.status === 'idle') { body.replaceChildren(empty('No scan is running.', 'Press "Scan now".')); return; }
         await new Promise(r => setTimeout(r, 2000));
@@ -1504,20 +1515,20 @@ VIEWS.findings_project = async function renderFindingsProject(project) {
       body.replaceChildren(empty('The scan is taking longer than expected.', 'Check back in a minute.'));
     } finally { scanBtn.disabled = false; }
   }
-  function paintFindings(findings) {
+  function paintFindings(findings, st) {
     body.replaceChildren(findings.length
       ? table([{ label: 'Package', cls: 'lead code' }, { label: 'Version', cls: 'code' }, { label: 'Advisory', cls: 'code' }, { label: 'Fix' }, { label: 'KEV' }, { label: 'EPSS', cls: 'num' }, { label: '', cls: 'act' }],
         findings.map(f => ({ cells: [f.package, f.version, f.advisory,
           f.fix_state === 'fixed' ? h('span', { class: 'ver' }, h('span', { class: 'to' }, (f.fixed_versions || []).join(', '))) : pill('no_fix_known'),
           f.kev ? pill('kev', 'KEV') : '', f.epss === undefined || f.epss === null ? '' : String(f.epss),
           f.fix_state === 'fixed' ? actBtn('Fix this', 'sm primary', () => fixThis(project.id)) : ''] })))
-      : empty('No vulnerable dependencies found.', 'Press "Scan now" to check again.'));
+      : emptyScan(st));
   }
   guarded(async () => {
     const st = await api(`/api/projects/${pid}/scan`);
     if (st.status === 'running') { if (t === navToken) await followScan(); return; }      // reopened while a scan is running
     const fs = await api('/api/findings');
-    if (t === navToken) paintFindings(fs.filter(f => f.project_id === project.id));
+    if (t === navToken) paintFindings(fs.filter(f => f.project_id === project.id), st);
   });
   return [
     back(),
