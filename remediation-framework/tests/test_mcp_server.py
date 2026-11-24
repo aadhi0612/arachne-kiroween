@@ -107,7 +107,7 @@ def test_initialize_ping_and_scope_filtered_tools(w):
     assert names == set(TOOLS)
     read = rpc(w.mcp, tok(w, a, READ), "tools/list").json()["result"]["tools"]
     assert {t["name"] for t in read} == {"advisories_latest", "advisories_search", "advisory_explain", "repos_affected",
-                                         "propose_version", "job_status"} and all(t["annotations"]["readOnlyHint"] for t in read)
+                                         "propose_version", "scan_report", "job_status"} and all(t["annotations"]["readOnlyHint"] for t in read)
     r = rpc(w.mcp, tok(w, a, READ), "tools/call", {"name": "fix_submit", "arguments": {"project_id": str(uuid.uuid4()), "idempotency_key": "k" * 8}})
     assert r.status_code == 403 and "insufficient_scope" in r.json()["error"]["message"]
 

@@ -115,7 +115,7 @@ Verify:
 1. If the client needs a restart or a new session before new MCP servers appear, tell me, and wait.
 2. List the server's tools (tools/list). Then call advisories_latest with limit 1 and tell me whether it succeeded.
 3. Report the tool names you see. An owner or admin sees 8: advisories_latest, advisories_search, advisory_explain,
-   repos_affected, propose_version, job_status, fix_submit, pr_open. Fewer is normal for member or viewer roles.
+   repos_affected, propose_version, scan_report, job_status, fix_submit, pr_open. Fewer is normal for member or viewer roles.
 4. If you cannot reach the server from inside this session, run the curl checks from
    https://arachne.withaadhi.com/docs/mcp/install/#verify, which read the token from $ARACHNE_TOKEN without printing it.
 5. On 401, tell me which message you got (missing bearer token, or invalid or revoked access token) and stop.</code></pre>
@@ -254,14 +254,14 @@ curl -s "$MCP" -H "$AUTH" -H 'Content-Type: application/json' \
 <pre><code class="lang-json">{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":"2025-06-18","capabilities":{"tools":{}},"serverInfo":{"name":"remediation-mcp","version":"1.1"}}}</code></pre>
 <pre><code class="lang-bash">curl -s "$MCP" -H "$AUTH" -H 'Content-Type: application/json' \
   -d '{"jsonrpc":"2.0","id":2,"method":"tools/list"}'</code></pre>
-<p>Expected shape (abbreviated; an owner or admin sees all eight tools):</p>
+<p>Expected shape (abbreviated; an owner or admin sees all nine tools):</p>
 <pre><code class="lang-json">{"jsonrpc":"2.0","id":2,"result":{"tools":[
   {"name":"advisories_latest","description":"Newest advisories in the local database, ...",
    "inputSchema":{"type":"object","properties":{"since_cursor":{"type":"string"},"ecosystem":{"type":"string"},
      "limit":{"type":"integer","minimum":1,"maximum":100}},"required":[],"additionalProperties":false},
    "annotations":{"readOnlyHint":true,"destructiveHint":false}},
   {"name":"advisories_search", ...}, {"name":"advisory_explain", ...}, {"name":"repos_affected", ...},
-  {"name":"propose_version", ...}, {"name":"job_status", ...}, {"name":"fix_submit", ...}, {"name":"pr_open", ...}]}}</code></pre>
+  {"name":"propose_version", ...}, {"name":"scan_report", ...}, {"name":"job_status", ...}, {"name":"fix_submit", ...}, {"name":"pr_open", ...}]}}</code></pre>
 <p>And a real tool call, free and read-only:</p>
 <pre><code class="lang-bash">curl -s "$MCP" -H "$AUTH" -H 'Content-Type: application/json' -d '{
   "jsonrpc":"2.0","id":3,"method":"tools/call",
@@ -272,7 +272,7 @@ curl -s "$MCP" -H "$AUTH" -H 'Content-Type: application/json' \
 <ul>
   <li><code>401 {"error":"invalid_token","detail":"missing bearer token"}</code>: the header did not arrive (check quoting and the variable).</li>
   <li><code>401 … "invalid or revoked access token"</code>: wrong, truncated or revoked token.</li>
-  <li>The client connects but shows fewer than 8 tools: your role in the organisation does not allow the others (see <a href="/docs/concepts/#organisations-and-roles">roles</a>).</li>
+  <li>The client connects but shows fewer than 9 tools: your role in the organisation does not allow the others (see <a href="/docs/concepts/#organisations-and-roles">roles</a>).</li>
 </ul>
 <p>More in <a href="/docs/troubleshooting/">Troubleshooting</a>.</p></div>
 

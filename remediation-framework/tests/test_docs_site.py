@@ -18,7 +18,7 @@ from remediation.api.web_assets import THEME_HEAD, THEME_KEY, file_hash, asset_p
 ROOT = Path(__file__).resolve().parents[2]
 INFRA = ROOT / "infra" / "mvp"
 TOOLS = ("advisories_latest", "advisories_search", "advisory_explain", "repos_affected", "propose_version",
-         "job_status", "fix_submit", "pr_open")
+         "scan_report", "job_status", "fix_submit", "pr_open")
 
 
 def _build_module():
