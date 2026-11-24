@@ -131,6 +131,15 @@ resource "aws_iam_role_policy" "api" {
 }
 
 ############ Function ############
+resource "aws_iam_role_policy" "api_scan_self" {
+  name = "scan-self-invoke"
+  role = aws_iam_role.api.id
+  policy = jsonencode({
+    Version   = "2012-10-17"
+    Statement = [{ Effect = "Allow", Action = "lambda:InvokeFunction", Resource = "arn:aws:lambda:${var.region}:${var.account_id}:function:${local.p}-api" }]
+  })
+}
+
 resource "aws_lambda_function" "api" {
   function_name = "${local.p}-api"
   role          = aws_iam_role.api.arn
@@ -141,7 +150,7 @@ resource "aws_lambda_function" "api" {
   ephemeral_storage {
     size = 4096 # MB: scans clone the connected repo into /tmp; a big working tree overflowed the 512 MB default
   }
-  timeout = 29 # API Gateway HTTP APIs stop waiting at 30 s
+  timeout = 120 # HTTP requests are still cut at 30 s by API Gateway; the extra time is for background scans (async self-invoke)
 
   logging_config {
     log_format = "Text" # the app already writes JSON lines (obs.JsonFormatter)
@@ -190,8 +199,9 @@ resource "aws_lambda_function" "api" {
       REGISTRY_MODE            = "public" # no mirror host in the serverless stack
       ADVISORY_REFRESH_SECONDS = tostring(var.advisory_refresh_seconds)
 
-      LLM_PROVIDER = "mock"
-      SCM          = var.enable_github_scm ? "github" : "local"
+      SCAN_FUNCTION_NAME = "${local.p}-api" # background scans invoke this function asynchronously
+      LLM_PROVIDER       = "mock"
+      SCM                = var.enable_github_scm ? "github" : "local"
       # GitHubGuard: writes only to this one repo; GITHUB_LIVE_WRITES=1 turns dry-run off (demo: real PRs)
       GITHUB_ALLOWED_REPO = var.github_allowed_repo
       GITHUB_LIVE_WRITES  = var.enable_github_scm ? "1" : "0"

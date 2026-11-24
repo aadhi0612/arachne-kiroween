@@ -276,7 +276,7 @@ def connect_repos(svc, gl: GitLabUser, tenant: str, actor: str, account_id, name
         except C.ConnectError as e:
             out.append({"full_name": name, "ok": False, "error": e.code, "detail": e.detail})
         except Denied as e:
-            out.append({"full_name": name, "ok": False, "error": "limit_reached", "detail": getattr(e.decision, "detail", None) or "Your plan's repository limit is reached."})
+            out.append({"full_name": name, "ok": False, "error": "limit_reached", "detail": C.limit_message(e.decision)})
         except NotFound:
             out.append({"full_name": name, "ok": False, "error": "not_found", "detail": "Organisation not found."})
     return out

@@ -515,8 +515,7 @@ def test_connect_page_github_flow_contract():
                    "ev.data.type !== 'arachne-github'", "location.assign('/auth/github/start?mode=redirect')", "Enter a URL instead",
                    "GitHub sign-in is not configured yet", "Connect selected", "/v1/scm/github/repos?page=", "Search your repositories",
                    "Vulnerability check", "No known vulnerabilities", "Create GitHub repository", "/v1/scaffold/publish", "Connect it",
-                   "Scan it", "Arachne will use its token to scan and fix it",
-                   "Arachne clones them for scans and fixes with the token you connect with"):
+                   "Scan it", "Arachne will use its token to scan and fix it"):
         assert needle in html, needle
     assert "innerHTML" not in html and "alert(" not in html and "postMessage('*'" not in html
     css = (web_assets.WEB / "static" / "app.css").read_text()

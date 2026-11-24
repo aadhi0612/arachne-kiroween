@@ -12,7 +12,7 @@ Scopes:
   - reaper, sync bookkeeping, readiness, the shared advisory-explanation cache: SystemScope.
 """
 from __future__ import annotations
-import logging, shutil, subprocess, tempfile, uuid
+import logging, shutil, subprocess, tempfile, threading, time, uuid
 from pathlib import Path
 from . import ecosystems, evidence, resolver as R
 from .pipeline import Ctx, Strategy, run as run_pipeline, safe_copytree, strip_escaping_symlinks
@@ -107,6 +107,7 @@ class Service:
         # connection's clone. None = the default (the per-connection secret, renewing an expiring GitLab/Bitbucket
         # sign-in first). The CodeBuild fix job installs a job-scoped provider (one secret, temporary credentials).
         self.clone_credentials = None
+        self.scan_launcher = None                                 # (tenant, project_id) -> None: runs run_scan outside the request
         self.clone_refresh = None                                 # clone_refresh.make_refresher(...): renews an expiring sign-in
 
     # ---- scopes
@@ -237,7 +238,7 @@ class Service:
         from .clone_credentials import default_provider
         return (self.clone_credentials or default_provider(self)).token(str(tenant), project)
 
-    def _clone_connection(self, block: dict, dest: Path, project: dict | None = None) -> Path:
+    def _clone_connection(self, block: dict, dest: Path, project: dict | None = None, manifests_only: bool = False) -> Path:
         """Hardened clone of a connected repository: the clone URL is derived again from the stored provider/host/path
         (never taken from storage), the host is DNS-checked again and pinned, https only, no redirects, no credential
         prompt or helper, no hooks. Anonymous unless ARACHNE_PRIVATE_REPOS is on AND the connection is private (or the
@@ -252,7 +253,7 @@ class Service:
         if private_ok and block.get("visibility") == "private":
             token = self._clone_token(project)
         try:
-            self._git_clone(ref, dest, token)
+            self._git_clone(ref, dest, token, manifests_only)
         except _CloneAuthRefused as e:
             if token is not None:                    # the provider refused the saved token itself
                 from .scm.registry import LABELS
@@ -266,7 +267,7 @@ class Service:
                 raise RuntimeError("clone failed: " + str(e)) from None
             token = self._clone_token(project)       # public at connect time, private now: retry with its token
             try:
-                self._git_clone(ref, dest, token)
+                self._git_clone(ref, dest, token, manifests_only)
             except _CloneAuthRefused:
                 raise ScmReauthRequired("The provider refused the saved token for this repository. Reconnect or "
                                         "update the token on the Connect page.") from None
@@ -282,24 +283,35 @@ class Service:
                                     "on the Connect page.")
         return tok
 
-    def _git_clone(self, ref, dest: Path, token: str | None) -> None:
+    # What a scan reads: the repository's top-level files only (manifests, lockfiles), plus the two directories some
+    # ecosystems detect by. Everything else is never downloaded.
+    SCAN_SPARSE = ("/*", "!/*/", "/.meteor/", "/.github/workflows/")
+
+    def _git_clone(self, ref, dest: Path, token: str | None, manifests_only: bool = False) -> None:
         from .scm.probe import _AUTH_HINTS, clone_auth_env, git_argv, git_env, redact
         addrs = self.net().check(ref)
-        argv = git_argv(ref.host, addrs[0]) + ["-c", "core.hooksPath=/dev/null", "clone", "--depth", "1", "--",
-                                               ref.clone_url, str(dest)]
+        base = git_argv(ref.host, addrs[0]) + ["-c", "core.hooksPath=/dev/null"]
         env = git_env()
         if token: env.update(clone_auth_env(ref, token))
-        try:
-            r = self.net().run(argv, capture_output=True, text=True, timeout=300, env=env)
-        except subprocess.TimeoutExpired:
-            raise RuntimeError("clone failed: timed out after 300 s") from None
-        if r.returncode:
-            err = redact(r.stderr or "", token)[-200:]
-            shutil.rmtree(dest, ignore_errors=True)
-            if any(h in err.lower() for h in _AUTH_HINTS): raise _CloneAuthRefused(err)
-            raise RuntimeError("clone failed: " + err)
+        clone = ["clone", "--depth", "1"]
+        if manifests_only: clone += ["--filter=blob:none", "--no-checkout"]     # history-free, no file contents yet
+        steps = [base + clone + ["--", ref.clone_url, str(dest)]]
+        if manifests_only:                                    # then fetch only the top-level files' contents
+            steps += [base + ["-C", str(dest), "sparse-checkout", "set", "--no-cone", *self.SCAN_SPARSE],
+                      base + ["-C", str(dest), "checkout"]]
+        for argv in steps:
+            try:
+                r = self.net().run(argv, capture_output=True, text=True, timeout=300, env=env)
+            except subprocess.TimeoutExpired:
+                shutil.rmtree(dest, ignore_errors=True)
+                raise RuntimeError("clone failed: timed out after 300 s") from None
+            if r.returncode:
+                err = redact(r.stderr or "", token)[-200:]
+                shutil.rmtree(dest, ignore_errors=True)
+                if any(h in err.lower() for h in _AUTH_HINTS): raise _CloneAuthRefused(err)
+                raise RuntimeError("clone failed: " + err)
 
-    def checkout(self, project: dict, dest: Path, token_provider=None) -> Path:
+    def checkout(self, project: dict, dest: Path, token_provider=None, manifests_only: bool = False) -> Path:
         if project.get("local_path"):
             if self.forbid_local_path:   # CodeBuild fix job: a tenant-set path would copy build-container files into the sandbox
                 raise PermissionError("local_path projects cannot run in the fix-job build")
@@ -307,7 +319,7 @@ class Service:
         block = Service.scm_block(project)          # static: tests drive checkout with a stand-in `self`
         if block:
             Service.require_public(project)
-            return self._clone_connection(block, dest, project)
+            return self._clone_connection(block, dest, project, manifests_only)
         argv = ["git"]
         implicit = token_provider is None
         if implicit:   # private repos: the SCM adapter hands out its token for its own allowlisted repo only
@@ -396,7 +408,7 @@ class Service:
         self.require_public(proj)
         deps, out = [], []
         with tempfile.TemporaryDirectory(dir=self.workspace_root) as t:
-            repo = self.checkout(proj, Path(t) / "r")
+            repo = self.checkout(proj, Path(t) / "r", manifests_only=True)      # a scan reads only the top-level manifests
             eco = ecosystems.detect(repo)
             if not eco: return []
             for d in eco.declared_deps(repo):
@@ -414,6 +426,64 @@ class Service:
                 obs.log(log, logging.WARNING, "finding not stored", package=f["package"], advisory=f["advisory"])
         self._record_inventory(repos, tid, pid, deps)
         return out
+
+    # ---- background scans: the request returns at once; the scan runs elsewhere and records its state on the project
+    SCAN_STALE_SECONDS = 600
+
+    def scan_state(self, tenant, project_id) -> dict:
+        s = (self._project(tenant, project_id).get("params") or {}).get("scan")
+        if not isinstance(s, dict): return {"status": "idle"}
+        if s.get("status") == "running" and time.time() - float(s.get("started", 0)) > self.SCAN_STALE_SECONDS:
+            return {"status": "error", "code": "scan_timeout", "detail": "The scan did not finish. Try again."}
+        return s
+
+    def _scan_save(self, tenant, proj, state: dict) -> None:
+        block = self.scm_block(proj)
+        self.add_project(tenant, "scan", proj["name"], proj["repo"], proj.get("local_path"),
+                         {**(proj.get("params") or {}), "scan": state}, scm_block=block,
+                         provider=(block or {}).get("provider", "github"))
+
+    def start_scan(self, tenant, project_id) -> dict:
+        """Mark the scan running and hand it to the launcher (a separate Lambda invocation in production, a thread
+        locally). Refuses at once what a scan could never do (a private repository that is not enabled/has no token)."""
+        proj = self._project(tenant, project_id)
+        self.require_public(proj)
+        cur = self.scan_state(tenant, project_id)
+        if cur.get("status") == "running": return cur
+        state = {"status": "running", "started": time.time()}
+        self._scan_save(tenant, proj, state)
+        launch = self.scan_launcher or (lambda t, p: threading.Thread(target=self.run_scan, args=(t, p), daemon=True).start())
+        try:
+            launch(str(tenant), str(project_id))
+        except Exception as e:
+            obs.log(log, logging.ERROR, "scan launch failed", error=type(e).__name__)
+            err = {"status": "error", "code": "scan_unavailable", "detail": "Could not start the scan. Try again in a moment."}
+            self._scan_save(tenant, proj, err)
+            return err
+        return state
+
+    def run_scan(self, tenant, project_id) -> dict:
+        """The scan itself; always ends by recording done or error on the project (never leaves it 'running')."""
+        try:
+            proj = self._project(tenant, project_id)
+        except NotFound:
+            return {"status": "error", "code": "not_found"}
+        started = float((self.scan_state(tenant, project_id) or {}).get("started", time.time()))
+        try:
+            out = self.find_affected(tenant, project_id)
+            state = {"status": "done", "started": started, "finished": time.time(), "count": len(out)}
+        except PrivateRepoUnsupported as e:
+            state = {"status": "error", "started": started, "code": e.code, "detail": str(e)}
+        except CloneCredentialUnavailable:
+            state = {"status": "error", "started": started, "code": "scm_unavailable",
+                     "detail": "Could not read the repository's saved token just now. Try again in a moment."}
+        except Exception as e:
+            obs.log(log, logging.ERROR, "scan failed", project=str(project_id), error=type(e).__name__, detail=str(e)[:200])
+            state = {"status": "error", "started": started, "code": "scan_failed",
+                     "detail": "The scan could not read this repository. Check that it exists and try again."}
+        try: self._scan_save(tenant, proj, state)
+        except Exception as e: obs.log(log, logging.ERROR, "scan state not saved", error=type(e).__name__)
+        return state
 
     @staticmethod
     def _record_inventory(repos, tid, pid, deps):
