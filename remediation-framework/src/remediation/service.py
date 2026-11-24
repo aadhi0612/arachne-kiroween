@@ -492,9 +492,12 @@ class Service:
                 root = repo if d == "." else repo / d
                 eco = ecosystems.detect(root)
                 if not eco: continue
-                ldeps, n_found = list(eco.declared_deps(root)), 0
+                ldeps, n_found, skipped = list(eco.declared_deps(root)), 0, 0
                 for dep in ldeps:
-                    for m in self.vulns.lookup(dep.ecosystem, dep.name, dep.version):
+                    try: matches = list(self.vulns.lookup(dep.ecosystem, dep.name, dep.version))
+                    except ValueError:                    # a version the matcher cannot read: skip it, keep scanning
+                        skipped += 1; continue
+                    for m in matches:
                         n_found += 1
                         key = (dep.name, dep.version, m.advisory.id)
                         if key in seen: continue
@@ -506,7 +509,7 @@ class Service:
                 deps += ldeps
                 locs.append({"path": d, "ecosystem": getattr(eco, "name", type(eco).__name__),
                              "manifests": [f for f in getattr(eco, "manifest_files", ()) if (root / f).exists()][:4],
-                             "dependencies": len(ldeps), "findings": n_found})
+                             "dependencies": len(ldeps), "findings": n_found, "skipped": skipped})
         repos, tid, pid = self._tenant(tenant), str(tenant), str(project_id)
         for f in out:
             sev, f = f.pop("_severity"), {k: v for k, v in f.items() if k != "path"}
@@ -515,7 +518,8 @@ class Service:
                 obs.log(log, logging.WARNING, "finding not stored", package=f["package"], advisory=f["advisory"])
         self._record_inventory(repos, tid, pid, deps)
         meta = {"ecosystem": locs[0]["ecosystem"] if locs else None, "manifests": locs[0]["manifests"] if locs else [],
-                "dependencies": sum(l["dependencies"] for l in locs), "locations": locs[:100]}
+                "dependencies": sum(l["dependencies"] for l in locs), "skipped": sum(l["skipped"] for l in locs),
+                "locations": locs[:100]}
         return out, meta
 
     # ---- background scans: the request returns at once; the scan runs elsewhere and records its state on the project

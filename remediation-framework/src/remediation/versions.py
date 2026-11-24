@@ -4,7 +4,9 @@ import re
 from functools import total_ordering
 from packaging.version import Version, InvalidVersion
 
-_SEMVER = re.compile(r"^v?(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z.-]+))?(?:\+[0-9A-Za-z.-]+)?$")
+# Lenient on purpose: NuGet and others declare `13.0` or `1.2.3.4`. Missing minor/patch count as 0; a fourth numeric segment
+# is accepted and ignored for ordering (a version that cannot be read at all still raises ValueError).
+_SEMVER = re.compile(r"^v?(\d+)(?:\.(\d+))?(?:\.(\d+))?(?:\.\d+)?(?:-([0-9A-Za-z.-]+))?(?:\+[0-9A-Za-z.-]+)?$")
 
 
 @total_ordering
@@ -14,7 +16,7 @@ class SemVer:
         if not m:
             raise ValueError(f"invalid semver: {raw!r}")
         self.raw = raw
-        self.major, self.minor, self.patch = (int(m.group(i)) for i in (1, 2, 3))
+        self.major, self.minor, self.patch = (int(m.group(i) or 0) for i in (1, 2, 3))
         self.pre = m.group(4).split(".") if m.group(4) else None
 
     def _key(self):
