@@ -145,8 +145,8 @@ def test_job_scoped_reads_only_its_own_secret():
 def test_job_scoped_from_env_strips_the_credentials_from_the_environment(monkeypatch):
     from remediation import clone_credentials as CC
     env = {"CLONE_SECRET_NAME": "n", "CLONE_AWS_ACCESS_KEY_ID": "AKIA", "CLONE_AWS_SECRET_ACCESS_KEY": "s", "CLONE_AWS_SESSION_TOKEN": "t", "X": "1"}
-    import boto3
-    monkeypatch.setattr(boto3, "client", lambda *a, **k: SimpleNamespace())
+    from remediation import aws
+    monkeypatch.setattr(aws, "scoped_client", lambda *a, **k: SimpleNamespace())
     assert CC.job_scoped_from_env(env) is not None
     assert env == {"X": "1"}
     assert CC.job_scoped_from_env({"X": "1"}) is None

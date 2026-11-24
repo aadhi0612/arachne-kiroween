@@ -67,7 +67,7 @@ def job_scoped_from_env(env) -> JobScopedCredentials | None:
             ("CLONE_AWS_ACCESS_KEY_ID", "CLONE_AWS_SECRET_ACCESS_KEY", "CLONE_AWS_SESSION_TOKEN")]
     env.pop("CLONE_SECRET_NAME", None)
     if not all(keys): return None
-    import boto3
-    c = boto3.client("secretsmanager", region_name=env.get("AWS_REGION") or env.get("AWS_DEFAULT_REGION") or "us-east-1",
-                     aws_access_key_id=keys[0], aws_secret_access_key=keys[1], aws_session_token=keys[2])
+    from .aws import scoped_client
+    c = scoped_client("secretsmanager", keys[0], keys[1], keys[2],
+                      env.get("AWS_REGION") or env.get("AWS_DEFAULT_REGION") or "us-east-1")
     return JobScopedCredentials(name, c)
