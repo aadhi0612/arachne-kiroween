@@ -201,16 +201,35 @@ def test_refresher_noops_without_linked_by_and_asks_reauth_for_expired_link(monk
     r("t1", project(block(provider="github") | {"linked_by": "acct"}))     # GitHub tokens do not expire here
 
 
-def test_scan_clone_is_partial_and_fetches_only_top_level_files(on, tmp_path):
-    net = Net([(0, ""), (0, ""), (0, "")])
+class ListNet(Net):
+    """Like Net, but `ls-tree` answers with `tree` and every call's stdin is kept."""
+    def __init__(self, tree): super().__init__([]); self.tree, self.inputs = tree, []
+
+    def run(self, argv, **kw):
+        self.calls.append((argv, kw)); self.inputs.append(kw.get("input"))
+        return subprocess.CompletedProcess(argv, 0, "\n".join(self.tree) if "ls-tree" in argv else "", "")
+
+
+def test_scan_clone_is_partial_and_fetches_only_dependency_files_wherever_they_are(on, tmp_path):
+    tree = ["README.md", "src/app.py", "services/api/requirements.txt", "services/web/package.json", "node_modules/x/package.json",
+            "vendor/y/go.mod", "a/b/c/d/e/f/g/package.json", "docs/a*b/package.json", "go.mod"]
+    net = ListNet(tree)
     s = svc(net, Store({scm_secret_name("t1", "p1"): TOKEN}))
     dest = tmp_path / "w"; dest.mkdir()
     s._clone_connection(block(), dest, project(block()), manifests_only=True)
-    clone, sparse, checkout = [c[0] for c in net.calls]
-    assert "--filter=blob:none" in clone and "--no-checkout" in clone and "--depth" in clone
-    assert sparse[-5:] == ["--no-cone", "/*", "!/*/", "/.meteor/", "/.github/workflows/"] and "sparse-checkout" in sparse
-    assert "checkout" in checkout and all(TOKEN not in " ".join(c) for c in (clone, sparse, checkout))
+    clone, ls, sparse, checkout = [c[0] for c in net.calls]
+    assert "--filter=blob:none" in clone and "--no-checkout" in clone and "ls-tree" in ls
+    wanted = net.inputs[2].split()
+    assert wanted == ["/go.mod", "/services/api/requirements.txt", "/services/web/package.json"]      # no vendored, too deep, glob or source files
+    assert "--stdin" in sparse and "checkout" in checkout and all(TOKEN not in " ".join(c) for c in (clone, ls, sparse, checkout))
     assert all("GIT_CONFIG_VALUE_0" in c[1]["env"] for c in net.calls)       # every step that talks to the host is authenticated
+
+
+def test_scan_wanted_rules():
+    w = S.Service.scan_wanted
+    assert w("requirements-dev.txt") and w("a/b/pom.xml") and w("x/App.csproj") and w("Gemfile.lock")
+    assert not w("node_modules/a/package.json") and not w("a/b/c/d/e/f/g/package.json") and not w("src/main.py")
+    assert not w("docs/*/package.json") and not w("notes.txt")
 
 
 def test_limit_message_is_a_sentence_not_a_dict():
