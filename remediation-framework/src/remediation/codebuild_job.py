@@ -112,6 +112,9 @@ def main(env=None, build=None, getuid=os.getuid, argv=None, allow_local_path=Fal
         from .bootstrap import build_service as build
     svc = build(env)
     svc.sandbox_factory = factory
+    from .clone_credentials import job_scoped_from_env
+    jc = job_scoped_from_env(env)                      # the one-secret temporary credentials the dispatcher minted
+    if jc is not None: svc.clone_credentials = jc
     svc.forbid_local_path = not allow_local_path       # True only in tests (fixture repos on local disk)
     if env.get("JOB_REGISTRIES") == "public":
         from .registry import MultiRegistry

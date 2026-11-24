@@ -87,6 +87,9 @@ def build_service(env=os.environ) -> Service:
                   workspace_root=env.get("WORKSPACE_ROOT"), blobs=getattr(store, "blobs", None), entitlements=entitlements)
     # repository-connection tokens (write-only, remediation/tenants/<t>/scm/<id>): the same provider, when it can write
     svc.secret_store = secrets if hasattr(secrets, "put") and hasattr(secrets, "delete") else None
+    if env.get("CLONE_REFRESH") == "1" and svc.secret_store is not None and env.get("PUBLIC_URL"):
+        from .clone_refresh import make_refresher       # renew an expiring GitLab/Bitbucket sign-in before a private clone
+        svc.clone_refresh = make_refresher(svc, env, env["PUBLIC_URL"])
     from .billing import build_provider
     from .billing.service import BillingService
     provider = build_provider(env, secrets, _db(store))   # placeholder is refused in prod; unset means payments off

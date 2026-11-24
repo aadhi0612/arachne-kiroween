@@ -68,7 +68,7 @@ resource "aws_lambda_function" "worker" {
   }
 
   environment {
-    variables = {
+    variables = merge(local.private_worker_env, {
       PROFILE             = "prod"
       LOG_LEVEL           = "INFO"
       REMEDIATION_STORE   = "dynamodb"
@@ -85,7 +85,7 @@ resource "aws_lambda_function" "worker" {
       WORKER_MAX_JOBS_PER_INVOCATION = "5"
 
       ADVISORY_BUCKET = aws_s3_bucket.advisories.bucket
-    }
+    })
   }
 
   depends_on = [aws_iam_role_policy.dispatcher, aws_iam_role_policy.dispatcher_advisories, aws_ecr_repository_policy.lambda_pull]

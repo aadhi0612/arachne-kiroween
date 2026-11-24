@@ -125,3 +125,77 @@ def test_store_outage_is_transient_and_message_has_no_token():
     assert DefaultCloneCredentials(SimpleNamespace(secret_store=Store())).token("t1", {"id": "p1"}) is None
 
 
+
+
+# ---- phase 2/3: job-scoped credentials, dispatcher minting, refresh
+def test_job_scoped_reads_only_its_own_secret():
+    from remediation.clone_credentials import JobScopedCredentials
+    name = scm_secret_name("t1", "p1")
+    c = SimpleNamespace(get_secret_value=lambda SecretId: {"SecretString": TOKEN})
+    jc = JobScopedCredentials(name, c)
+    assert jc.token("t1", {"id": "p1"}) == TOKEN
+    assert jc.token("t1", {"id": "other"}) is None and jc.token("t2", {"id": "p1"}) is None
+    assert TOKEN not in repr(jc)
+    bad = JobScopedCredentials(name, SimpleNamespace(get_secret_value=lambda SecretId: (_ for _ in ()).throw(OSError(TOKEN))))
+    with pytest.raises(S.CloneCredentialUnavailable) as e:
+        bad.token("t1", {"id": "p1"})
+    assert TOKEN not in str(e.value)
+
+
+def test_job_scoped_from_env_strips_the_credentials_from_the_environment(monkeypatch):
+    from remediation import clone_credentials as CC
+    env = {"CLONE_SECRET_NAME": "n", "CLONE_AWS_ACCESS_KEY_ID": "AKIA", "CLONE_AWS_SECRET_ACCESS_KEY": "s", "CLONE_AWS_SESSION_TOKEN": "t", "X": "1"}
+    import boto3
+    monkeypatch.setattr(boto3, "client", lambda *a, **k: SimpleNamespace())
+    assert CC.job_scoped_from_env(env) is not None
+    assert env == {"X": "1"}
+    assert CC.job_scoped_from_env({"X": "1"}) is None
+
+
+def _dispatcher(role=True, vis="private", token=True, monkeypatch=None):
+    from remediation.dispatcher import CodeBuildDispatcher
+    d = CodeBuildDispatcher.__new__(CodeBuildDispatcher)
+    b = block(visibility=vis, token=token)
+    d.svc = SimpleNamespace(_project=lambda t, p: project(b, t) | {"id": p}, scm_block=S.Service.scm_block,
+                            require_public=S.Service.require_public, clone_refresh=None)
+    calls = []
+    d.sts = SimpleNamespace(assume_role=lambda **kw: calls.append(kw) or {"Credentials": {"AccessKeyId": "AK", "SecretAccessKey": "SK", "SessionToken": "ST"}},
+                            get_caller_identity=lambda: {"Account": "123456789012"})
+    return d, calls
+
+
+def test_dispatcher_mints_one_secret_scoped_session(monkeypatch):
+    import json as J
+    monkeypatch.setenv(S.PRIVATE_REPOS_ENV, "1"); monkeypatch.setenv("TENANT_SECRET_READER_ROLE_ARN", "arn:aws:iam::1:role/r")
+    d, calls = _dispatcher()
+    env = d.clone_env({"id": "j1", "tenant_id": "t1", "project_id": "p1"})
+    assert {e["name"] for e in env} == {"CLONE_SECRET_NAME", "CLONE_AWS_ACCESS_KEY_ID", "CLONE_AWS_SECRET_ACCESS_KEY", "CLONE_AWS_SESSION_TOKEN"}
+    kw = calls[0]; pol = J.loads(kw["Policy"])
+    assert kw["DurationSeconds"] == 900 and pol["Statement"][0]["Action"] == "secretsmanager:GetSecretValue"
+    assert pol["Statement"][0]["Resource"].endswith(scm_secret_name("t1", "p1") + "-??????") and "*" not in pol["Statement"][0]["Resource"].replace("??????", "")
+
+
+def test_dispatcher_mints_nothing_for_public_flag_off_or_no_role(monkeypatch):
+    monkeypatch.setenv("TENANT_SECRET_READER_ROLE_ARN", "arn:aws:iam::1:role/r")
+    monkeypatch.delenv(S.PRIVATE_REPOS_ENV, raising=False)
+    d, calls = _dispatcher()
+    assert d.clone_env({"id": "j", "tenant_id": "t1", "project_id": "p1"}) == []
+    monkeypatch.setenv(S.PRIVATE_REPOS_ENV, "1")
+    d, calls = _dispatcher(vis="public")
+    assert d.clone_env({"id": "j", "tenant_id": "t1", "project_id": "p1"}) == [] and not calls
+    monkeypatch.delenv("TENANT_SECRET_READER_ROLE_ARN")
+    d, calls = _dispatcher()
+    assert d.clone_env({"id": "j", "tenant_id": "t1", "project_id": "p1"}) == [] and not calls
+
+
+def test_refresher_noops_without_linked_by_and_asks_reauth_for_expired_link(monkeypatch):
+    import json as J
+    from remediation.clone_refresh import make_refresher
+    from remediation.oauth_tokens import link_secret_name
+    store = Store({link_secret_name("gitlab", "t1", "acct"): J.dumps({"token": "tok12345", "expired": True})})
+    sv = SimpleNamespace(secret_store=store, scm_block=S.Service.scm_block, secrets=None)
+    r = make_refresher(sv, {}, "https://x.test")
+    r("t1", project(block()))                                              # no linked_by (a pasted token): nothing to renew
+    with pytest.raises(S.ScmReauthRequired):
+        r("t1", project({**block(), "linked_by": "acct"}))
+    r("t1", project(block(provider="github") | {"linked_by": "acct"}))     # GitHub tokens do not expire here
