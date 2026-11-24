@@ -12,7 +12,7 @@ Scopes:
   - reaper, sync bookkeeping, readiness, the shared advisory-explanation cache: SystemScope.
 """
 from __future__ import annotations
-import logging, shutil, subprocess, tempfile, threading, time, uuid
+import logging, re, shutil, subprocess, tempfile, threading, time, uuid
 from pathlib import Path
 from . import ecosystems, evidence, resolver as R
 from .pipeline import Ctx, Strategy, run as run_pipeline, safe_copytree, strip_escaping_symlinks
@@ -61,6 +61,44 @@ class CloneCredentialUnavailable(RuntimeError):
 
 class _CloneAuthRefused(RuntimeError):
     """git said the host wants (other) credentials; the message is git's stderr tail with any token redacted."""
+
+
+_SUBPATH = re.compile(r"[A-Za-z0-9._@+ -]{1,80}(/[A-Za-z0-9._@+ -]{1,80}){0,5}")
+
+
+def clean_subpath(path) -> str:
+    """The folder a fix job works in ('' = repository root): relative, forward slashes, at most 6 segments, no '..', no
+    absolute path, no glob or control characters. ValueError otherwise."""
+    if path in (None, "", "."): return ""
+    if not isinstance(path, str): raise ValueError("path must be text")
+    path = path.strip()
+    if path.startswith("/"): raise ValueError("path must be a folder inside the repository, like services/api")
+    path = path.rstrip("/")
+    if path.startswith("./"): path = path[2:]
+    if not _SUBPATH.fullmatch(path) or any(seg in ("", ".", "..") or seg.startswith(".git") for seg in path.split("/")):
+        raise ValueError("path must be a folder inside the repository, like services/api")
+    return path
+
+
+def relocate_evidence(ev: dict, sub: str) -> dict:
+    """The pipeline ran inside `sub`, so every path in its evidence is relative to that folder. Prefix them so the diff,
+    the changed files (what a PR pushes) and the lists name the real repository paths."""
+    if not sub: return ev
+    pre = sub + "/"
+    ev["changed_files"] = {pre + k: v for k, v in (ev.get("changed_files") or {}).items()}
+    ev["first_party_files_changed"] = [pre + f for f in ev.get("first_party_files_changed") or []]
+    for t in ev.get("generated_tests") or []:
+        if isinstance(t, dict) and isinstance(t.get("path"), str): t["path"] = pre + t["path"]
+    def fix(line: str) -> str:
+        for h in ("--- a/", "+++ b/"):
+            if line.startswith(h): return h + pre + line[len(h):]
+        if line.startswith("diff --git a/"):
+            a, _, b = line[len("diff --git a/"):].partition(" b/")
+            return f"diff --git a/{pre}{a} b/{pre}{b}"
+        return line
+    ev["diff"] = "\n".join(fix(l) for l in (ev.get("diff") or "").split("\n"))
+    ev["path"] = sub
+    return ev
 
 
 PRIVATE_REPOS_ENV = "ARACHNE_PRIVATE_REPOS"
@@ -547,11 +585,15 @@ class Service:
             except (ScopeViolation, ValueError):
                 obs.log(log, logging.WARNING, "dependency not indexed", package=d.name)
 
-    def propose_version(self, tenant, project_id, package) -> dict:
+    def propose_version(self, tenant, project_id, package, path="") -> dict:
         proj = self._project(tenant, project_id); params = proj.get("params") or {}
+        sub = clean_subpath(path)
         pol = R.Policy(**{k: v for k, v in params.get("policy", {}).items() if k in R.Policy.__dataclass_fields__})
         with tempfile.TemporaryDirectory(dir=self.workspace_root) as t:
-            repo = self.checkout(proj, Path(t) / "r"); eco = ecosystems.detect(repo)
+            repo = self.checkout(proj, Path(t) / "r")
+            if sub: repo = repo / sub
+            if not repo.is_dir(): raise NotFound(sub)
+            eco = ecosystems.detect(repo)
             d = next((x for x in eco.declared_deps(repo) if x.name == package.lower()), None) if eco else None
             if not d: raise NotFound(package)
             return R.resolve(self.vulns, eco.osv_name, d.name, d.version, self.registry.versions(eco.osv_name, d.name), pol).to_dict()
@@ -606,13 +648,15 @@ class Service:
         return Denied.of(d)
 
     def submit(self, tenant, project_id, actor, idempotency_key, strategy="resolver_agent", use_pack=True, approved_majors=(),
-               account_id=None, supersedes=None):
+               account_id=None, supersedes=None, path=""):
         """Enqueue a remediation job drawing on `account_id`'s allowance: entitlement check, then ONE enqueue that
         reserves the use against the new job id. `supersedes` (an approved major-bump re-run) first moves that job's
         held use to the new job id in one ledger transaction (transfer), which the enqueue then finds already held.
         Without a person, only the dev/testbed/test profiles run the job unmetered."""
         tenant, project_id = str(tenant), str(project_id)
         params = {"strategy": strategy, "use_pack": use_pack, "approved_majors": list(approved_majors)}
+        path = clean_subpath(path)
+        if path: params["path"] = path                    # the folder inside the repository the fix runs in
         if account_id is None:
             if is_prod(): raise PermissionError("account required")
             self.require_public(self._project(tenant, project_id))
@@ -672,7 +716,14 @@ class Service:
                   sandbox_factory=factory)
         with tempfile.TemporaryDirectory(dir=self.workspace_root) as t:
             repo = self.checkout(proj, Path(t) / "r")
-            ev = run_pipeline(repo, ctx, Strategy(p.get("strategy", "resolver_agent"), p.get("use_pack", True)))
+            sub = clean_subpath(p.get("path"))
+            root = repo / sub if sub else repo
+            if sub and not (root.resolve().is_relative_to(repo.resolve()) and root.is_dir()):
+                ev = {"repo": proj["name"], "strategy": p.get("strategy"), "stages": [], "gates": [], "findings": [], "plan": [],
+                      "outcome": "failed", "confidence": "none", "diff": "", "versions": {}, "generated_tests": [],
+                      "error": f"the folder {sub!r} does not exist in the repository"}
+            else:
+                ev = relocate_evidence(run_pipeline(root, ctx, Strategy(p.get("strategy", "resolver_agent"), p.get("use_pack", True))), sub)
         for g in ev.get("gates", []): obs.GATES.labels(g["name"], g["status"]).inc()
         obs.JOBS.labels(ev["outcome"]).inc()
         kind = {"needs_approval": "major_bump", "verified": "open_pr"}.get(ev["outcome"])
@@ -698,7 +749,8 @@ class Service:
                 if job is None: raise NotFound(job_id)
                 pkgs = (job["result"] or {}).get("needs_approval_for", [])
                 return self.submit(tenant, str(job["project_id"]), actor, f"{job_id}:approved-majors", (job["params"] or {}).get("strategy", "resolver_agent"),
-                                   (job["params"] or {}).get("use_pack", True), pkgs, account_id=self.job_account(job), supersedes=job_id)
+                                   (job["params"] or {}).get("use_pack", True), pkgs, account_id=self.job_account(job), supersedes=job_id,
+                                   path=(job["params"] or {}).get("path", ""))
             except Exception as e:
                 self._reopen_approval(tenant, job_id, kind, actor, e)
                 raise

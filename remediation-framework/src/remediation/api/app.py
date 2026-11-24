@@ -50,6 +50,7 @@ class JobIn(BaseModel):
     idempotency_key: str
     strategy: str = "resolver_agent"
     use_pack: bool = True
+    path: str = ""            # the folder inside the repository to fix (a monorepo's service); "" = the root
 
 
 class DecisionIn(BaseModel):
@@ -255,9 +256,10 @@ def create_app(svc: Service, validator: TokenValidator, resource: str, secrets, 
     def submit(body: JobIn, p: Principal = need("jobs:submit")):
         if body.strategy not in ("plain_bump", "resolver", "resolver_agent"): raise HTTPException(422, "bad strategy")
         try: jid, created = svc.submit(p.tenant, body.project_id, p.sub, body.idempotency_key, body.strategy, body.use_pack,
-                                       account_id=p.account_id)
+                                       account_id=p.account_id, path=body.path)
         except Denied: raise
         except PermissionError: return JSONResponse({"error": "account_required"}, 403)
+        except ValueError as e: raise HTTPException(422, str(e))
         except NotFound: raise HTTPException(404, "project not found")
         except Exception as e:
             if "foreign key" in str(e).lower() or "violates" in str(e).lower(): raise HTTPException(404, "project not found")

@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="theme-color" content="#eef7f6">
 <meta name="color-scheme" content="light dark">
-<meta name="arachne-version" content="05357089ae">
+<meta name="arachne-version" content="59ab503621">
 <title>Arachne — Work mode</title>
 <script id="theme-init">(function(){var d=document.documentElement,K='arachne-theme',E='arachne-themechange',m=window.matchMedia?window.matchMedia('(prefers-color-scheme: dark)'):null;function g(k){try{return localStorage.getItem(k)}catch(e){return null}}function s(k,v){try{localStorage.setItem(k,v)}catch(e){}}function ok(v){return v==='light'||v==='dark'}var t=g(K);if(!ok(t)){t=g('arachne-docs-theme');if(ok(t))s(K,t);else t=null}if(t)d.setAttribute('data-theme',t);function dark(){var a=d.getAttribute('data-theme');return a?a==='dark':!!(m&&m.matches)}function paint(){var on=dark(),i,b=document.querySelectorAll('[data-theme-toggle]'),c=document.querySelector('meta[name=theme-color]');d.setAttribute('data-scheme',on?'dark':'light');for(i=0;i<b.length;i++)b[i].setAttribute('aria-pressed',on?'true':'false');if(c)c.setAttribute('content',on?'#0a1819':'#eef7f6')}function apply(v,save){if(ok(v))d.setAttribute('data-theme',v);else d.removeAttribute('data-theme');if(save&&ok(v))s(K,v);paint();try{window.dispatchEvent(new CustomEvent(E,{detail:{theme:dark()?'dark':'light'}}))}catch(e){}}window.arachneTheme={isDark:dark,set:function(v){apply(v,true)},toggle:function(){apply(dark()?'light':'dark',true)}};if(m){var f=function(){if(!d.getAttribute('data-theme'))apply(null)};if(m.addEventListener)m.addEventListener('change',f);else if(m.addListener)m.addListener(f)}window.addEventListener('storage',function(e){if(e.key===K&&ok(e.newValue))apply(e.newValue)});document.addEventListener('click',function(e){var x=e.target&&e.target.closest?e.target.closest('[data-theme-toggle]'):null;if(x){e.preventDefault();window.arachneTheme.toggle()}});document.addEventListener('DOMContentLoaded',paint);paint()})();</script>
 <link rel="stylesheet" href="/static/app.css?v=3ecd0b91a4">
@@ -1483,13 +1483,17 @@ VIEWS.findings_project = async function renderFindingsProject(project) {
   }
   const body = h('div', {}, h('div', { class: 'loading' }, h('i'), 'Loading'));
   const pid = encodeURIComponent(project.id);
+  const firstFixPath = st => { const l = ((st && st.locations) || []).find(x => x.findings > 0); return l && l.path !== '.' ? l.path : ''; };
   // Where the scan looked: each folder with a dependency file (a monorepo has several).
   function locationsNote(st) {
     const locs = (st && st.locations) || [];
     if (!locs.length || (locs.length === 1 && locs[0].path === '.')) return '';
-    const shown = locs.slice(0, 8).map(l => (l.path === '.' ? 'repository root' : l.path) + ' (' + l.ecosystem + ', ' + l.dependencies + ' pinned, ' + l.findings + ' found)');
-    return h('div', { class: 'hint', style: 'margin-top:12px' }, h('b', {}, 'Scanned ' + locs.length + ' locations: '),
-      shown.join(' · ') + (locs.length > 8 ? ' · and ' + (locs.length - 8) + ' more' : ''));
+    return h('div', { class: 'card', style: 'margin-top:14px' }, h('b', {}, 'Scanned ' + locs.length + ' locations'),
+      h('div', { class: 'hint' }, 'Each folder with a dependency file is checked and fixed on its own.'),
+      table([{ label: 'Folder', cls: 'lead code' }, { label: 'Ecosystem' }, { label: 'Pinned', cls: 'num' }, { label: 'Found', cls: 'num' }, { label: '', cls: 'act' }],
+        locs.slice(0, 50).map(l => ({ cells: [l.path === '.' ? '(repository root)' : l.path, l.ecosystem, String(l.dependencies), String(l.findings),
+          l.findings > 0 ? actBtn('Fix this folder', 'sm primary', () => fixThis(project.id, l.path === '.' ? '' : l.path)) : ''] }))),
+      locs.length > 50 ? h('div', { class: 'hint' }, 'and ' + (locs.length - 50) + ' more') : '');
   }
   // Why a scan found nothing: nothing to read, nothing pinned, or checked and clean.
   function emptyScan(st) {
@@ -1530,7 +1534,7 @@ VIEWS.findings_project = async function renderFindingsProject(project) {
         findings.map(f => ({ cells: [f.package, f.version, f.advisory,
           f.fix_state === 'fixed' ? h('span', { class: 'ver' }, h('span', { class: 'to' }, (f.fixed_versions || []).join(', '))) : pill('no_fix_known'),
           f.kev ? pill('kev', 'KEV') : '', f.epss === undefined || f.epss === null ? '' : String(f.epss),
-          f.fix_state === 'fixed' ? actBtn('Fix this', 'sm primary', () => fixThis(project.id)) : ''] })))
+          f.fix_state === 'fixed' ? actBtn('Fix this', 'sm primary', () => fixThis(project.id, firstFixPath(st))) : ''] })))
       : emptyScan(st), where);
   }
   guarded(async () => {
@@ -1547,9 +1551,9 @@ VIEWS.findings_project = async function renderFindingsProject(project) {
   ];
 };
 
-async function fixThis(projectId) {
+async function fixThis(projectId, path) {
   try {
-    const { job_id } = await api('/api/jobs', { method: 'POST', body: JSON.stringify({ project_id: projectId, idempotency_key: projectId + ':' + Date.now() }) });
+    const { job_id } = await api('/api/jobs', { method: 'POST', body: JSON.stringify({ project_id: projectId, path: path || '', idempotency_key: projectId + ':' + (path || '') + ':' + Date.now() }) });
     go('job', job_id);
   } catch (e) { handleError(e); }
 }
