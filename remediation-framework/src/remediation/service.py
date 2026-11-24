@@ -331,8 +331,8 @@ class Service:
         "cargo.toml", "cargo.lock", "composer.json", "composer.lock", "gemfile", "gemfile.lock",
         "packages.config", "packages.lock.json", "pubspec.yaml", "package.swift", "mix.exs", "rebar.config"})
     SCAN_SKIP_DIRS = frozenset({"node_modules", "vendor", "dist", "build", "target", "venv", ".venv", "site-packages",
-                                "__pycache__", ".git", "bower_components", "third_party"})
-    SCAN_MAX_FILES, SCAN_MAX_DEPTH, SCAN_MAX_DIRS = 400, 6, 100
+                                "__pycache__", ".git", "bower_components", "third_party", ".next", ".nuxt", "out", "coverage"})
+    SCAN_MAX_FILES, SCAN_MAX_DEPTH, SCAN_MAX_DIRS, SCAN_MAX_KEYS = 400, 6, 100, 800
 
     @classmethod
     def scan_wanted(cls, path: str) -> bool:
@@ -492,13 +492,14 @@ class Service:
                 root = repo if d == "." else repo / d
                 eco = ecosystems.detect(root)
                 if not eco: continue
-                ldeps, n_found, skipped = list(eco.declared_deps(root)), 0, 0
+                ldeps, n_found, skipped, keys = list(eco.declared_deps(root)), 0, 0, set()
                 for dep in ldeps:
                     try: matches = list(self.vulns.lookup(dep.ecosystem, dep.name, dep.version))
                     except ValueError:                    # a version the matcher cannot read: skip it, keep scanning
                         skipped += 1; continue
                     for m in matches:
                         n_found += 1
+                        keys.add(f"{dep.name}|{dep.version}|{m.advisory.id}")
                         key = (dep.name, dep.version, m.advisory.id)
                         if key in seen: continue
                         seen.add(key)
@@ -509,7 +510,7 @@ class Service:
                 deps += ldeps
                 locs.append({"path": d, "ecosystem": getattr(eco, "name", type(eco).__name__),
                              "manifests": [f for f in getattr(eco, "manifest_files", ()) if (root / f).exists()][:4],
-                             "dependencies": len(ldeps), "findings": n_found, "skipped": skipped})
+                             "dependencies": len(ldeps), "findings": n_found, "skipped": skipped, "keys": sorted(keys)[:200]})
         repos, tid, pid = self._tenant(tenant), str(tenant), str(project_id)
         for f in out:
             sev, f = f.pop("_severity"), {k: v for k, v in f.items() if k != "path"}
@@ -517,6 +518,9 @@ class Service:
             except ScopeViolation:      # a value that cannot be a key part ('#'): reported, not stored
                 obs.log(log, logging.WARNING, "finding not stored", package=f["package"], advisory=f["advisory"])
         self._record_inventory(repos, tid, pid, deps)
+        budget = self.SCAN_MAX_KEYS                       # the scan state lives on the project item: keep it small
+        for l in locs:
+            l["keys"], budget = l["keys"][:budget], max(0, budget - len(l["keys"]))
         meta = {"ecosystem": locs[0]["ecosystem"] if locs else None, "manifests": locs[0]["manifests"] if locs else [],
                 "dependencies": sum(l["dependencies"] for l in locs), "skipped": sum(l["skipped"] for l in locs),
                 "locations": locs[:100]}
@@ -579,6 +583,17 @@ class Service:
         try: self._scan_save(tenant, proj, state)
         except Exception as e: obs.log(log, logging.ERROR, "scan state not saved", error=type(e).__name__)
         return state
+
+    def scan_report(self, tenant, project_id) -> tuple[str, str]:
+        """(file name, Markdown) for the project's last finished scan. No scan, no report (ValueError)."""
+        from . import report
+        proj = self._project(tenant, project_id)
+        st = self.scan_state(tenant, project_id)
+        if st.get("status") != "done":
+            raise ValueError("Run a scan first: the report is built from the last finished scan.")
+        fs = [f for f in self.findings(tenant) if str(f.get("project_id")) == str(project_id)]
+        name = re.sub(r"[^A-Za-z0-9._-]+", "-", proj["name"]).strip("-.")[:60] or "report"
+        return f"arachne-report-{name}.md", report.build(proj["name"], proj["repo"], st, fs)
 
     @staticmethod
     def _record_inventory(repos, tid, pid, deps):

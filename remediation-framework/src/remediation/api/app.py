@@ -246,6 +246,15 @@ def create_app(svc: Service, validator: TokenValidator, resource: str, secrets, 
         try: return svc.scan_state(p.tenant, pid)
         except NotFound: raise HTTPException(404, "project not found")
 
+    @app.get("/api/projects/{pid}/report.md")
+    def scan_report(pid: str, p: Principal = need("findings:read")):
+        from fastapi.responses import Response
+        try: name, text = svc.scan_report(p.tenant, pid)
+        except NotFound: raise HTTPException(404, "project not found")
+        except ValueError as e: raise HTTPException(409, str(e))
+        return Response(text, media_type="text/markdown; charset=utf-8",
+                        headers={"content-disposition": f'attachment; filename="{name}"', "x-content-type-options": "nosniff"})
+
     @app.get("/api/findings")
     def findings(p: Principal = need("findings:read")):
         return [{**f, "id": str(f["id"]), "tenant_id": str(f["tenant_id"]), "project_id": str(f["project_id"]),
