@@ -235,6 +235,16 @@ def create_app(svc: Service, validator: TokenValidator, resource: str, secrets, 
         try: return svc.find_affected(p.tenant, pid)
         except NotFound: raise HTTPException(404, "project not found")
 
+    @app.post("/api/projects/{pid}/scan/start", status_code=202)
+    def scan_start(pid: str, p: Principal = need("findings:read", "jobs:submit")):
+        try: return svc.start_scan(p.tenant, pid)
+        except NotFound: raise HTTPException(404, "project not found")
+
+    @app.get("/api/projects/{pid}/scan")
+    def scan_status(pid: str, p: Principal = need("findings:read")):
+        try: return svc.scan_state(p.tenant, pid)
+        except NotFound: raise HTTPException(404, "project not found")
+
     @app.get("/api/findings")
     def findings(p: Principal = need("findings:read")):
         return [{**f, "id": str(f["id"]), "tenant_id": str(f["tenant_id"]), "project_id": str(f["project_id"]),

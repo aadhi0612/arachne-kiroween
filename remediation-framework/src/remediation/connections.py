@@ -143,3 +143,12 @@ def disconnect(svc: Service, tenant: str, actor: str, pid: str) -> None:
     if not removed: raise NotFound(pid)
     obs.log(log, logging.INFO, "repository disconnected", provider=b.get("provider", "github"))
     svc.audit(tenant, actor, "scm.disconnect", str(p["id"]), {"provider": b.get("provider", "github"), "repo": p["repo"]})
+
+
+def limit_message(decision) -> str:
+    """A human sentence for an entitlement refusal (the decision's detail is a dict: never send it as the message)."""
+    d = getattr(decision, "detail", None)
+    if isinstance(d, dict) and d.get("limit") is not None:
+        return (f"Your {d.get('plan', 'current')} plan allows {d['limit']} connected repositories and {d.get('used', d['limit'])} "
+                "are connected. Disconnect one or upgrade to add more.")
+    return "Your plan's repository limit is reached. Disconnect a repository or upgrade."

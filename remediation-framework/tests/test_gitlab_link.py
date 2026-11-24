@@ -652,8 +652,7 @@ def test_connect_page_gitlab_flow_contract():
     for needle in ("Continue with GitLab", "arachne-gitlab", "/auth/gitlab/start?mode=", "/v1/scm/gitlab/", "Enter a URL instead",
                    "GitLab sign-in is not configured yet", "Disconnect GitLab", "Create GitLab project", "Create it on",
                    "expired", "Self-hosted GitLab needs its own OAuth application",
-                   "Arachne will use its token to scan and fix it",
-                   "Arachne clones them for scans and fixes with the token you connect with"):
+                   "Arachne will use its token to scan and fix it"):
         assert needle in html, needle
     assert "innerHTML" not in html and "alert(" not in html and "postMessage('*'" not in html
     assert "Continue with GitHub" in html and "window.open('/auth/github/start?mode=popup'" in html     # GitHub's flow stays

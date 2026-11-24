@@ -199,3 +199,23 @@ def test_refresher_noops_without_linked_by_and_asks_reauth_for_expired_link(monk
     with pytest.raises(S.ScmReauthRequired):
         r("t1", project({**block(), "linked_by": "acct"}))
     r("t1", project(block(provider="github") | {"linked_by": "acct"}))     # GitHub tokens do not expire here
+
+
+def test_scan_clone_is_partial_and_fetches_only_top_level_files(on, tmp_path):
+    net = Net([(0, ""), (0, ""), (0, "")])
+    s = svc(net, Store({scm_secret_name("t1", "p1"): TOKEN}))
+    dest = tmp_path / "w"; dest.mkdir()
+    s._clone_connection(block(), dest, project(block()), manifests_only=True)
+    clone, sparse, checkout = [c[0] for c in net.calls]
+    assert "--filter=blob:none" in clone and "--no-checkout" in clone and "--depth" in clone
+    assert sparse[-5:] == ["--no-cone", "/*", "!/*/", "/.meteor/", "/.github/workflows/"] and "sparse-checkout" in sparse
+    assert "checkout" in checkout and all(TOKEN not in " ".join(c) for c in (clone, sparse, checkout))
+    assert all("GIT_CONFIG_VALUE_0" in c[1]["env"] for c in net.calls)       # every step that talks to the host is authenticated
+
+
+def test_limit_message_is_a_sentence_not_a_dict():
+    from remediation.connections import limit_message
+    d = SimpleNamespace(detail={"limit": 3, "used": 3, "plan": "free", "options": ["upgrade"]})
+    m = limit_message(d)
+    assert isinstance(m, str) and "3" in m and "free" in m and "[object" not in m
+    assert isinstance(limit_message(SimpleNamespace(detail={})), str)

@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="theme-color" content="#eef7f6">
 <meta name="color-scheme" content="light dark">
-<meta name="arachne-version" content="7029b01e73">
+<meta name="arachne-version" content="8370026030">
 <title>Arachne — Work mode</title>
 <script id="theme-init">(function(){var d=document.documentElement,K='arachne-theme',E='arachne-themechange',m=window.matchMedia?window.matchMedia('(prefers-color-scheme: dark)'):null;function g(k){try{return localStorage.getItem(k)}catch(e){return null}}function s(k,v){try{localStorage.setItem(k,v)}catch(e){}}function ok(v){return v==='light'||v==='dark'}var t=g(K);if(!ok(t)){t=g('arachne-docs-theme');if(ok(t))s(K,t);else t=null}if(t)d.setAttribute('data-theme',t);function dark(){var a=d.getAttribute('data-theme');return a?a==='dark':!!(m&&m.matches)}function paint(){var on=dark(),i,b=document.querySelectorAll('[data-theme-toggle]'),c=document.querySelector('meta[name=theme-color]');d.setAttribute('data-scheme',on?'dark':'light');for(i=0;i<b.length;i++)b[i].setAttribute('aria-pressed',on?'true':'false');if(c)c.setAttribute('content',on?'#0a1819':'#eef7f6')}function apply(v,save){if(ok(v))d.setAttribute('data-theme',v);else d.removeAttribute('data-theme');if(save&&ok(v))s(K,v);paint();try{window.dispatchEvent(new CustomEvent(E,{detail:{theme:dark()?'dark':'light'}}))}catch(e){}}window.arachneTheme={isDark:dark,set:function(v){apply(v,true)},toggle:function(){apply(dark()?'light':'dark',true)}};if(m){var f=function(){if(!d.getAttribute('data-theme'))apply(null)};if(m.addEventListener)m.addEventListener('change',f);else if(m.addListener)m.addListener(f)}window.addEventListener('storage',function(e){if(e.key===K&&ok(e.newValue))apply(e.newValue)});document.addEventListener('click',function(e){var x=e.target&&e.target.closest?e.target.closest('[data-theme-toggle]'):null;if(x){e.preventDefault();window.arachneTheme.toggle()}});document.addEventListener('DOMContentLoaded',paint);paint()})();</script>
 <link rel="stylesheet" href="/static/app.css?v=3ecd0b91a4">
@@ -647,8 +647,6 @@ function githubPanel({ refreshList, setManual }) {
       }
     });
     const count = h('span', { class: 'hint' }, '');
-    const privNote = h('div', { class: 'limits', role: 'note' }, h('b', {}, 'Private repositories'),
-      'Arachne clones them for scans and fixes with the token you connect with; it never reaches the fix sandbox.');
     const dis = actBtn('Disconnect GitHub', 'sm danger', async () => {
       try {
         const r = await api('/v1/scm/github', { method: 'DELETE' }); await ghStatus(true);
@@ -670,7 +668,6 @@ function githubPanel({ refreshList, setManual }) {
     function sync() {
       connectBtn.disabled = !selected.size;
       count.textContent = selected.size ? `${selected.size} selected` : '';
-      privNote.hidden = !repos.some(r => r.visibility === 'private');
     }
     async function load(append) {
       const t = ++ticket;
@@ -687,7 +684,7 @@ function githubPanel({ refreshList, setManual }) {
     }
     node.replaceChildren(
       h('div', { class: 'ghbar' }, h('span', { class: 'hint' }, 'Signed in to GitHub as ', h('b', {}, st.login || 'you')), dis),
-      privNote, search, list, h('div', { class: 'row' }, moreBtn),
+      search, list, h('div', { class: 'row' }, moreBtn),
       h('p', { class: 'hint' }, 'Search looks at your 500 most recently pushed repositories.'),
       h('div', { class: 'row' }, connectBtn, count, manualLink), say);
     connectBtn.disabled = true; moreBtn.hidden = true;
@@ -789,8 +786,6 @@ function gitlabPanel({ refreshList, setManual }) {
       }
     });
     const count = h('span', { class: 'hint' }, '');
-    const privNote = h('div', { class: 'limits', role: 'note' }, h('b', {}, 'Private projects'),
-      'Arachne clones them for scans and fixes with the token you connect with; it never reaches the fix sandbox.');
     const dis = actBtn('Disconnect GitLab', 'sm danger', async () => {
       try {
         const r = await api('/v1/scm/gitlab', { method: 'DELETE' }); await glStatus(true);
@@ -812,7 +807,6 @@ function gitlabPanel({ refreshList, setManual }) {
     function sync() {
       connectBtn.disabled = !selected.size;
       count.textContent = selected.size ? `${selected.size} selected` : '';
-      privNote.hidden = !repos.some(r => r.visibility === 'private');
     }
     async function load(append) {
       const t = ++ticket;
@@ -829,7 +823,7 @@ function gitlabPanel({ refreshList, setManual }) {
     }
     node.replaceChildren(
       h('div', { class: 'ghbar' }, h('span', { class: 'hint' }, 'Signed in to GitLab as ', h('b', {}, st.login || 'you')), dis),
-      privNote, search, list, h('div', { class: 'row' }, moreBtn),
+      search, list, h('div', { class: 'row' }, moreBtn),
       h('div', { class: 'row' }, connectBtn, count, manualLink), say);
     connectBtn.disabled = true; moreBtn.hidden = true;
     await load();
@@ -938,8 +932,6 @@ function bitbucketPanel({ refreshList, setManual }) {
       }
     });
     const count = h('span', { class: 'hint' }, '');
-    const privNote = h('div', { class: 'limits', role: 'note' }, h('b', {}, 'Private repositories'),
-      'Arachne clones them for scans and fixes with the token you connect with; it never reaches the fix sandbox.');
     const dis = actBtn('Disconnect Bitbucket', 'sm danger', async () => {
       try {
         await api('/v1/scm/bitbucket', { method: 'DELETE' }); await bbStatus(true); BB.spaces = null;
@@ -961,7 +953,6 @@ function bitbucketPanel({ refreshList, setManual }) {
     function sync() {
       connectBtn.disabled = !selected.size;
       count.textContent = selected.size ? `${selected.size} selected` : '';
-      privNote.hidden = !repos.some(r => r.visibility === 'private');
     }
     async function load(append) {
       const t = ++ticket;
@@ -979,7 +970,7 @@ function bitbucketPanel({ refreshList, setManual }) {
     }
     node.replaceChildren(
       h('div', { class: 'ghbar' }, h('span', { class: 'hint' }, 'Signed in to Bitbucket as ', h('b', {}, st.login || 'you')), dis),
-      privNote, h('div', { class: 'field' }, h('label', { for: 'bb-ws' }, 'Workspace'), wsSel), search, list, h('div', { class: 'row' }, moreBtn),
+      h('div', { class: 'field' }, h('label', { for: 'bb-ws' }, 'Workspace'), wsSel), search, list, h('div', { class: 'row' }, moreBtn),
       h('div', { class: 'row' }, connectBtn, count, manualLink), say);
     connectBtn.disabled = true; moreBtn.hidden = true;
     await load();
@@ -1491,10 +1482,28 @@ VIEWS.findings_project = async function renderFindingsProject(project) {
     if (t === navToken) { ctx = found; paintNav(); }
   }
   const body = h('div', {}, h('div', { class: 'loading' }, h('i'), 'Loading'));
+  const pid = encodeURIComponent(project.id);
   const scanBtn = actBtn('Scan now', 'primary', async () => {
-    try { paintFindings(await api(`/api/projects/${encodeURIComponent(project.id)}/scan`, { method: 'POST' })); }
+    try { await api(`/api/projects/${pid}/scan/start`, { method: 'POST' }); await followScan(); }
     catch (e) { if (isQuota(e)) showQuotaModal(e.body); else throw e; }
   });
+  // The scan runs in the background (a separate invocation); poll its state until it is done or has failed.
+  async function followScan() {
+    const t0 = navToken;
+    scanBtn.disabled = true;
+    body.replaceChildren(h('div', { class: 'loading' }, h('i'), 'Scanning in progress… this usually takes a few seconds.'));
+    try {
+      for (let i = 0; i < 150; i++) {
+        const st = await api(`/api/projects/${pid}/scan`);
+        if (t0 !== navToken) return;
+        if (st.status === 'done') { paintFindings((await api('/api/findings')).filter(f => f.project_id === project.id)); return; }
+        if (st.status === 'error') { body.replaceChildren(empty('The scan did not complete.', st.detail || 'Try again.')); return; }
+        if (st.status === 'idle') { body.replaceChildren(empty('No scan is running.', 'Press "Scan now".')); return; }
+        await new Promise(r => setTimeout(r, 2000));
+      }
+      body.replaceChildren(empty('The scan is taking longer than expected.', 'Check back in a minute.'));
+    } finally { scanBtn.disabled = false; }
+  }
   function paintFindings(findings) {
     body.replaceChildren(findings.length
       ? table([{ label: 'Package', cls: 'lead code' }, { label: 'Version', cls: 'code' }, { label: 'Advisory', cls: 'code' }, { label: 'Fix' }, { label: 'KEV' }, { label: 'EPSS', cls: 'num' }, { label: '', cls: 'act' }],
@@ -1505,6 +1514,8 @@ VIEWS.findings_project = async function renderFindingsProject(project) {
       : empty('No vulnerable dependencies found.', 'Press "Scan now" to check again.'));
   }
   guarded(async () => {
+    const st = await api(`/api/projects/${pid}/scan`);
+    if (st.status === 'running') { if (t === navToken) await followScan(); return; }      // reopened while a scan is running
     const fs = await api('/api/findings');
     if (t === navToken) paintFindings(fs.filter(f => f.project_id === project.id));
   });

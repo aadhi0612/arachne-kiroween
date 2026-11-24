@@ -94,8 +94,26 @@ def build_asgi(env=os.environ) -> Router:
     if name and not secret:
         from .billing import ConfigError
         raise ConfigError(f"origin verify secret {name!r} is empty")
+    if env.get("SCAN_FUNCTION_NAME"):       # scans run as an asynchronous invocation of this same function
+        import json
+        from .aws import client
+        fn, lam = env["SCAN_FUNCTION_NAME"], client("lambda")
+        svc.scan_launcher = lambda t, p: lam.invoke(FunctionName=fn, InvocationType="Event",
+                                                    Payload=json.dumps({"arachne_scan": {"tenant": t, "project": p}}).encode())
+    global SERVICE
+    SERVICE = svc
     return Router(api_app(svc), mcp_app(svc), secret)
 
 
+SERVICE = None
 app = build_asgi()
-handler = Mangum(app, lifespan="off")
+_mangum = Mangum(app, lifespan="off")
+
+
+def handler(event, context):
+    """HTTP events go through Mangum; an {"arachne_scan": {tenant, project}} event (sent by Service.start_scan) runs that scan."""
+    job = event.get("arachne_scan") if isinstance(event, dict) else None
+    if job:
+        SERVICE.run_scan(str(job["tenant"]), str(job["project"]))
+        return {"ok": True}
+    return _mangum(event, context)
