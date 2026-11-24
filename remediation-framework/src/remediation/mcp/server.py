@@ -89,13 +89,14 @@ TOOLS = {
                        "schema": _schema({"project_id": _S, "kev_only": _B, "cursor": _S, "limit": {"type": "integer", "minimum": 1, "maximum": 5}})},
     "propose_version": {"scope": REPOS_READ, "role": "projects:read", "readOnly": True,
                         "description": "Deterministic lowest-safe-version proposal for one package in a project, with rejected candidates and reasons.",
-                        "schema": _schema({"project_id": _S, "package": _S}, ["project_id", "package"])},
+                        "schema": _schema({"project_id": _S, "package": _S, "path": {"type": "string", "maxLength": 200}}, ["project_id", "package"])},
     "job_status": {"scope": REPOS_READ, "role": "jobs:read", "readOnly": True,
                    "description": "Status, outcome, gates, chosen versions and pending approvals of a fix job.",
                    "schema": _schema({"job_id": _S}, ["job_id"])},
     "fix_submit": {"scope": FIX_SUBMIT, "role": "jobs:submit", "readOnly": False, "action": True,
                    "description": "METERED. Queue a sandboxed fix job for a project (reserves one use of your monthly allowance; released again unless a PR is opened).",
-                   "schema": _schema({"project_id": _S, "idempotency_key": {"type": "string", "minLength": 8, "maxLength": 128}},
+                   "schema": _schema({"project_id": _S, "idempotency_key": {"type": "string", "minLength": 8, "maxLength": 128},
+                                        "path": {"type": "string", "maxLength": 200}},
                                      ["project_id", "idempotency_key"])},
     "pr_open": {"scope": PR_OPEN, "role": "pr:open", "readOnly": False, "action": True,
                 "description": "METERED (1 PR = 1 use). Open the PR for a VERIFIED job. Fails unless a human approved it in the Workbench.",
@@ -474,11 +475,11 @@ def _dispatch(svc: Service, p: Principal, name: str, a: dict):
     if name == "advisories_search": return _search(svc.vulns, a)
     if name == "advisory_explain": return _explain(svc, p, a)
     if name == "repos_affected": return _repos_affected(svc, p, a)
-    if name == "propose_version": return svc.propose_version(p.tenant, _uuid(a["project_id"]), a["package"])
+    if name == "propose_version": return svc.propose_version(p.tenant, _uuid(a["project_id"]), a["package"], a.get("path", ""))
     if name == "job_status": return _job_status(svc, p, a)
     if name == "fix_submit":
         pid = _uuid(a["project_id"]); svc._project(p.tenant, pid)      # not_found BEFORE any reservation
-        jid, created = svc.submit(p.tenant, pid, p.sub, a["idempotency_key"], "resolver_agent", account_id=p.account_id)
+        jid, created = svc.submit(p.tenant, pid, p.sub, a["idempotency_key"], "resolver_agent", account_id=p.account_id, path=a.get("path", ""))
         return {"job_id": jid, "created": created, "usage": _usage(svc, p)}
     if name == "pr_open":
         pr = svc.open_pr(p.tenant, _uuid(a["job_id"]), p.sub, account_id=p.account_id)   # verified + approved enforced inside

@@ -178,6 +178,7 @@ aws secretsmanager put-secret-value --secret-id &amp;lt;prefix&amp;gt;/bitbucket
 </table>
 <p><strong>Beta</strong> means the GitLab, Bitbucket and Azure DevOps pull/merge request code is verified against each vendor's documented API request and response shapes with mocked HTTP, not yet against a live account.</p>
 <div class="callout note"><p class="callout-title">Public and private repositories</p>
+<p>Monorepos: a scan finds dependency files in any folder (not inside node_modules or vendor) and lists each folder it checked. "Fix this folder" runs the fix job inside that folder, and the PR or patch carries the real repository paths. Over MCP, pass <code>path</code> (for example <code>services/api</code>) to <code>fix_submit</code> and <code>propose_version</code>.</p>
 <p>Private repositories: connect with Continue with GitHub, GitLab or Bitbucket, or paste a token. Arachne clones the repository with that token for scans and fix jobs. In a fix job the token is read with temporary credentials scoped to that one secret for 15 minutes; the build role holds no tenant secret and the token is never passed to the sandbox that runs your code. Azure DevOps and Any Git private repositories are open-PR only for now.</p></div>
 <ul>
 <li><strong>Tokens are write-only.</strong> Each one is stored in AWS Secrets Manager under its own name, used only for the one repository it was added for, and never shown again, logged or written to the audit log. <em>Replace token</em> rotates it; <em>Disconnect</em> deletes it immediately.</li>

@@ -9,6 +9,7 @@ import pytest
 from remediation import connections as C
 from remediation.secrets import MemorySecretStore
 from test_ports_wiring_service import W, person as wperson  # noqa: F401
+from test_metering_flow import w  # noqa: F401
 from test_scm_connections import fake_net
 
 
@@ -86,3 +87,57 @@ def test_scan_finds_dependency_files_in_subfolders_and_reports_each_location(W):
     out, meta = W.svc._scan(p.tenant, pid)
     assert [l["path"] for l in meta["locations"]] == ["services/api"] and meta["dependencies"] > 0
     assert meta["ecosystem"] == meta["locations"][0]["ecosystem"] and isinstance(out, list)
+
+
+# ---- fix jobs inside a subfolder (monorepo)
+def test_clean_subpath_accepts_folders_and_refuses_escapes():
+    from remediation.service import clean_subpath as c
+    assert c("") == "" and c(None) == "" and c(".") == "" and c("services/api") == "services/api" and c("./a/b/") == "a/b"
+    for bad in ("../x", "a/../b", "/etc", "a//b", ".git/x", "a/.git", "a\\b", "a/*", "x" * 90, "a/b/c/d/e/f/g", 5):
+        with pytest.raises(ValueError):
+            c(bad)
+
+
+def test_relocate_evidence_prefixes_every_path():
+    from remediation.service import relocate_evidence
+    ev = {"changed_files": {"requirements.txt": "x"}, "first_party_files_changed": ["requirements.txt"],
+          "generated_tests": [{"path": "tests/test_smoke.py"}],
+          "diff": "diff --git a/requirements.txt b/requirements.txt\n--- a/requirements.txt\n+++ b/requirements.txt\n@@ -1 +1 @@\n-a==1\n+a==2\n"}
+    out = relocate_evidence(ev, "services/api")
+    assert list(out["changed_files"]) == ["services/api/requirements.txt"] and out["generated_tests"][0]["path"] == "services/api/tests/test_smoke.py"
+    assert "diff --git a/services/api/requirements.txt b/services/api/requirements.txt" in out["diff"]
+    assert "--- a/services/api/requirements.txt" in out["diff"] and "+++ b/services/api/requirements.txt" in out["diff"] and "-a==1" in out["diff"]
+    assert relocate_evidence({"diff": "x"}, "")["diff"] == "x"
+
+
+def test_fix_job_runs_inside_the_folder_and_reports_real_repo_paths(W, tmp_path):
+    import shutil
+    from conftest import REPOS
+    from test_ports_wiring_service import drain
+    mono = tmp_path / "mono"
+    shutil.copytree(REPOS / "py-yamlish", mono / "services" / "api")
+    (mono / "README.md").write_text("monorepo")
+    p = wperson(W)
+    pid = W.svc.add_project(p.tenant, "t", "mono", f"org/mono-{uuid.uuid4().hex[:6]}", str(mono), account_id=p.aid)
+    root = drain(W, p.tenant, W.svc.submit(p.tenant, pid, "u", uuid.uuid4().hex, account_id=p.aid)[0])
+    assert root["result"]["outcome"] != "verified"                         # nothing at the repository root to fix
+    jid = W.svc.submit(p.tenant, pid, "u", uuid.uuid4().hex, account_id=p.aid, path="services/api")[0]
+    done = drain(W, p.tenant, jid)
+    ev = done["result"]
+    assert ev["outcome"] == "verified", ev.get("error") or ev["outcome"]
+    assert ev["path"] == "services/api" and all(k.startswith("services/api/") for k in ev["changed_files"])
+    assert "a/services/api/" in ev["diff"] and "b/services/api/" in ev["diff"]
+    bad = drain(W, p.tenant, W.svc.submit(p.tenant, pid, "u", uuid.uuid4().hex, account_id=p.aid, path="nope/here")[0])
+    assert bad["result"]["outcome"] == "failed" and "does not exist" in bad["result"]["error"]
+    with pytest.raises(ValueError):
+        W.svc.submit(p.tenant, pid, "u", uuid.uuid4().hex, account_id=p.aid, path="../etc")
+
+
+def test_api_jobs_accepts_a_path_and_refuses_a_bad_one(w):
+    from test_metering_flow import person as aperson, project as aproject
+    a = aperson(w)
+    pid = aproject(a)
+    bad = a.c.post("/api/jobs", json={"project_id": pid, "idempotency_key": uuid.uuid4().hex, "path": "../../etc"})
+    assert bad.status_code == 422 and "folder inside the repository" in bad.text
+    ok = a.c.post("/api/jobs", json={"project_id": pid, "idempotency_key": uuid.uuid4().hex, "path": "services/api"})
+    assert ok.status_code == 202 and ok.json()["job_id"]
