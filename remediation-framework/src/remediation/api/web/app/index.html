@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="theme-color" content="#eef7f6">
 <meta name="color-scheme" content="light dark">
-<meta name="arachne-version" content="0cf536632c">
+<meta name="arachne-version" content="b822e50352">
 <title>Arachne — Work mode</title>
 <script id="theme-init">(function(){var d=document.documentElement,K='arachne-theme',E='arachne-themechange',m=window.matchMedia?window.matchMedia('(prefers-color-scheme: dark)'):null;function g(k){try{return localStorage.getItem(k)}catch(e){return null}}function s(k,v){try{localStorage.setItem(k,v)}catch(e){}}function ok(v){return v==='light'||v==='dark'}var t=g(K);if(!ok(t)){t=g('arachne-docs-theme');if(ok(t))s(K,t);else t=null}if(t)d.setAttribute('data-theme',t);function dark(){var a=d.getAttribute('data-theme');return a?a==='dark':!!(m&&m.matches)}function paint(){var on=dark(),i,b=document.querySelectorAll('[data-theme-toggle]'),c=document.querySelector('meta[name=theme-color]');d.setAttribute('data-scheme',on?'dark':'light');for(i=0;i<b.length;i++)b[i].setAttribute('aria-pressed',on?'true':'false');if(c)c.setAttribute('content',on?'#0a1819':'#eef7f6')}function apply(v,save){if(ok(v))d.setAttribute('data-theme',v);else d.removeAttribute('data-theme');if(save&&ok(v))s(K,v);paint();try{window.dispatchEvent(new CustomEvent(E,{detail:{theme:dark()?'dark':'light'}}))}catch(e){}}window.arachneTheme={isDark:dark,set:function(v){apply(v,true)},toggle:function(){apply(dark()?'light':'dark',true)}};if(m){var f=function(){if(!d.getAttribute('data-theme'))apply(null)};if(m.addEventListener)m.addEventListener('change',f);else if(m.addListener)m.addListener(f)}window.addEventListener('storage',function(e){if(e.key===K&&ok(e.newValue))apply(e.newValue)});document.addEventListener('click',function(e){var x=e.target&&e.target.closest?e.target.closest('[data-theme-toggle]'):null;if(x){e.preventDefault();window.arachneTheme.toggle()}});document.addEventListener('DOMContentLoaded',paint);paint()})();</script>
 <link rel="stylesheet" href="/static/app.css?v=3ecd0b91a4">
@@ -1483,17 +1483,55 @@ VIEWS.findings_project = async function renderFindingsProject(project) {
   }
   const body = h('div', {}, h('div', { class: 'loading' }, h('i'), 'Loading'));
   const pid = encodeURIComponent(project.id);
+  // The report is built from the last finished scan: no code is touched and no fix is used.
+  const reportBtn = actBtn('Download report (.md)', '', async () => {
+    const r = await fetch(`/api/projects/${pid}/report.md`, { credentials: 'same-origin' });
+    if (!r.ok) { notify(r.status === 409 ? 'Run a scan first: the report is built from the last scan.' : 'Could not build the report. Try again in a moment.'); return; }
+    const name = ((r.headers.get('content-disposition') || '').match(/filename="([^"]+)"/) || [])[1] || 'arachne-report.md';
+    const a = h('a', { href: URL.createObjectURL(await r.blob()), download: name });
+    document.body.append(a); a.click(); a.remove();
+  });
   const firstFixPath = st => { const l = ((st && st.locations) || []).find(x => x.findings > 0); return l && l.path !== '.' ? l.path : ''; };
   // Where the scan looked: each folder with a dependency file (a monorepo has several).
   function locationsNote(st) {
     const locs = (st && st.locations) || [];
     if (!locs.length || (locs.length === 1 && locs[0].path === '.')) return '';
+    const fixable = locs.filter(l => l.findings > 0);
+    const sel = new Set();
+    const boxes = [];
+    const label = () => 'Fix selected (' + sel.size + ')' + (sel.size ? ' · uses ' + sel.size + (sel.size === 1 ? ' fix' : ' fixes') : '');
+    const fixBtn = actBtn(label(), 'primary', async () => {
+      const paths = [...sel];
+      if (!paths.length) return;
+      const me = await api('/auth/me');
+      const left = me && me.usage ? me.usage.remaining : undefined;
+      if (left !== undefined && paths.length > left) {      // refuse up front: never start half of a batch
+        notify('Fixing ' + paths.length + ' folders needs ' + paths.length + ' fixes and you have ' + left + ' left this month. Select fewer folders, or download the report instead.');
+        return;
+      }
+      const made = []; const failed = [];
+      for (const path of paths) {
+        try { made.push((await api('/api/jobs', { method: 'POST', body: JSON.stringify({ project_id: project.id, path: path === '.' ? '' : path,
+          idempotency_key: project.id + ':' + path + ':' + Date.now() }) })).job_id); }
+        catch (e) { failed.push(path + ' (' + humanError(e) + ')'); }
+      }
+      if (made.length) notify('Queued ' + made.length + (made.length === 1 ? ' fix job.' : ' fix jobs.') + ' Follow them on the dashboard.', { kind: 'info' });
+      if (failed.length) notify('Not queued: ' + failed.join('; '));
+      if (made.length) go(made.length === 1 ? 'job' : 'dashboard', made.length === 1 ? made[0] : undefined);
+    });
+    fixBtn.disabled = true;
+    const sync = () => { fixBtn.textContent = label(); fixBtn.disabled = sel.size === 0; all.checked = fixable.length > 0 && sel.size === fixable.length; };
+    const all = h('input', { type: 'checkbox', 'aria-label': 'Select all folders with findings', onchange: () => {
+      sel.clear(); if (all.checked) fixable.forEach(l => sel.add(l.path)); boxes.forEach(b => { b.el.checked = sel.has(b.path); }); sync(); } });
+    const box = l => { const el = h('input', { type: 'checkbox', 'aria-label': 'Select ' + l.path, onchange: () => { el.checked ? sel.add(l.path) : sel.delete(l.path); sync(); } });
+      boxes.push({ el, path: l.path }); return el; };
     return h('div', { class: 'card', style: 'margin-top:14px' }, h('b', {}, 'Scanned ' + locs.length + ' locations'),
-      h('div', { class: 'hint' }, 'Each folder with a dependency file is checked and fixed on its own.'),
-      table([{ label: 'Folder', cls: 'lead code' }, { label: 'Ecosystem' }, { label: 'Pinned', cls: 'num' }, { label: 'Found', cls: 'num' }, { label: '', cls: 'act' }],
-        locs.slice(0, 50).map(l => ({ cells: [l.path === '.' ? '(repository root)' : l.path, l.ecosystem, String(l.dependencies), String(l.findings),
+      h('div', { class: 'hint' }, 'Each folder with a dependency file is checked and fixed on its own. A fix job updates every fixable package in its folder.'),
+      fixable.length ? h('div', { class: 'row', style: 'margin:10px 0;gap:12px;align-items:center' }, h('label', { class: 'hint' }, all, ' Select all ' + fixable.length + ' folders with findings'), fixBtn) : '',
+      table([{ label: '', cls: 'act' }, { label: 'Folder', cls: 'lead code' }, { label: 'Ecosystem' }, { label: 'Pinned', cls: 'num' }, { label: 'Found', cls: 'num' }, { label: '', cls: 'act' }],
+        locs.slice(0, 100).map(l => ({ cells: [l.findings > 0 ? box(l) : '', l.path === '.' ? '(repository root)' : l.path, l.ecosystem, String(l.dependencies), String(l.findings),
           l.findings > 0 ? actBtn('Fix this folder', 'sm primary', () => fixThis(project.id, l.path === '.' ? '' : l.path)) : ''] }))),
-      locs.length > 50 ? h('div', { class: 'hint' }, 'and ' + (locs.length - 50) + ' more') : '');
+      locs.length > 100 ? h('div', { class: 'hint' }, 'and ' + (locs.length - 100) + ' more') : '');
   }
   const skippedNote = st => st && st.skipped > 0
     ? h('div', { class: 'hint', style: 'margin-top:10px' }, st.skipped + (st.skipped === 1 ? ' dependency was' : ' dependencies were') + ' skipped because its version could not be read.') : '';
@@ -1547,9 +1585,9 @@ VIEWS.findings_project = async function renderFindingsProject(project) {
   });
   return [
     back(),
-    pageHead('Findings', project.name, project.repo, scanBtn),
+    pageHead('Findings', project.name, project.repo, h('div', { class: 'row', style: 'gap:10px' }, reportBtn, scanBtn)),
     panel('Vulnerable dependencies', h('span', { class: 'aside' }, 'Scans are free'),
-      body, h('p', { class: 'fine' }, 'Scans and suggestions are always free; fixing consumes a monthly use only when a PR is opened.')),
+      body, h('p', { class: 'fine' }, 'Scans, suggestions and the report are always free; fixing consumes a monthly use only when a PR is opened.')),
   ];
 };
 

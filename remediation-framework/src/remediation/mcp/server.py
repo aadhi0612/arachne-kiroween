@@ -90,6 +90,9 @@ TOOLS = {
     "propose_version": {"scope": REPOS_READ, "role": "projects:read", "readOnly": True,
                         "description": "Deterministic lowest-safe-version proposal for one package in a project, with rejected candidates and reasons.",
                         "schema": _schema({"project_id": _S, "package": _S, "path": {"type": "string", "maxLength": 200}}, ["project_id", "package"])},
+    "scan_report": {"scope": REPOS_READ, "role": "findings:read", "readOnly": True,
+                    "description": "A Markdown remediation report for a project's last finished scan: what is vulnerable per folder, what to update it to and the commands. Changes no code and uses no fix allowance.",
+                    "schema": _schema({"project_id": _S}, ["project_id"])},
     "job_status": {"scope": REPOS_READ, "role": "jobs:read", "readOnly": True,
                    "description": "Status, outcome, gates, chosen versions and pending approvals of a fix job.",
                    "schema": _schema({"job_id": _S}, ["job_id"])},
@@ -475,6 +478,10 @@ def _dispatch(svc: Service, p: Principal, name: str, a: dict):
     if name == "advisories_search": return _search(svc.vulns, a)
     if name == "advisory_explain": return _explain(svc, p, a)
     if name == "repos_affected": return _repos_affected(svc, p, a)
+    if name == "scan_report":
+        try: fname, text = svc.scan_report(p.tenant, _uuid(a["project_id"]))
+        except ValueError as e: return {"error": "no_scan", "detail": str(e)}
+        return {"filename": fname, "markdown": text}
     if name == "propose_version": return svc.propose_version(p.tenant, _uuid(a["project_id"]), a["package"], a.get("path", ""))
     if name == "job_status": return _job_status(svc, p, a)
     if name == "fix_submit":

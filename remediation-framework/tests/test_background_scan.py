@@ -168,3 +168,33 @@ def test_scan_skips_an_unreadable_version_and_finishes(W):
     finally:
         W.svc.vulns = real
     assert out == [] and meta["skipped"] == meta["dependencies"] > 0
+
+
+# ---- the Markdown report
+def _scan_state():
+    return {"status": "done", "count": 3, "dependencies": 5, "skipped": 0, "locations": [
+        {"path": ".", "ecosystem": "pip", "dependencies": 2, "findings": 2, "keys": ["mako|1.4.1|GHSA-1", "mako|1.4.1|GHSA-2"]},
+        {"path": "services/web", "ecosystem": "npm", "dependencies": 3, "findings": 1, "keys": ["lodash|4.17.0|GHSA-3"]},
+        {"path": "tools", "ecosystem": "npm", "dependencies": 0, "findings": 0, "keys": []}]}
+
+
+def test_report_lists_each_folder_with_commands_and_escapes_untrusted_text():
+    from remediation import report
+    fs = [{"package": "mako", "version": "1.4.1", "advisory": "GHSA-1", "severity": "HIGH", "kev": True, "fixed_versions": ["1.4.2"],
+           "summary": "bad | pipe `tick` <script>alert(1)</script>\nnewline"},
+          {"package": "mako", "version": "1.4.1", "advisory": "GHSA-2", "severity": "LOW", "kev": False, "fixed_versions": ["1.4.3", "1.4.2"], "summary": "x"},
+          {"package": "lodash", "version": "4.17.0", "advisory": "GHSA-3", "severity": "CRITICAL", "kev": False, "fixed_versions": ["4.17.21"], "summary": "y"}]
+    md = report.build("My App", "o/app", _scan_state(), fs)
+    assert md.startswith("# Vulnerability remediation report: My App") and "## repository root" in md and "## services/web" in md
+    assert "## tools" not in md                                                    # nothing found there
+    assert '**1.4.3**' in md and "pip install \"mako==1.4.3\"" in md and "npm install lodash@4.17.21" in md   # the highest fix clears both advisories
+    assert "<script>" not in md and "\\|" in md and "\n\n" in md and "newline" in md and "`tick`" not in md
+    assert "**1** of these are in CISA" in md and "This report did not change any code" in md
+    assert report.build("A", "o/a", {"status": "done", "locations": [], "count": 0}, []).count("No vulnerable dependencies") == 1
+
+
+def test_scan_report_needs_a_finished_scan_and_api_serves_markdown(W):
+    p = wperson(W)
+    pid = W.svc.add_project(p.tenant, "t", "rep", f"org/rep-{uuid.uuid4().hex[:6]}", None, account_id=p.aid)
+    with pytest.raises(ValueError):
+        W.svc.scan_report(p.tenant, pid)
