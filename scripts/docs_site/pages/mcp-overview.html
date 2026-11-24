@@ -32,7 +32,7 @@ flowchart TB
   S -- "JSON results" --> CL
   subgraph ARACHNE["Arachne"]
     S["MCP server /mcp"] --> CHK["token, rate limits, scope + role, argument checks"]
-    CHK --> T1["read tools: advisories, repos_affected, propose_version, job_status"]
+    CHK --> T1["read tools: advisories, repos_affected, propose_version, scan_report, job_status"]
     CHK --> T2["metered tools: fix_submit, pr_open"]
     T1 --> D[("advisory DB and your projects")]
     T2 --> Q["fix job queue; PR only after approval"]

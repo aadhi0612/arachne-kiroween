@@ -1,4 +1,4 @@
-<!-- {"title": "Tools reference", "description": "The eight Arachne MCP tools: input schemas, the scope and role each needs, which are metered, and a worked JSON-RPC request and response for every one."} -->
+<!-- {"title": "Tools reference", "description": "The nine Arachne MCP tools: input schemas, the scope and role each needs, which are metered, and a worked JSON-RPC request and response for every one."} -->
 <p>All tools are called with <code>tools/call</code>. Arguments are checked before anything runs: types, sizes, required
 fields, and <strong>no unknown keys</strong> (<code>additionalProperties: false</code>). Ids are UUIDs. The examples use
 obviously fake ids; replace them with yours. Every successful result is a JSON document in <code>result.content[0].text</code>,
@@ -11,13 +11,14 @@ shown below already decoded.</p>
     <tr><td><a href="#advisory_explain"><code>advisory_explain</code></a></td><td><code>mcp:advisories.read</code></td><td>findings:read</td><td><span class="pill free">free</span></td></tr>
     <tr><td><a href="#repos_affected"><code>repos_affected</code></a></td><td><code>mcp:repos.read</code></td><td>projects:read</td><td><span class="pill free">free</span></td></tr>
     <tr><td><a href="#propose_version"><code>propose_version</code></a></td><td><code>mcp:repos.read</code></td><td>projects:read</td><td><span class="pill free">free</span></td></tr>
+    <tr><td><a href="#scan_report"><code>scan_report</code></a></td><td><code>mcp:repos.read</code></td><td>findings:read</td><td><span class="pill free">free</span></td></tr>
     <tr><td><a href="#job_status"><code>job_status</code></a></td><td><code>mcp:repos.read</code></td><td>jobs:read</td><td><span class="pill free">free</span></td></tr>
     <tr><td><a href="#fix_submit"><code>fix_submit</code></a></td><td><code>mcp:fix.submit</code></td><td>jobs:submit</td><td><span class="pill metered">reserves 1 use</span></td></tr>
     <tr><td><a href="#pr_open"><code>pr_open</code></a></td><td><code>mcp:pr.open</code></td><td>pr:open</td><td><span class="pill metered">1 PR = 1 use</span></td></tr>
   </tbody>
 </table>
 <p>With a personal access token the token scopes are derived from your role, so the "role must allow" column is the one
-that matters: owners and admins get all eight, members everything except <code>pr_open</code>, viewers the six read tools.</p>
+that matters: owners and admins get all nine, members everything except <code>pr_open</code>, viewers the seven read tools.</p>
 
 <h2 id="advisories_latest">advisories_latest</h2>
 <p>Newest advisories in Arachne's database, ordered by <code>(modified, id)</code>. Without a cursor you get the newest
@@ -111,12 +112,25 @@ candidate and the reason. It does not change anything.</p>
 <table><thead><tr><th>Argument</th><th>Type</th><th></th></tr></thead><tbody>
   <tr><td><code>project_id</code></td><td>string (UUID)</td><td><strong>required</strong></td></tr>
   <tr><td><code>package</code></td><td>string</td><td><strong>required</strong>; as declared in the project</td></tr>
+  <tr><td><code>path</code></td><td>string</td><td>optional folder inside the repository, for a monorepo (for example <code>services/api</code>)</td></tr>
 </tbody></table>
 <pre><code class="lang-json">{"jsonrpc":"2.0","id":14,"method":"tools/call",
  "params":{"name":"propose_version","arguments":{"project_id":"11111111-2222-4333-8444-555555555555","package":"requests"}}}</code></pre>
 <pre><code class="lang-json">{"package":"requests","ecosystem":"PyPI","current":"2.30.0","status":"fix_found","chosen":"2.31.0",
  "major_bump":false,"advisories":["GHSA-j8r2-6x86-q33q"],"rejected":[],"reason":"…","notes":[]}</code></pre>
 <p><code>status</code> is one of <code>fix_found</code>, <code>no_fix_known</code>, <code>no_safe_candidate</code>, <code>not_vulnerable</code>.</p>
+
+<h2 id="scan_report">scan_report</h2>
+<p>A Markdown remediation report for the project's last finished scan: what is vulnerable in each folder, the version to
+update to (the highest fix that clears every advisory for that package), whether it is known to be exploited, and the update
+command for the ecosystem. It changes no code and uses no fix allowance, so a team can apply the updates itself. Run a scan
+first; without one the tool answers <code>no_scan</code>.</p>
+<table><thead><tr><th>Argument</th><th>Type</th><th></th></tr></thead><tbody>
+  <tr><td><code>project_id</code></td><td>string (UUID)</td><td><strong>required</strong></td></tr>
+</tbody></table>
+<pre><code class="lang-json">{"jsonrpc":"2.0","id":15,"method":"tools/call",
+ "params":{"name":"scan_report","arguments":{"project_id":"11111111-2222-4333-8444-555555555555"}}}</code></pre>
+<p>The result has <code>filename</code> and <code>markdown</code>; write the markdown to the file.</p>
 
 <h2 id="job_status">job_status</h2>
 <p>Where a fix job is and what it found.</p>
@@ -142,6 +156,7 @@ job (<code>created: false</code>) and never reserves twice.</p>
 <table><thead><tr><th>Argument</th><th>Type</th><th></th></tr></thead><tbody>
   <tr><td><code>project_id</code></td><td>string (UUID)</td><td><strong>required</strong></td></tr>
   <tr><td><code>idempotency_key</code></td><td>string, 8–128 chars</td><td><strong>required</strong>; one per intended fix, e.g. <code>fix-requests-2026-11-14</code></td></tr>
+  <tr><td><code>path</code></td><td>string</td><td>optional folder inside the repository to fix, for a monorepo; the PR and patch carry the full repository paths</td></tr>
 </tbody></table>
 <pre><code class="lang-json">{"jsonrpc":"2.0","id":16,"method":"tools/call",
  "params":{"name":"fix_submit","arguments":{"project_id":"11111111-2222-4333-8444-555555555555",

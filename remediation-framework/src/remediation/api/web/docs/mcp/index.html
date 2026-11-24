@@ -84,7 +84,7 @@ deterministic version proposals, and the metered fix and PR actions with all the
   S -- "JSON results" --&gt; CL
   subgraph ARACHNE["Arachne"]
     S["MCP server /mcp"] --&gt; CHK["token, rate limits, scope + role, argument checks"]
-    CHK --&gt; T1["read tools: advisories, repos_affected, propose_version, job_status"]
+    CHK --&gt; T1["read tools: advisories, repos_affected, propose_version, scan_report, job_status"]
     CHK --&gt; T2["metered tools: fix_submit, pr_open"]
     T1 --&gt; D[("advisory DB and your projects")]
     T2 --&gt; Q["fix job queue; PR only after approval"]
