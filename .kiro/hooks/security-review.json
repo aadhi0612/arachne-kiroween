@@ -1,0 +1,14 @@
+{
+  "version": "v1",
+  "hooks": [
+    {
+      "name": "Security review before writing pipeline or sandbox code",
+      "trigger": "PreToolUse",
+      "matcher": "fs_write|str_replace|fs_append",
+      "action": {
+        "type": "agent",
+        "prompt": "Before applying this file edit, check it against the security constraints in .kiro/steering/security-constraints.md. Specifically verify: (1) no credentials or tokens appear in the written content, (2) no code bypasses the EditGate or sandbox network restrictions, (3) no LLM tool-use is added to the fixer agent, (4) no audit table modifications are introduced, (5) no SSRF vectors are opened in SCM/HTTP code. If any constraint is violated, explain clearly and do not proceed."
+      }
+    }
+  ]
+}

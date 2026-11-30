@@ -1,0 +1,13 @@
+{
+  "version": "v1",
+  "hooks": [
+    {
+      "name": "SAST summary on session start",
+      "trigger": "SessionStart",
+      "action": {
+        "type": "command",
+        "command": "cd /home/aadhityaa/code/spooy-vulnerability/arachne-build && .venv/bin/bandit -q -r remediation-framework/src -ll --format txt 2>&1 | tail -10 || true"
+      }
+    }
+  ]
+}

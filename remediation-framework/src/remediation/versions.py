@@ -112,7 +112,7 @@ def is_prerelease(ecosystem: str, raw: str) -> bool:
 def major_of(ecosystem: str, raw: str) -> int:
     v = parse(ecosystem, raw)
     m = v.major
-    if ecosystem == "PyPI" and 1990 <= m <= 2100: return -1       # CalVer (certifi 2024.8.30 -> 2026.10.18): a new year is not a breaking major
+    if 1990 <= m <= 2100: return -1       # CalVer (certifi 2024.8.30 -> 2026.10.18, Spring Cloud 2023.0.1): a new year is not a breaking major
     return m
 
 

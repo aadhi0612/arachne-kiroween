@@ -84,8 +84,8 @@ def test_every_page_serves_without_auth_with_csp(client):
         assert "<h1>" in r.text and "Arachne docs" in r.text, path
 
 
-def test_eleven_pages_and_committed_output_is_fresh():
-    assert len(PAGES) == 11
+def test_twelve_pages_and_committed_output_is_fresh():
+    assert len(PAGES) == 12
     stale = [str(f) for f, text in BUILD.outputs().items() if not f.exists() or f.read_text() != text]
     assert not stale, "run: python scripts/docs_site/build.py"
 

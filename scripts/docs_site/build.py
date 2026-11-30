@@ -47,6 +47,7 @@ NAV: list[tuple[str, list[tuple[str, str, str]]]] = [
                     ("mcp/authentication/", "mcp-auth", "Authentication"),
                     ("mcp/tools/", "mcp-tools", "Tools reference"),
                     ("mcp/examples/", "mcp-examples", "Examples")]),
+    ("Built with Kiro", [("kiro/", "kiro-usage", "Kiro usage")]),
     ("Help", [("troubleshooting/", "troubleshooting", "Troubleshooting & FAQ"),
               ("security/", "security", "Security & data handling")]),
 ]

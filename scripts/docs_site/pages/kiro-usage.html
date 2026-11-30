@@ -1,0 +1,98 @@
+<!-- {"title": "Kiro usage", "description": "How Kiro IDE was used to build Arachne — specs, steering, hooks, and MCP."} -->
+<p>Arachne was built in Kiro IDE for the Kiroween 2026 hackathon. Everything Kiro read to guide the work lives in the
+repository under <code>.kiro/</code>: three specs, four steering files and four hooks.</p>
+
+<h2 id="overview">Arachne built in Kiro IDE</h2>
+<p>The pipeline, the test suite, this documentation site and the Hollowmere landing page were all built inside Kiro. The
+working loop was the same each time: write the behaviour down in a spec, let Kiro implement it together with its tests and
+docs, then verify with <code>make test</code>. Steering files kept Kiro's context stable between sessions, and hooks ran the
+linter, the security check and the tests without anyone asking.</p>
+<table>
+  <thead><tr><th>Kiro feature</th><th>Where it lives</th><th>What it did for Arachne</th></tr></thead>
+  <tbody>
+    <tr><td>Specs</td><td><code>.kiro/specs/</code></td><td>Requirements and task lists for the pipeline, the MCP server and the landing page.</td></tr>
+    <tr><td>Steering</td><td><code>.kiro/steering/</code></td><td>Standing project knowledge and security rules, loaded in four different ways.</td></tr>
+    <tr><td>Hooks</td><td><code>.kiro/hooks/</code></td><td>Lint on save, security review before writes, tests after tasks, SAST at session start.</td></tr>
+    <tr><td>MCP</td><td><code>remediation/mcp/</code></td><td>The Arachne MCP server, built from its spec.</td></tr>
+  </tbody>
+</table>
+
+<h2 id="specs">Specs</h2>
+<p>Each spec has numbered requirements and a checkbox task list; tasks are ticked as they land. Open tasks are left unticked.</p>
+<table>
+  <thead><tr><th>Spec</th><th>What it contains</th><th>What it produced</th></tr></thead>
+  <tbody>
+    <tr><td><code>vulnerability-remediation-pipeline.md</code></td>
+      <td>Requirements R1–R8: advisory ingestion, deterministic resolver (lowest safe version, 7-day cooldown, major bumps stop at <code>needs_approval</code>), patcher, the five gates and their six outcomes, generated smoke tests, the tool-free LLM fixer behind EditGate, evidence bundle and PR, run outcomes.</td>
+      <td>The resolver, patchers, gates, fixer and PR writer, and the 46-case testbed. Open tasks: property-based tests (Task 8), PHP/Composer to Tier 1, a Gradle adapter.</td></tr>
+    <tr><td><code>mcp-server.md</code></td>
+      <td>OAuth 2.1 bearer auth with <code>aud=MCP</code>, the contract for eight tools, the JSON and error envelope, per-tenant rate limits.</td>
+      <td>The MCP server and its docs pages. Open task: integration tests with a real MCP client.</td></tr>
+    <tr><td><code>halloween-landing.md</code></td>
+      <td>Hollowmere: five scenes joined by four seam bands, every animation parameter, responsive and reduced-motion rules.</td>
+      <td>The single-file animated landing page.</td></tr>
+  </tbody>
+</table>
+<p>The pipeline spec is the one that mattered most. A sentence such as "pick a safe version" is vague; "the lowest version that
+satisfies every advisory at once, respects the cooldown and stops at <code>needs_approval</code> on a major bump" is testable, and
+each clause became a test.</p>
+
+<h2 id="steering">Steering</h2>
+<p>Four files, each with a different inclusion mode set in its front matter.</p>
+<table>
+  <thead><tr><th>File</th><th>Inclusion</th><th>Holds</th></tr></thead>
+  <tbody>
+    <tr><td><code>project-overview.md</code></td><td><code>always</code></td><td>Purpose, architecture, key directories, language tiers, dev commands, code conventions.</td></tr>
+    <tr><td><code>security-constraints.md</code></td><td><code>auto</code> (by description: pipeline, fixer, sandbox, SCM, credentials)</td><td>No credentials in the sandbox, the fixer has no tools, EditGate filters all output, the audit log is append-only, SSRF rules for outbound calls.</td></tr>
+    <tr><td><code>testing-standards.md</code></td><td><code>auto</code> (by description: writing tests, gates, ecosystems)</td><td>Hermetic tests with no network, fixture layout, an outcome test per gate, guidance on property-based tests, CI rules.</td></tr>
+    <tr><td><code>landing-page.md</code></td><td><code>fileMatch</code> on <code>remediation-framework/src/remediation/api/web/**</code></td><td>Design tokens, theme system, asset stamping, the docs-site build, the Halloween theme.</td></tr>
+  </tbody>
+</table>
+<p>Biggest impact: <code>security-constraints.md</code>. Because it loads whenever pipeline or SCM code is in play, the token-handling and
+SSRF rules were applied while code was being written instead of found afterwards in review.</p>
+
+<h2 id="hooks">Hooks</h2>
+<table>
+  <thead><tr><th>Hook</th><th>Trigger</th><th>Action</th></tr></thead>
+  <tbody>
+    <tr><td><code>lint-on-save</code></td><td><code>PostFileSave</code> on <code>*.py</code></td><td>Runs <code>ruff check</code> (E, W, F) over the source tree.</td></tr>
+    <tr><td><code>security-review</code></td><td><code>PreToolUse</code> on file writes</td><td>An agent checks the pending edit against the security constraints: no secrets, no EditGate or sandbox bypass, no tools for the fixer, no audit-table changes, no SSRF vectors.</td></tr>
+    <tr><td><code>test-after-task</code></td><td><code>PostTaskExec</code></td><td>Runs the whole pytest suite and shows the tail. Regressions surfaced within seconds of the task that caused them.</td></tr>
+    <tr><td><code>sast-on-session-start</code></td><td><code>SessionStart</code></td><td>Runs <code>bandit</code> at medium severity and above and shows the summary before any new code is written.</td></tr>
+  </tbody>
+</table>
+
+<h2 id="mcp">MCP</h2>
+<p>The Arachne MCP server was specified in <code>mcp-server.md</code> and built from that contract. Because every tool's input and output
+was written down first, the user-facing <a href="/docs/mcp/tools/">tools reference</a> is essentially the spec in prose.</p>
+<table>
+  <thead><tr><th>Tool</th><th>Use</th></tr></thead>
+  <tbody>
+    <tr><td><code>advisories_latest</code>, <code>advisories_search</code>, <code>advisory_explain</code></td><td>Read the live advisory data, including EPSS and KEV.</td></tr>
+    <tr><td><code>repos_affected</code></td><td>Which connected repositories have an advisory in their installed tree.</td></tr>
+    <tr><td><code>propose_version</code></td><td>The lowest safe version the resolver would pick.</td></tr>
+    <tr><td><code>fix_submit</code>, <code>job_status</code>, <code>pr_open</code></td><td>Start a fix job, follow its gates, open the pull request. Submitting and opening need the approval scope, and a human still approves in the app.</td></tr>
+  </tbody>
+</table>
+<p>In practice an assistant can answer "is my Flask version vulnerable?" with a specific safe version, then queue the fix, without
+leaving the chat. To connect a client, see <a href="/docs/mcp/install/">Install &amp; connect</a>.</p>
+
+<h2 id="pbt">Property-based tests</h2>
+<p>Task 8 of the pipeline spec calls for <a href="https://hypothesis.readthedocs.io/">hypothesis</a> tests on the three components where
+example tests are weakest. They live in <code>remediation-framework/tests/</code>.</p>
+<table>
+  <thead><tr><th>File</th><th>Properties</th></tr></thead>
+  <tbody>
+    <tr><td><code>test_looseVer_pbt.py</code></td><td>Exactly one of <code>&lt;</code>, <code>==</code>, <code>&gt;</code> for any two versions; transitivity; reflexivity; arbitrary text never raises anything but <code>ValueError</code>; CalVer years are not major bumps; semver ordering.</td></tr>
+    <tr><td><code>test_editgate_pbt.py</code></td><td>For arbitrary LLM-shaped JSON, nothing under tests, a manifest, a lockfile, CI config or a <code>../</code> path is ever accepted. The repository fixture contains every forbidden file, so only the gate's own policy can reject. A control test checks that allowed files are accepted.</td></tr>
+    <tr><td><code>test_advisory_parser_pbt.py</code></td><td><code>Advisory.parse_osv</code> never raises on any bytes, text or JSON; a successful parse has a string <code>id</code> and a list <code>affected</code>; parsing twice gives equal results.</td></tr>
+  </tbody>
+</table>
+<h3 id="pbt-bugs">What they caught</h3>
+<ul>
+  <li><strong>CalVer majors.</strong> The "new year is not a breaking major" rule applied to PyPI only, so <code>2024.1</code> to <code>2026.3</code> counted as a major bump for Maven, NuGet, Packagist and RubyGems. It now applies to every ecosystem.</li>
+  <li><strong>EditGate coverage.</strong> The gate blocked only four manifest names and <code>.github</code>. Edits to <code>go.mod</code>, <code>Cargo.toml</code>, <code>Cargo.lock</code>, <code>yarn.lock</code>, <code>poetry.lock</code>, <code>.gitlab-ci.yml</code>, <code>Jenkinsfile</code>, <code>.circleci/</code> and more were accepted if the text matched. The block lists now cover those, Go and TypeScript test files, and <code>test/</code>, <code>__tests__/</code> and <code>spec/</code> directories.</li>
+  <li><strong>Traversal spellings.</strong> A path such as <code>sub/../app.py</code> resolved back inside the repository and was accepted. Any path containing a <code>..</code> component is now refused.</li>
+  <li><strong>Malformed edits.</strong> An edit whose <code>old</code> or <code>new</code> was not a string (a list, a number) raised inside the gate, and a binary target file raised on read. Both are now rejections.</li>
+  <li><strong>Advisory parsing.</strong> <code>Advisory.from_osv</code> raised <code>KeyError</code>, <code>AttributeError</code> or <code>TypeError</code> on structurally valid but wrongly typed records. It now coerces or drops bad fields and refuses only a record with no usable <code>id</code>; the new <code>Advisory.parse_osv</code> returns <code>None</code> for anything unusable.</li>
+</ul>

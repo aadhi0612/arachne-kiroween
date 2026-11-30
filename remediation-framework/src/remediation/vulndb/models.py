@@ -1,5 +1,6 @@
 """OSV-schema-shaped records. Matching is ecosystem + package name only (never CPE)."""
 from __future__ import annotations
+import json
 from dataclasses import dataclass, field
 from enum import Enum
 from typing import Optional
@@ -36,19 +37,45 @@ class Advisory:
 
     @staticmethod
     def from_osv(d: dict, source: str, license: str, attribution: str, verification: str = "unverified") -> "Advisory":
+        """Build an Advisory from an OSV record. Tolerant of wrongly-typed fields (they are dropped or coerced); the one refusal is
+        a record with no usable string `id`, which raises ValueError."""
+        if not isinstance(d, dict) or not isinstance(d.get("id"), str) or not d["id"]:
+            raise ValueError("OSV record has no usable id")
         aff = []
-        for a in d.get("affected", []):
-            pkg = a.get("package", {})
+        for a in _list(d.get("affected")):
+            if not isinstance(a, dict):
+                continue
+            pkg = a.get("package") if isinstance(a.get("package"), dict) else {}
+            eco, name = _str(pkg.get("ecosystem")), _str(pkg.get("name"))
             ranges = []
-            for r in a.get("ranges", []):
-                if r.get("type") in ("ECOSYSTEM", "SEMVER"):
-                    ranges.append({"type": r["type"], "events": r.get("events", [])})
-            aff.append(Affected(pkg.get("ecosystem", ""), norm_name(pkg.get("ecosystem", ""), pkg.get("name", "")),
-                                ranges, a.get("versions", [])))
-        sev = (d.get("database_specific") or {}).get("severity", "UNKNOWN")
-        refs = [r["url"] for r in d.get("references", []) if isinstance(r, dict) and r.get("url")]
-        return Advisory(d["id"], d.get("aliases", []), d.get("summary", ""), aff, sev, source, license,
-                        attribution, verification, d.get("details", ""), str(d.get("modified") or ""), refs)
+            for r in _list(a.get("ranges")):
+                if isinstance(r, dict) and r.get("type") in ("ECOSYSTEM", "SEMVER"):
+                    ranges.append({"type": r["type"], "events": [ev for ev in _list(r.get("events")) if isinstance(ev, dict)]})
+            aff.append(Affected(eco, norm_name(eco, name), ranges, [v for v in _list(a.get("versions")) if isinstance(v, str)]))
+        ds = d.get("database_specific")
+        sev = ds.get("severity") if isinstance(ds, dict) and isinstance(ds.get("severity"), str) else "UNKNOWN"
+        refs = [r["url"] for r in _list(d.get("references")) if isinstance(r, dict) and isinstance(r.get("url"), str) and r["url"]]
+        mod = d.get("modified")
+        return Advisory(d["id"], [x for x in _list(d.get("aliases")) if isinstance(x, str)], _str(d.get("summary")), aff, sev, source,
+                        license, attribution, verification, _str(d.get("details")), mod if isinstance(mod, str) else "", refs)
+
+    @staticmethod
+    def parse_osv(raw: "bytes | str", source: str = "unknown", license: str = "unknown", attribution: str = "",
+                  verification: str = "unverified") -> "Advisory | None":
+        """Parse serialised OSV JSON. Total: returns None (never raises) for anything that is not a usable OSV record."""
+        try:
+            doc = json.loads(raw)
+            return Advisory.from_osv(doc, source, license, attribution, verification)
+        except (ValueError, RecursionError, MemoryError):     # JSONDecodeError and UnicodeDecodeError are ValueErrors
+            return None
+
+
+def _list(x) -> list:
+    return x if isinstance(x, list) else []
+
+
+def _str(x) -> str:
+    return x if isinstance(x, str) else ""
 
 
 def norm_name(ecosystem: str, name: str) -> str:
