@@ -2,7 +2,7 @@
 
 > **Kiroween 2026 Hackathon submission.** Built with [Kiro IDE](https://kiro.dev).
 
-[![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
+[![License: Apache 2.0](https://img.shields.io/badge/License-Apache_2.0-blue.svg)](LICENSE)
 
 Arachne finds vulnerable open-source dependencies, writes a verified fix, and opens a pull request carrying the evidence — the gates it passed, the diff, and why. It is not an alert tool. It closes the loop.
 
@@ -128,4 +128,4 @@ This project was built entirely with **Kiro IDE**. See [`SUBMISSION.md`](SUBMISS
 
 ## License
 
-[MIT](LICENSE)
+[Apache-2.0](LICENSE)

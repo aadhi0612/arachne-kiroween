@@ -156,7 +156,7 @@ python3 -m http.server 8099
 - [x] Text description (above)
 - [ ] Demo video (< 3 minutes, YouTube, public)
 - [x] Public GitHub repository with all source code
-- [x] Open source license (MIT) — [`LICENSE`](LICENSE)
+- [x] Open source license (Apache-2.0) — [`LICENSE`](LICENSE)
 - [x] `/.kiro` directory at repo root with specs, hooks, and steering
 - [x] `.kiro` NOT in `.gitignore`
 - [ ] Category and bonus category identified
