@@ -1,0 +1,31 @@
+/* Arachne "Hollowmere" skin for every page except the landing (which has its own hollowmere.css): /app, /simulator and
+   the docs. Loaded (with spooky-ui.css) AFTER the page's own stylesheet; it only re-points the colour tokens (so every component follows)
+   and adds the night-time atmosphere. Always night: html:root:root:root outranks both the OS-dark media block and the
+   explicit light/dark theme rules. Self-hosted fonts and generated overlays only (CSP: nothing third-party). */
+@font-face{font-family:"Oswald";font-style:normal;font-weight:200 700;font-display:swap;src:url("/static/fonts/Oswald-latin.woff2") format("woff2")}
+
+html:root:root:root{
+  color-scheme:dark;
+  /* app.css + landing.css (simulator) tokens */
+  --ink:#ece6ff;--mid:#a99bc8;--line:#2b1d49;--coral:#ff3b3b;--teal:#8be0a4;--aqua:#b79cff;--amber:#ff9a3c;
+  --paper:#0b0716;--paper2:#120a24;--glass:rgba(22,12,42,.74);--glass-b:rgba(193,18,31,.30);
+  --coral-soft:rgba(255,59,59,.15);--teal-soft:rgba(139,224,164,.12);--amber-soft:rgba(255,154,60,.14);
+  --surface:#150b29;--on-ink:#0b0716;--on-teal:#07140d;--tint:rgba(183,156,255,.07);--tint2:rgba(183,156,255,.11);
+  --shadow:rgba(0,0,0,.8);--menu:rgba(18,10,36,.98);--warn-bg:rgba(255,154,60,.11);--ok-bg:rgba(139,224,164,.1);
+  --reveal-bg:rgba(255,59,59,.1);--scrim:rgba(3,1,10,.7);--danger:#ff6b6b;--hi:#1b0f35;--hi0:rgba(11,7,22,0);
+  --grid:rgba(183,156,255,.045);--diff-bg:#06030f;--row-hi:rgba(255,59,59,.09);
+  --sim-hi:#241240;--sim-lo:#05020c;--bigtype:#150b29;--dot:#0b0716;
+  --fb-web:#4a3a78;--fb-thread:#6a58a0;--fb-leg:#d9ccff;--fb-leg2:#a99bc8;--fb-body:#150b29;--fb-head:#1d1038;--fb-seam:#4a3a78;--fb-eye:#ff3b3b;
+  /* docs.css tokens */
+  --bg:#0b0716;--panel:#150b29;--code:#07030f;--code-ink:#e3dcff;--hl:rgba(193,18,31,.20);
+  --note:#b79cff;--tip:#8be0a4;--warn:#ff3b3b;
+}
+html:root:root:root body{background-color:var(--paper)}
+html:root:root:root h1,html:root:root:root h2{font-family:Oswald,Impact,"Arial Narrow",sans-serif;font-weight:600;letter-spacing:.06em;text-transform:uppercase}
+html:root:root:root h1{text-shadow:0 0 22px rgba(255,59,59,.45),0 2px 0 rgba(0,0,0,.6)}
+html:root:root:root ::selection{background:#c1121f;color:#fff}
+html:root:root:root a{text-decoration-color:rgba(255,59,59,.7)}
+html:root:root:root :focus-visible{outline-color:#ff9a3c}
+/* the night has no day mode: the theme switch would only promise something it cannot give */
+[data-theme-toggle]{display:none !important}
+

@@ -4,7 +4,7 @@
 **Hashtag:** #KiroweenHackathon26  
 **Category:** [fill in your chosen category]  
 **GitHub repo:** https://github.com/aadhi0612/arachne-build  
-**Live URL:** http://localhost:8099/public/hollowmere.html _(local demo — see Quick Start in README)_  
+**Live URL:** https://kiroween.withaadhi.com (landing, `/simulator`, `/docs`, and the working app at `/app`)  
 **Demo video:** [YouTube link — to be added before submission]
 
 ---
@@ -21,9 +21,10 @@ Arachne is an autonomous dependency-vulnerability remediation agent. It connects
 - **Five-gate validation**: `clean_room_reinstall → independent_rescan → build → test_delta → policy`. Each gate returns a typed outcome; a crashing gate returns `error`, never an unhandled exception.
 - **Generated smoke tests**: a deterministic test per upgraded package proves version, importability, and (Python/JS) used names. Written before `test_delta` runs.
 - **LLM fixer with hard guards**: if gates fail, a fixer agent proposes JSON edits. It has no tools. All output passes through `EditGate` (blocks test/manifest/CI edits, path traversal, suspicious content). A fully compromised model emitting every forbidden edit changes nothing on disk.
-- **MCP server**: 8 tools so AI assistants can query advisories, propose versions, and trigger jobs without leaving the IDE.
+- **MCP server**: 9 tools (OAuth 2.1 + PKCE against the stack's own Cognito pool, or a personal access token) so AI assistants can query advisories, propose versions, and trigger jobs without leaving the IDE.
 - **10 real PRs opened** against [`aadhi0612/vulnerabilities`](https://github.com/aadhi0612/vulnerabilities) across Python, JavaScript, Go, Java, Rust, Ruby, and Meteor.
 - **Tier 1 support** for 7 language stacks (pip, npm, yarn, Go, Maven, Cargo, Bundler, NuGet).
+- **Fully serverless on AWS**: Lambda (container image) behind API Gateway and CloudFront, Amplify for the UI, DynamoDB, Cognito, Secrets Manager, and CodeBuild for sandboxed fix jobs, all in one Terraform stack (`infra/kiroween`) that is separate from the main Arachne deployment.
 - **Halloween landing page** (Hollowmere): a fully animated single-page illustrated descent built from a detailed Kiro spec — five scenes, animated waterfalls, ghost sprites with cursor repulsion, lava streams, particle systems, smooth scroll, and a parallax hero.
 
 ---
@@ -144,7 +145,7 @@ cd remediation-framework/src/remediation/api/web
 python3 -m http.server 8099
 ```
 - Landing page: http://localhost:8099/public/index.html
-- Halloween theme: http://localhost:8099/public/hollowmere.html
+- Halloween theme: http://localhost:8099/public/index.html
 
 ---
 
@@ -179,3 +180,14 @@ python3 -m http.server 8099
 **2:20–2:50** — Hollowmere Halloween landing page: scroll through the five scenes, show ghost cursor repulsion, waterfall animation, lava streams. "This page was built from a single Kiro spec."
 
 **2:50–3:00** — Close: GitHub link, hashtag.
+
+
+---
+
+## Trying the live deployment (for judges)
+
+- Site: https://kiroween.withaadhi.com — sign in at `/app` (Cognito) or with GitHub, GitLab or Bitbucket to connect a repository, public or private.
+- Flow: connect repo → scan → start a fix → review the evidence → approve → open the PR. A major-version bump stops at `needs_approval` until a human approves it.
+- A repo whose own tests already fail is reported `unverifiable`, not `verified`: the fix passed the install, rescan, build and policy gates, but cannot be proven safe.
+- MCP endpoint: `https://kiroween.withaadhi.com/mcp` (discovery at `/.well-known/oauth-protected-resource/mcp`).
+- Infrastructure: `infra/kiroween` (Terraform; `deploy.sh` redeploys the UI). The stack runs until the judging period ends.

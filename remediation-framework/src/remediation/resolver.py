@@ -33,7 +33,9 @@ class Resolution:
 
 
 def resolve(store: VulnStore, ecosystem: str, name: str, current: str, infos: list[VersionInfo],
-            policy: Policy, now: dt.datetime | None = None) -> Resolution:
+            policy: Policy, now: dt.datetime | None = None, exclude: frozenset[str] = frozenset()) -> Resolution:
+    """`exclude`: versions already tried and rejected for installability (the clean-room install could not build them);
+    they are skipped so the next acceptable version is chosen."""
     now = now or dt.datetime.now(dt.timezone.utc)
     matches = store.lookup(ecosystem, name, current)
     res = Resolution(name, ecosystem, current, "not_vulnerable", advisories=[m.advisory.id for m in matches])
@@ -56,6 +58,8 @@ def resolve(store: VulnStore, ecosystem: str, name: str, current: str, infos: li
     ordered = [c for c in cands if V.breaking_key(ecosystem, c.version) == cur_major] + \
               [c for c in cands if V.breaking_key(ecosystem, c.version) != cur_major]
     for c in ordered[: policy.max_versions_considered]:
+        if c.version in exclude:
+            res.rejected.append({"version": c.version, "why": "failed to install in the clean-room build"}); continue
         left = store.lookup(ecosystem, name, c.version)
         if left:
             res.rejected.append({"version": c.version, "why": "known vulnerable: " + ",".join(m.advisory.id for m in left)}); continue

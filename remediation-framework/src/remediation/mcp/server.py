@@ -55,7 +55,7 @@ from ..accounts.store import AccountError
 from ..api.auth_routes import RateLimiter, _client_ip, email_verified
 from ..auth import AuthError, Principal, TokenValidator, bearer_from_header, protected_resource_metadata
 from ..metering.entitlements import Denied, refusal_body
-from ..service import Service, NotApproved, NotFound
+from ..service import CloneCredentialUnavailable, Service, NotApproved, NotFound, PrivateRepoUnsupported
 from ..store.errors import Busy, ScopeViolation
 from ..store.item.audit import chain_for
 from ..store.scopes import PersonScope
@@ -482,7 +482,13 @@ def _dispatch(svc: Service, p: Principal, name: str, a: dict):
         try: fname, text = svc.scan_report(p.tenant, _uuid(a["project_id"]))
         except ValueError as e: return {"error": "no_scan", "detail": str(e)}
         return {"filename": fname, "markdown": text}
-    if name == "propose_version": return svc.propose_version(p.tenant, _uuid(a["project_id"]), a["package"], a.get("path", ""))
+    if name == "propose_version":
+        try: return svc.propose_version(p.tenant, _uuid(a["project_id"]), a["package"], a.get("path", ""))
+        except PrivateRepoUnsupported as e: return {"error": e.code, "detail": str(e)}     # same body as the web API's 409
+        except CloneCredentialUnavailable: raise Busy(5)
+        except RuntimeError as e:          # the repository could not be cloned: a clear answer, not internal_error
+            log.warning("propose_version: %s", str(e)[:200])
+            return {"error": "scan_failed", "detail": "The repository could not be read. Check that it exists and try again."}
     if name == "job_status": return _job_status(svc, p, a)
     if name == "fix_submit":
         pid = _uuid(a["project_id"]); svc._project(p.tenant, pid)      # not_found BEFORE any reservation

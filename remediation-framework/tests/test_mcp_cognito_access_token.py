@@ -172,3 +172,15 @@ def test_literal_aud_and_email_in_token_paths_are_unchanged_on_a_scope_enabled_s
     assert rpc(c, oidc_tok(w.idp, "cog-" + uuid.uuid4().hex, new_email()), "tools/list").status_code == 200  # 427975c
     assert ui.calls == []                                                             # email in token: no fetch
     assert rpc(c, oidc_tok(w.idp, "cog-" + uuid.uuid4().hex, new_email(), aud="web"), "tools/list").status_code == 401
+
+
+def test_access_token_with_matching_aud_and_the_resource_scope_still_gets_the_tool_scopes(w, ui):
+    """A client that follows the MCP spec sends `resource`, so Cognito adds aud == the MCP resource to the access token.
+    The resource scope is the grant either way: the tool list must not come back empty."""
+    a = person(w)
+    email, sub = a.me["account"]["email"], "cog-" + uuid.uuid4().hex
+    t = access_tok(w.idp, sub, aud=MCPR)
+    ui.answers[t] = {"sub": sub, "email": email, "email_verified": "true", "username": sub}
+    c = client(w, ui)
+    tools = {x["name"] for x in rpc(c, bearer(t), "tools/list").json()["result"]["tools"]}
+    assert tools >= {"advisories_latest", "repos_affected", "fix_submit", "pr_open"}

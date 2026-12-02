@@ -33,8 +33,9 @@ resource "aws_amplify_app" "ui" {
       phases:
         build:
           commands:
-            - rm -rf dist && mkdir -p dist/app dist/static
+            - rm -rf dist && mkdir -p dist/app dist/static dist/simulator
             - cp ${local.ui_src}/public/index.html dist/index.html
+            - cp ${local.ui_src}/public/simulator.html dist/simulator/index.html
             - cp ${local.ui_src}/app/index.html dist/app/index.html
             - cp -R ${local.ui_src}/static/. dist/static/
             - mkdir -p dist/docs dist/static/vendor/mermaid

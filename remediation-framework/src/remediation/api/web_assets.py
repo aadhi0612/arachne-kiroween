@@ -107,8 +107,13 @@ def app_version(web: Path = WEB) -> str:
     return h.hexdigest()[:10]
 
 
+def page_html(web: Path = WEB, name: str = "index.html") -> str:
+    """A public page (web/public/<name>) with the shared theme script and every asset URL stamped."""
+    return version_refs(sync_theme((web / "public" / name).read_text()), web)
+
+
 def landing_html(web: Path = WEB) -> str:
-    return version_refs(sync_theme((web / "public" / "index.html").read_text()), web)
+    return page_html(web, "index.html")
 
 
 def app_html(web: Path = WEB) -> str:

@@ -1,13 +1,14 @@
 # Amplify build for the static UI (mirrors build_spec in infra/mvp/amplify.tf; a repo amplify.yml takes precedence
 # over the app-level spec, so this file is what a push actually builds). No build tool: copy the pages and the whole
-# static/ tree (app.css, landing.css, arachne3d.js, vendor/three/*) into the layout the pages reference by absolute path.
+# static/ tree (app.css, hollowmere.css/js, fonts/*, landing.css, arachne3d.js, vendor/three/*) into the layout the pages reference by absolute path.
 version: 1
 frontend:
   phases:
     build:
       commands:
-        - rm -rf dist && mkdir -p dist/app dist/static
+        - rm -rf dist && mkdir -p dist/app dist/static dist/simulator
         - cp remediation-framework/src/remediation/api/web/public/index.html dist/index.html
+        - cp remediation-framework/src/remediation/api/web/public/simulator.html dist/simulator/index.html
         - cp remediation-framework/src/remediation/api/web/app/index.html dist/app/index.html
         - cp -R remediation-framework/src/remediation/api/web/static/. dist/static/
         - mkdir -p dist/docs dist/static/vendor/mermaid

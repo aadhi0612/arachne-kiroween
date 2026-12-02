@@ -7,7 +7,7 @@ For the Kiroween 2026 Hackathon, the Arachne landing page gets a full Halloween-
 ## Requirements
 
 ### R1 — Structure
-- Single HTML file (`web/public/hollowmere.html`), no external JS libraries.
+- The default landing page (`web/public/index.html`, with `static/hollowmere.css` and `static/hollowmere.js`), no external JS libraries. The previous 3D simulator page lives at `/simulator`.
 - Five full-bleed illustrated scenes stacked vertically, joined by transparent rock-strata seam bands.
 - One continuous ghost-light waterfall flowing from the hero pool through every scene to the lake.
 
@@ -38,7 +38,7 @@ For the Kiroween 2026 Hackathon, the Arachne landing page gets a full Halloween-
 - Load intro: letters rise 70ms apart, subtitle clips open from centre, art zooms 1.09→1.
 
 ### R5 — Assets
-- All scene images from `images.higgs.ai` CDN (Higgsfield generation results).
+- All scene images are generated artwork stored in the repo as `static/art/*.webp` (same-origin, no external image host).
 - Sprite sheet (ghosts + bats) from same CDN.
 - Fonts: Oswald (titles) + Inter (body) from Google Fonts CDN.
 

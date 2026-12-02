@@ -1,0 +1,28 @@
+# CodeBuild fix-job buildspec (loaded inline by codebuild.tf; image docker/Dockerfile.codebuild).
+# One build = one fix job that the dispatcher Lambda claimed (remediation.dispatcher) and handed over through the
+# TENANT_ID, JOB_ID and LEASE_OWNER environment overrides. The job writes its own result through the storage ports;
+# nothing reads this build's artifacts.
+#
+# Egress: the toolchain containers run on the --internal docker network `remediation-sandbox` (no route out, so no
+# path to 169.254.170.2, the build role's credentials endpoint); egress-proxy (remediation.egress_proxy) is their only
+# way out and admits only the registry hostnames in scripts/sandbox_net.sh ALLOW, refusing link-local/loopback
+# addresses even for allowlisted names. The orchestrator process itself is trusted code and keeps the build's egress.
+version: 0.2
+env:
+  shell: bash
+phases:
+  install:
+    commands:
+      # unix socket only: no TCP listener a container could reach
+      - nohup dockerd --host=unix:///var/run/docker.sock > /tmp/dockerd.log 2>&1 &
+      - timeout 60 sh -c 'until docker info > /dev/null 2>&1; do sleep 1; done' || (tail -50 /tmp/dockerd.log; exit 1)
+      - mkdir -p /tmp/app-home/.docker "$WORKSPACE_ROOT" && chown -R app:app /tmp/app-home "$WORKSPACE_ROOT"
+  pre_build:
+    on-failure: ABORT
+    commands:
+      - as-app python -m remediation.codebuild_job ecr-login
+      - as-app env PROXY_IMAGE="$TOOLCHAIN_IMAGE_REPO:python-node-$TOOLCHAIN_TAG" PROXY_SRC=/app/remediation-framework/src sh /app/scripts/sandbox_net.sh up
+  build:
+    on-failure: ABORT
+    commands:
+      - as-app python -m remediation.codebuild_job

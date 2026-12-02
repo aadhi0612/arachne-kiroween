@@ -1,0 +1,15 @@
+/* Arachne branding for the Cognito hosted sign-in page (classic hosted UI: only these classes are customizable). */
+.background-customizable { background-color: #f1fbfa; }
+.banner-customizable { background-color: #ffffff; padding: 22px 0 10px 0; }
+.logo-customizable { max-width: 100%; max-height: 90px; }
+.label-customizable { color: #0e3a3d; font-weight: 600; font-size: 13px; }
+.textDescription-customizable { color: #5d8284; font-size: 14px; }
+.inputField-customizable { border: 1px solid #d3e8e7; border-radius: 6px; color: #0e3a3d; height: 42px; background-color: #ffffff; }
+.inputField-customizable:focus { border: 1px solid #0f9d8a; color: #0e3a3d; }
+.submitButton-customizable { background-color: #ff5a3c; color: #ffffff; border: 0; border-radius: 6px; height: 44px; font-size: 15px; font-weight: 600; }
+.submitButton-customizable:hover { background-color: #e5482b; color: #ffffff; }
+.redirect-customizable { color: #0f9d8a; }
+.legalText-customizable { color: #5d8284; font-size: 12px; }
+.errorMessage-customizable { color: #c8321a; }
+.idpButton-customizable { border-radius: 6px; }
+.idpDescription-customizable { color: #5d8284; }

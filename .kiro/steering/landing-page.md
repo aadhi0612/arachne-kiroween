@@ -40,8 +40,10 @@ Dark mode tokens are defined in `static/landing.css` under `@media (prefers-colo
 
 ## Halloween theme (Hollowmere)
 
-- The Hollowmere landing page is at `web/public/hollowmere.html`.
-- It is a self-contained single file: no external JS libraries, fonts via Google Fonts CDN.
-- Scene images are served from `images.higgs.ai`. Do not re-upload or mirror them.
+- The Hollowmere landing page is the default site: `web/public/index.html` + `static/hollowmere.css` + `static/hollowmere.js`. The older 3D simulator is `web/public/simulator.html`, served at `/simulator`.
+- No external JS libraries. Fonts (Oswald, Inter) are self-hosted under `static/fonts/`: the CSP is `default-src 'self'`, so never add Google Fonts.
+- Scene plates, seam bands and the sprite sheet are generated artwork, self-hosted as `static/art/*.webp` (served from the same origin, so the CSP needs no extra host and the page cannot lose its art to a dead CDN link).
+- The page is dark-only by design (no theme toggle); the 3D simulator, app and docs keep theirs.
+- After editing any web file run `python scripts/docs_site/build.py && python scripts/web_build.py`.
 - CSS custom properties: `--night: #110A2A`, `--ink: #F4F0FF`, `--soft: rgba(232,226,255,.78)`, `--ember: #FF9A3C`.
 - All animation is vanilla JS + Web Animations API. No GSAP, no Three.js, no canvas libraries.

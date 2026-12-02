@@ -395,3 +395,11 @@ def test_idempotency_hit_does_not_bypass_authorisation(w, monkeypatch):
     monkeypatch.setattr("remediation.store.postgres.PgAccountRepo.is_frozen", lambda self, t: True)  # Entitlements' port
     is_err, body = call(w, h, "fix_submit", project_id=pid, idempotency_key=key)
     assert is_err and body == {"error": "org_frozen"}         # refused, the existing job id is not disclosed
+
+
+def test_propose_version_names_a_repository_that_cannot_be_cloned_instead_of_internal_error(w, monkeypatch):
+    a = person(w); pid = project(a); h = tok(w, a, READ)
+    def boom(*args, **kw): raise RuntimeError("clone failed: fatal: repository not found (secret detail)")
+    monkeypatch.setattr(w.svc, "propose_version", boom)
+    is_err, body = call(w, h, "propose_version", project_id=pid, package="acme-yamlish")
+    assert body["error"] == "scan_failed" and "secret detail" not in json.dumps(body)

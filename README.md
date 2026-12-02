@@ -24,8 +24,19 @@ make eval     # evaluation harness report
 cd remediation-framework/src/remediation/api/web
 python3 -m http.server 8099
 # open http://localhost:8099/public/index.html
-# open http://localhost:8099/public/hollowmere.html  ← Halloween theme
+# open http://localhost:8099/public/index.html  ← Halloween theme
 ```
+
+---
+
+## Deployments
+
+| Stack | Terraform | URL |
+|---|---|---|
+| Arachne (main) | `infra/mvp` | https://arachne.withaadhi.com |
+| Kiroween 2026 submission | `infra/kiroween` | https://kiroween.withaadhi.com |
+
+The two are fully separate: own state, Cognito pool, DynamoDB tables (`arachne-kiro-*`), secrets, CodeBuild project and API domain. Everything is serverless. Redeploy the Kiroween UI with `infra/kiroween/deploy.sh`; build and push the Lambda and job-runner images (`docker/Dockerfile.lambda`, `docker/Dockerfile.codebuild`) and run `terraform apply -var image_tag=<tag>` for the backend.
 
 ---
 

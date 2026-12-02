@@ -67,3 +67,12 @@ def test_zero_major_versions_treat_minor_as_the_breaking_boundary():
     s = VulnStore([Advisory("T-1", [], "s", [Affected("crates.io", "zed", [{"type": "SEMVER", "events": [{"introduced": "0"}, {"fixed": "0.2.0"}]}])], source="fixture", license="fixture")])
     r = resolve(s, "crates.io", "zed", "0.1.5", [VersionInfo("0.1.5", D("2020-01-01")), VersionInfo("0.2.0", D("2020-02-01"))], Policy(), NOW)
     assert r.chosen == "0.2.0" and r.major_bump is True
+
+
+def test_excluded_version_is_skipped_so_the_next_installable_one_is_chosen():
+    v = infos(("1.0.0", "2023-01-01"), ("1.0.1", "2023-03-01"), ("1.1.0", "2024-01-01"), ("2.0.0", "2025-01-01"))
+    r = resolve(store, "PyPI", "acme-yamlish", "1.0.0", v, Policy(), NOW, exclude=frozenset({"1.0.1"}))
+    assert (r.status, r.chosen) == ("fix_found", "1.1.0")
+    assert r.rejected[0] == {"version": "1.0.1", "why": "failed to install in the clean-room build"}
+    only_major = resolve(store, "PyPI", "acme-yamlish", "1.0.0", v, Policy(), NOW, exclude=frozenset({"1.0.1", "1.1.0"}))
+    assert (only_major.chosen, only_major.major_bump) == ("2.0.0", True)

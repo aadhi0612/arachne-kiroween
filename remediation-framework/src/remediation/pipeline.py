@@ -4,7 +4,7 @@ Each stage is a small, separately testable function; the run is deterministic ex
 fixer. Failures degrade to labelled outcomes; run() does not raise for repo-level problems.
 """
 from __future__ import annotations
-import difflib, os, shutil, tempfile, time, logging
+import difflib, os, re, shutil, tempfile, time, logging
 from dataclasses import dataclass, field
 from pathlib import Path
 from . import ecosystems, gates as G, resolver as R, testgen
@@ -266,7 +266,37 @@ def _run(repo_src, ctx, strategy, ev, stage):
         return gs, after
 
     gs, after = validate()
-    [f for f in _changed_files(orig, work) if fixer.is_test_path(f)]
+    # A fixed version that cannot be installed (e.g. an old sdist-only release that no longer builds on the current
+    # Python) is no fix: exclude it, take the next version the policy accepts, and validate again (pip only: its
+    # apply_version replaces the pin by name).
+    tried: dict[str, set[str]] = {}
+    for _ in range(3):
+        if gs[0].status != G.FAIL or eco.name != "pip": break
+        tail = gs[0].detail.get("tail", "")
+        named = {n for n in chosen if re.search(r"['\"]" + re.escape(n) + r"['\"]", tail, re.I)} or set(chosen)
+        moved, blocked = {}, []
+        for n in sorted(named):
+            tried.setdefault(n, set()).add(chosen[n])
+            nxt = R.resolve(ctx.store, eco.osv_name, n, deps[n].version, ctx.registry.versions(eco.osv_name, n), ctx.policy,
+                            exclude=frozenset(tried[n]))
+            approved = n in ctx.approved_majors or "*" in ctx.approved_majors
+            if nxt.status == "fix_found" and (approved or not nxt.major_bump):
+                moved[n] = nxt.chosen
+                for pl in ev["plan"]:
+                    if pl["package"] == n: pl["chosen"], pl["major_bump"] = nxt.chosen, nxt.major_bump
+            elif nxt.status == "fix_found": blocked.append(n)     # only a major bump installs: a human must approve it
+        if blocked and not moved:
+            ev["outcome"] = "needs_approval"; ev["confidence"] = "pending"; ev["needs_approval_for"] = blocked
+            ev["gates"].append(G.GateResult("major_bump_approval", G.NEEDS_APPROVAL, {"packages": blocked},
+                                            "no same-major version installs; a major bump needs a human").to_dict())
+            stage("resolver", f"no same-major version of {blocked} installs; a major bump needs approval"); shutil.rmtree(base, ignore_errors=True)
+            return ev
+        if not moved: break
+        for n, v in moved.items():
+            stage("resolver", f"{n} {chosen[n]} does not install; trying {v}")
+            chosen[n] = v; eco.apply_version(work, deps[n], v, sb, reg_env)
+        ev["versions"] = {n: {"from": deps[n].version, "to": v} for n, v in chosen.items()}
+        gs, after = validate()
     needs_agent = strategy.name == "resolver_agent" and ctx.llm is not None and after is not None and \
         (gs[1].status != G.PASS or after.failed)
     attempts = 0

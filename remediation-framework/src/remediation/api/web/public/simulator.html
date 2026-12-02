@@ -1,0 +1,418 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Arachne — proof, not alerts</title>
+<meta name="description" content="Arachne connects to your repo, finds vulnerable dependencies, fixes them, and opens a pull request carrying the evidence.">
+<meta name="theme-color" content="#eef7f6">
+<meta name="color-scheme" content="light dark">
+<script id="theme-init">(function(){var d=document.documentElement,K='arachne-theme',E='arachne-themechange',m=window.matchMedia?window.matchMedia('(prefers-color-scheme: dark)'):null;function g(k){try{return localStorage.getItem(k)}catch(e){return null}}function s(k,v){try{localStorage.setItem(k,v)}catch(e){}}function ok(v){return v==='light'||v==='dark'}var t=g(K);if(!ok(t)){t=g('arachne-docs-theme');if(ok(t))s(K,t);else t=null}if(t)d.setAttribute('data-theme',t);function dark(){var a=d.getAttribute('data-theme');return a?a==='dark':!!(m&&m.matches)}function paint(){var on=dark(),i,b=document.querySelectorAll('[data-theme-toggle]'),c=document.querySelector('meta[name=theme-color]');d.setAttribute('data-scheme',on?'dark':'light');for(i=0;i<b.length;i++)b[i].setAttribute('aria-pressed',on?'true':'false');if(c)c.setAttribute('content',on?'#0a1819':'#eef7f6')}function apply(v,save){if(ok(v))d.setAttribute('data-theme',v);else d.removeAttribute('data-theme');if(save&&ok(v))s(K,v);paint();try{window.dispatchEvent(new CustomEvent(E,{detail:{theme:dark()?'dark':'light'}}))}catch(e){}}window.arachneTheme={isDark:dark,set:function(v){apply(v,true)},toggle:function(){apply(dark()?'light':'dark',true)}};if(m){var f=function(){if(!d.getAttribute('data-theme'))apply(null)};if(m.addEventListener)m.addEventListener('change',f);else if(m.addListener)m.addListener(f)}window.addEventListener('storage',function(e){if(e.key===K&&ok(e.newValue))apply(e.newValue)});document.addEventListener('click',function(e){var x=e.target&&e.target.closest?e.target.closest('[data-theme-toggle]'):null;if(x){e.preventDefault();window.arachneTheme.toggle()}});document.addEventListener('DOMContentLoaded',paint);paint()})();</script>
+<link rel="stylesheet" href="/static/landing.css?v=4781acb34d">
+<link rel="stylesheet" href="/static/spooky.css?v=17fc522dd3">
+<link rel="stylesheet" href="/static/spooky-ui.css?v=70f6171648">
+<script src="/static/spooky.js?v=4054e0ed76" defer></script>
+<script type="importmap">
+{ "imports": {
+  "three": "/static/vendor/three/three.module.min.js?v=08fd7545d1",
+  "three/addons/RoomEnvironment.js": "/static/vendor/three/RoomEnvironment.js?v=85869bdd22",
+  "three/addons/BufferGeometryUtils.js": "/static/vendor/three/BufferGeometryUtils.js?v=c25b7930e5"
+} }
+</script>
+</head>
+<body class="landing">
+
+<!-- HERO: the AR-8 field simulator. The static spider below is the default; /static/arachne3d.js upgrades the
+     section to the live three.js scene (adds .is-3d) only when WebGL works and reduced motion is not requested.
+     Local dev: from remediation-framework/src/remediation/api/web run `python3 -m http.server 8099` and open
+     http://localhost:8099/public/index.html (every asset is referenced as /static/..., same as production). -->
+<section class="sim" id="top" aria-label="Arachne AR-8 field simulator">
+  <div class="sim-bg" aria-hidden="true"><div class="bigtype">arachne</div></div>
+
+  <canvas class="stage" id="stage" aria-hidden="true"></canvas>
+  <svg class="leaders" id="leaders" aria-hidden="true"></svg>
+  <div class="labels" id="labels" aria-hidden="true"></div>
+
+  <div class="fallback" aria-hidden="true">
+    <svg viewBox="0 0 600 420" class="fb-spider">
+      <g class="fb-web">
+        <path d="M300 0 V420 M0 210 H600 M70 0 L530 420 M530 0 L70 420 M180 0 L420 420 M420 0 L180 420"/>
+        <path d="M300 130 L357 153 L380 210 L357 267 L300 290 L243 267 L220 210 L243 153 Z"/>
+        <path d="M300 80 L392 118 L430 210 L392 302 L300 340 L208 302 L170 210 L208 118 Z"/>
+        <path d="M300 30 L427 83 L480 210 L427 337 L300 390 L173 337 L120 210 L173 83 Z"/>
+      </g>
+      <path class="fb-thread" d="M300 0 V160"/>
+      <g class="fb-legs">
+        <path d="M262 214 Q200 150 150 170 Q120 200 96 262"/><path d="M338 214 Q400 150 450 170 Q480 200 504 262"/>
+        <path d="M258 226 Q180 190 130 228 Q110 260 98 312"/><path d="M342 226 Q420 190 470 228 Q490 260 502 312"/>
+        <path d="M262 238 Q200 240 168 286 Q156 316 152 352"/><path d="M338 238 Q400 240 432 286 Q444 316 448 352"/>
+        <path d="M270 248 Q236 280 226 330 Q222 356 224 380"/><path d="M330 248 Q364 280 374 330 Q378 356 376 380"/>
+      </g>
+      <ellipse class="fb-abdomen" cx="300" cy="196" rx="54" ry="46"/>
+      <ellipse class="fb-ceph" cx="300" cy="244" rx="40" ry="32"/>
+      <path class="fb-seam" d="M300 150 V242 M262 176 Q300 200 338 176 M268 214 Q300 230 332 214"/>
+      <circle class="fb-eye" cx="286" cy="262" r="9"/><circle class="fb-eye" cx="314" cy="262" r="9"/>
+      <circle class="fb-eye sm" cx="270" cy="250" r="4.5"/><circle class="fb-eye sm" cx="330" cy="250" r="4.5"/>
+      <circle class="fb-eye sm" cx="278" cy="240" r="3.5"/><circle class="fb-eye sm" cx="322" cy="240" r="3.5"/>
+      <circle class="fb-eye sm" cx="290" cy="234" r="3"/><circle class="fb-eye sm" cx="310" cy="234" r="3"/>
+    </svg>
+  </div>
+
+  <header class="hud-top">
+    <a class="brandmark" href="#top"><span class="glyph" aria-hidden="true"></span><b>ARACHNE</b><span class="sep">/</span><span class="sub">VULNERABILITY REMEDIATION PLATFORM</span></a>
+    <nav class="hud-nav">
+      <a href="#how">How it works</a>
+      <a href="#threats">Threats</a>
+      <a href="#pricing">Pricing</a>
+      <a href="/docs/">Docs</a>
+      <button type="button" class="theme-toggle" data-theme-toggle aria-pressed="false" aria-label="Dark mode" title="Dark mode"><svg class="ico-moon" viewBox="0 0 24 24" aria-hidden="true"><path d="M20.5 14.2A8.5 8.5 0 1 1 9.8 3.5a7 7 0 0 0 10.7 10.7z"/></svg><svg class="ico-sun" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="4.2"/><path d="M12 2.5v2.2M12 19.3v2.2M4.6 4.6l1.6 1.6M17.8 17.8l1.6 1.6M2.5 12h2.2M19.3 12h2.2M4.6 19.4l1.6-1.6M17.8 6.2l1.6-1.6"/></svg><span class="theme-txt">Dark</span></button>
+      <a class="signin" href="/auth/login">Sign in</a>
+    </nav>
+  </header>
+
+  <div class="hud-left">
+    <div class="hero-copy">
+      <div class="kicker">AR-8 &middot; FIELD UNIT</div>
+      <h1>Vulnerabilities fixed, with proof.</h1>
+      <p class="lead">Arachne connects to your repository, finds vulnerable dependencies, writes the fix, and opens a
+        pull request carrying the evidence &mdash; the gates it passed, the diff, and why.</p>
+      <div class="ctas">
+        <a class="btn-primary" href="/auth/login">Get started free</a>
+        <a class="btn-link" href="/auth/login">Sign in &rarr;</a>
+      </div>
+      <p class="fine">3 free fixes every month. No card required.</p>
+    </div>
+
+    <div class="card glass pipeline" id="pipeline">
+      <div class="card-h"><span>PIPELINE</span><span class="dim" id="pipe-clock">RUN 0142</span></div>
+      <ol>
+        <li data-step="connect" class="done"><i></i><span>CONNECT</span><em>repo linked</em></li>
+        <li data-step="scan" class="done"><i></i><span>SCAN</span><em>advisories matched</em></li>
+        <li data-step="fix" class="done"><i></i><span>FIX</span><em>gates passed</em></li>
+        <li data-step="pr" class="active"><i></i><span>PR</span><em>evidence attached</em></li>
+      </ol>
+    </div>
+  </div>
+
+  <div class="hud-right">
+    <div class="mode">
+      <div class="mode-k">OPERATING MODE</div>
+      <div class="mode-v" id="mode">FIX VERIFIED</div>
+    </div>
+
+    <div class="card glass gates" id="gates">
+      <div class="card-h"><span>GATES</span><span class="dim" id="gates-n">5 / 5</span></div>
+      <ul>
+        <li class="pass"><span>clean_room_reinstall</span><b>PASS</b></li>
+        <li class="pass"><span>build</span><b>PASS</b></li>
+        <li class="pass"><span>independent_rescan</span><b>PASS</b></li>
+        <li class="pass"><span>test_delta</span><b>PASS</b></li>
+        <li class="pass"><span>policy</span><b>PASS</b></li>
+      </ul>
+    </div>
+
+    <div class="card glass feed" id="feed">
+      <div class="card-h"><span>ADVISORY FEED</span><span class="dim" id="feed-n">01 / 05</span></div>
+      <div class="adv">
+        <div class="adv-id" id="adv-id">GHSA-j8r2-6x86-q33q</div>
+        <div class="adv-pkg"><span id="adv-eco">pypi</span> <b id="adv-name">requests</b></div>
+        <div class="adv-ver"><span class="from" id="adv-from">2.30.0</span><span class="arrow">&rarr;</span><span class="to" id="adv-to">2.31.0</span></div>
+        <div class="adv-note" id="adv-note">Proxy-Authorization header leaked on redirect</div>
+      </div>
+    </div>
+
+    <div class="card glass usage">
+      <span>USAGE</span><b>0 / 3</b><span class="dim">FREE PER MONTH</span>
+    </div>
+  </div>
+
+  <div class="hud-bottom">
+    <div class="controls">
+      <button type="button" class="ctl play" id="play" aria-label="Pause tour">II</button>
+      <div class="group" role="group" aria-label="Assembly">
+        <button type="button" class="ctl" data-jump="23">HERO</button>
+        <button type="button" class="ctl" data-jump="6.2">OPTICS</button>
+        <button type="button" class="ctl" data-jump="9.6">CARAPACE</button>
+        <button type="button" class="ctl" data-jump="13.2">CORE</button>
+        <button type="button" class="ctl" data-jump="14.9">LEG</button>
+        <button type="button" class="ctl" data-jump="18.8">SPINNERET</button>
+      </div>
+      <div class="group toggles" role="group" aria-label="Display">
+        <button type="button" class="ctl tog on" data-toggle="labels" aria-pressed="true">LABELS</button>
+        <button type="button" class="ctl tog" data-toggle="exploded" aria-pressed="false">EXPLODED</button>
+        <button type="button" class="ctl tog on" data-toggle="web" aria-pressed="true">WEB</button>
+        <button type="button" class="ctl tog" data-toggle="turntable" aria-pressed="false">TURNTABLE</button>
+      </div>
+    </div>
+    <div class="rail">
+      <div class="ticks" aria-hidden="true">
+        <span style="left:0%">DROP</span><span style="left:12%">CONNECT</span><span style="left:28%">SCAN</span>
+        <span style="left:44%">FIX</span><span style="left:64%">PR</span><span style="left:80%">TEARDOWN</span><span style="left:88%">HOLD</span>
+      </div>
+      <input type="range" id="scrub" min="0" max="25" step="0.01" value="0" aria-label="Tour timeline (seconds)">
+      <div class="status" id="status">T+00.00 S &middot; AR-8 STANDING BY &middot; DRAG TO ORBIT &middot; SPACE TO PAUSE</div>
+    </div>
+  </div>
+</section>
+
+<main class="below">
+  <section class="scene flow" id="how">
+    <div class="sec-k">01 &middot; HOW IT WORKS</div>
+    <h2>From alert to pull request in seven steps</h2>
+    <p class="flow-lead">This is the same path the tour above follows. Each step says what Arachne does and what you get.</p>
+    <ol class="flow-steps">
+      <li class="flow-step">
+        <div class="flow-mark"><span class="flow-n">01</span><span class="flow-ico"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2v9"/><circle cx="12" cy="15" r="4"/><path d="M8.5 13 5 10.5M15.5 13 19 10.5M9 18l-3 3M15 18l3 3"/></svg></span></div>
+        <div class="flow-body"><div class="flow-k">DROP</div><h3>Meet AR-8</h3>
+          <p>Arachne is the agent that works through your vulnerable dependencies so you do not have to chase every alert by hand.</p>
+          <p class="flow-get"><b>You get</b> A clear picture of what is about to happen, and nothing touched yet.</p></div>
+      </li>
+      <li class="flow-step">
+        <div class="flow-mark"><span class="flow-n">02</span><span class="flow-ico"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M10 14a4 4 0 0 0 5.7 0l3-3a4 4 0 0 0-5.7-5.7l-1 1"/><path d="M14 10a4 4 0 0 0-5.7 0l-3 3a4 4 0 0 0 5.7 5.7l1-1"/></svg></span></div>
+        <div class="flow-body"><div class="flow-k">CONNECT</div><h3>Point it at a repository</h3>
+          <p>Sign in and add a repository by its owner and name. Arachne starts read-only and asks before it can do more.</p>
+          <p class="flow-get"><b>You get</b> A project in your organisation, ready to scan.</p></div>
+      </li>
+      <li class="flow-step">
+        <div class="flow-mark"><span class="flow-n">03</span><span class="flow-ico"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="6.5"/><path d="m16 16 5 5"/></svg></span></div>
+        <div class="flow-body"><div class="flow-k">SCAN</div><h3>See what is actually exposed</h3>
+          <p>Arachne reads the dependencies your manifests declare and matches them against known advisories, with actively exploited and most likely to be exploited issues first.</p>
+          <p class="flow-get"><b>You get</b> A short, ranked list instead of a wall of alerts.</p></div>
+      </li>
+      <li class="flow-step">
+        <div class="flow-mark"><span class="flow-n">04</span><span class="flow-ico"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M14.5 6.5a4 4 0 0 0-5 5L3 18l3 3 6.5-6.5a4 4 0 0 0 5-5L15 12l-3-3z"/></svg></span></div>
+        <div class="flow-body"><div class="flow-k">FIX</div><h3>Write the fix and prove it</h3>
+          <p>In a sandbox, a resolver picks the lowest safe version, patches your manifest and runs five gates: reinstall, build, independent rescan, tests and policy.</p>
+          <p class="flow-get"><b>You get</b> A verified fix, or an honest answer that it could not be verified.</p></div>
+      </li>
+      <li class="flow-step">
+        <div class="flow-mark"><span class="flow-n">05</span><span class="flow-ico"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="6" cy="6" r="2.5"/><circle cx="6" cy="18" r="2.5"/><circle cx="18" cy="18" r="2.5"/><path d="M6 8.5v7M18 15.5V10a3 3 0 0 0-3-3h-3"/><path d="m14 4-3 3 3 3"/></svg></span></div>
+        <div class="flow-body"><div class="flow-k">PR</div><h3>Open a pull request with evidence</h3>
+          <p>When you approve, Arachne pushes a branch and opens the pull request. It carries the plan, the gate results and the diff.</p>
+          <p class="flow-get"><b>You get</b> A pull request you can review with the proof attached.</p></div>
+      </li>
+      <li class="flow-step">
+        <div class="flow-mark"><span class="flow-n">06</span><span class="flow-ico"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="4" y="4" width="7" height="7" rx="1.5"/><rect x="13" y="4" width="7" height="7" rx="1.5"/><rect x="4" y="13" width="7" height="7" rx="1.5"/><rect x="13" y="13" width="7" height="7" rx="1.5"/></svg></span></div>
+        <div class="flow-body"><div class="flow-k">TEARDOWN</div><h3>Nothing is a black box</h3>
+          <p>The tour pulls AR-8 apart so you can see its parts. Every fix is just as open: the plan, each gate and the exact diff are there to inspect.</p>
+          <p class="flow-get"><b>You get</b> A reason to trust the change, not just a green tick.</p></div>
+      </li>
+      <li class="flow-step">
+        <div class="flow-mark"><span class="flow-n">07</span><span class="flow-ico"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3 5 6v5c0 4.5 3 8 7 10 4-2 7-5.5 7-10V6z"/><path d="m9 12 2 2 4-4"/></svg></span></div>
+        <div class="flow-body"><div class="flow-k">HOLD</div><h3>You stay in charge</h3>
+          <p>Arachne never merges anything and never opens a pull request without your approval. Merging is always yours.</p>
+          <p class="flow-get"><b>You get</b> Three free fixes every month, no card required.</p></div>
+      </li>
+    </ol>
+  </section>
+
+  <section class="scene threats" id="threats" aria-labelledby="threats-h">
+    <div class="sec-k">02 &middot; THREAT NEWS</div>
+    <h2 id="threats-h">Attackers do not wait for your next sprint</h2>
+    <p class="th-lead">Open-source dependencies are a well-documented route into large organisations. The figures below are read live from the advisory data Arachne itself syncs every six hours.</p>
+
+    <div class="th-strip" id="th-strip" aria-live="polite">
+      <div class="th-stat"><div class="th-num sk" id="th-total">&nbsp;</div><div class="th-lab">advisories tracked</div></div>
+      <div class="th-stat th-hot"><div class="th-num sk" id="th-kev">&nbsp;</div><div class="th-lab">known exploited (CISA KEV)</div></div>
+      <div class="th-stat"><div class="th-num sk" id="th-eco">&nbsp;</div><div class="th-lab">ecosystems</div></div>
+      <div class="th-stat"><div class="th-num sk" id="th-upd">&nbsp;</div><div class="th-lab">data last synced</div></div>
+    </div>
+    <p class="th-sub" id="th-epss" hidden></p>
+
+    <div id="th-live-news">
+      <h3 class="th-h3 th-h3-big" id="kevnews-h">Just added to CISA's Known Exploited list</h3>
+      <p class="th-sub">Each card is one vulnerability CISA added to its Known Exploited Vulnerabilities catalogue. Listing means exploitation in the wild was reported to CISA; it does not mean any particular customer was breached.</p>
+      <div class="th-kev" id="th-kev-list">
+        <div class="th-card sk-card" aria-hidden="true"><i class="sk"></i><i class="sk"></i><i class="sk"></i></div>
+        <div class="th-card sk-card" aria-hidden="true"><i class="sk"></i><i class="sk"></i><i class="sk"></i></div>
+        <div class="th-card sk-card" aria-hidden="true"><i class="sk"></i><i class="sk"></i><i class="sk"></i></div>
+      </div>
+
+      <h3 class="th-h3 th-h3-big" id="vendors-h">Vendors with actively exploited products this month</h3>
+      <p class="th-sub">Products from these vendors were added to CISA's Known Exploited Vulnerabilities catalog in the last 30 days. The number is how many entries were added.</p>
+      <ul class="th-chips" id="th-vendors" aria-labelledby="vendors-h"><li class="th-chip sk">&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;</li><li class="th-chip sk">&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;</li><li class="th-chip sk">&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;</li></ul>
+
+      <h3 class="th-h3 th-h3-big" id="cisaadv-h">Latest CISA advisories</h3>
+      <ul class="th-adv" id="th-adv" aria-labelledby="cisaadv-h"><li class="sk">&nbsp;</li><li class="sk">&nbsp;</li><li class="sk">&nbsp;</li></ul>
+      <p class="th-fallback" id="th-news-fallback" hidden>Live security news is not available right now. Arachne reads CISA's public Known Exploited Vulnerabilities catalogue and advisory feed every six hours; the figures and advisories below are unaffected.</p>
+      <p class="th-note" id="th-news-src" hidden>Source: <a href="https://www.cisa.gov/known-exploited-vulnerabilities-catalog" target="_blank" rel="noopener noreferrer">CISA Known Exploited Vulnerabilities catalog</a> and <a href="https://www.cisa.gov/news-events/cybersecurity-advisories" target="_blank" rel="noopener noreferrer">CISA cybersecurity advisories</a> (public domain). Arachne is not affiliated with any company named. <span id="th-news-upd"></span></p>
+    </div>
+
+    <h3 class="th-h3">Latest high and critical advisories</h3>
+    <div class="th-list" id="th-list">
+      <div class="th-card sk-card" aria-hidden="true"><i class="sk"></i><i class="sk"></i><i class="sk"></i></div>
+      <div class="th-card sk-card" aria-hidden="true"><i class="sk"></i><i class="sk"></i><i class="sk"></i></div>
+      <div class="th-card sk-card" aria-hidden="true"><i class="sk"></i><i class="sk"></i><i class="sk"></i></div>
+    </div>
+    <p class="th-fallback" id="th-fallback" hidden>The live advisory list is not available right now. Arachne checks OSV, the CISA Known Exploited Vulnerabilities catalogue and EPSS every six hours. Sign in to see what applies to your own repositories.</p>
+
+    <h3 class="th-h3" id="news-h">In the news</h3>
+    <p class="th-sub">Well-documented incidents involving a vulnerable or tampered dependency. Each card says what a named source reported.</p>
+    <div class="th-news" id="th-news"></div>
+    <p class="th-note">Sources are linked; Arachne is not affiliated with any company named. <span id="th-verified"></span></p>
+    <script type="application/json" id="th-news-data">
+{"verified_on":"2026-11-18","items":[
+ {"year":2021,"name":"Log4Shell","component":"Apache Log4j 2 (CVE-2021-44228)",
+  "text":"A remote code execution flaw in a widely used Java logging library.",
+  "reported":"Reported by CISA and the U.S. Coast Guard: threat actors, including suspected state-sponsored groups, exploited it on unpatched, public-facing VMware Horizon and Unified Access Gateway servers. The advisory describes the affected organisations only as anonymised victims.",
+  "sources":[{"name":"CISA advisory AA22-174A","url":"https://www.cisa.gov/news-events/cybersecurity-advisories/aa22-174a"}]},
+ {"year":2024,"name":"xz-utils backdoor","component":"XZ Utils 5.6.0 and 5.6.1 (CVE-2024-3094)",
+  "text":"Malicious code was found in release tarballs of a compression library present in many Linux distributions.",
+  "reported":"Reported by Red Hat: the affected packages were only in Fedora 41 and Fedora Rawhide, and no version of Red Hat Enterprise Linux was affected. Reported by Kali Linux: Kali was affected for users who updated between 26 and 29 March 2024.",
+  "sources":[{"name":"Red Hat","url":"https://access.redhat.com/security/cve/CVE-2024-3094"},{"name":"Kali Linux","url":"https://www.kali.org/blog/about-the-xz-backdoor/"}]},
+ {"year":2018,"name":"event-stream","component":"npm package event-stream 3.3.6, via flatmap-stream",
+  "text":"A new maintainer added a malicious dependency to a popular npm package.",
+  "reported":"Reported by npm: the injected code targeted the Copay wallet. Copay confirmed the malicious code was deployed in versions 5.0.2 through 5.1.0, and BitPay advised users of those versions not to open the app.",
+  "sources":[{"name":"npm blog","url":"https://blog.npmjs.org/post/180565383195/details-about-the-event-stream-incident"}]},
+ {"year":2021,"name":"Codecov Bash Uploader","component":"Codecov Bash Uploader script",
+  "text":"A CI tool script was altered by a third party, potentially exposing credentials in customers' build environments.",
+  "reported":"Reported by Codecov: unauthorised alterations from 31 January to 1 April 2021. Reported by HashiCorp: a subset of its CI pipelines used the component, so it rotated an exposed release-signing key and found no evidence the key was misused.",
+  "sources":[{"name":"Codecov","url":"https://about.codecov.io/security-update/"},{"name":"HashiCorp","url":"https://discuss.hashicorp.com/t/hcsec-2021-12-codecov-security-event-and-hashicorp-gpg-key-exposure/23512"}]},
+ {"year":2023,"name":"MOVEit Transfer","component":"Progress MOVEit Transfer (CVE-2023-34362)",
+  "text":"A previously unknown SQL injection flaw in a file transfer product was used to steal data from internet-facing servers.",
+  "reported":"Reported by CISA and the FBI: exploited by the CL0P group. Reported by Help Net Security: British Airways, the BBC, Aer Lingus and Boots were affected through their payroll supplier Zellis, which told the BBC that data was taken from eight of its client firms.",
+  "sources":[{"name":"CISA advisory AA23-158A","url":"https://www.cisa.gov/news-events/cybersecurity-advisories/aa23-158a"},{"name":"Help Net Security","url":"https://www.helpnetsecurity.com/2023/06/06/moveit-transfer-hack-fallout/"}]},
+ {"year":2017,"name":"Equifax and Apache Struts","component":"Apache Struts (CVE-2017-5638)",
+  "text":"A known web-framework flaw stayed unpatched on a consumer dispute portal.",
+  "reported":"Alleged by the U.S. Federal Trade Commission: US-CERT alerted Equifax to the Struts flaw, Equifax failed to patch its dispute portal for months, and the 2017 breach involved more than 147 million consumers.",
+  "sources":[{"name":"FTC complaint, July 2019","url":"https://www.ftc.gov/system/files/documents/cases/172_3203_equifax_complaint_7-22-19.pdf"}]}
+]}
+    </script>
+  </section>
+
+  <section class="scene" id="pricing">
+    <div class="sec-k">03 &middot; PLANS</div>
+    <h2>Plans</h2>
+    <p class="mut">Hatchling is free forever. Everything else scales with how much fixing you need.</p>
+    <div class="plans">
+      <div class="plan feature">
+        <h3>Hatchling</h3>
+        <div class="price">Free<small> / month</small></div>
+        <ul><li>3 fixes / month</li><li>1 connected repo</li><li>Suggest-only or approve-to-create</li></ul>
+        <a class="btn-primary" href="/auth/login">Get started</a>
+      </div>
+      <div class="plan">
+        <h3>Weaver</h3>
+        <div class="price">Pricing TBD<small> / month</small></div>
+        <ul><li>More fixes / month</li><li>Several repos</li><li>Priority queue</li></ul>
+        <a class="btn-ghost" href="/auth/login">Get started</a>
+      </div>
+      <div class="plan">
+        <h3>Warden</h3>
+        <div class="price">Pricing TBD<small> / month</small></div>
+        <ul><li>Team seats</li><li>Auto-safe mode</li><li>Dedicated runner</li></ul>
+        <a class="btn-ghost" href="/auth/login">Get started</a>
+      </div>
+      <div class="plan">
+        <h3>King</h3>
+        <div class="price">Talk to us</div>
+        <ul><li>SSO</li><li>Custom limits</li><li>Priority support</li></ul>
+        <a class="btn-ghost" href="/auth/login">Get started</a>
+      </div>
+    </div>
+    <p class="fine center">3 free fixes every month. No card required.</p>
+  </section>
+
+  <footer class="footer">
+    <span>&copy; Arachne. Built on proof, not alerts.</span>
+    <span class="dim">AR-8 is drawn entirely in code &mdash; no images, no models.</span>
+    <a href="/auth/login">Sign in</a>
+  </footer>
+</main>
+
+<script>
+/* Threat news: figures come only from GET /api/public/threats; every string is set with textContent. */
+(function(){
+  var $=function(i){return document.getElementById(i)};
+  function el(tag,cls,txt){var e=document.createElement(tag);if(cls)e.className=cls;if(txt!=null)e.textContent=txt;return e}
+  function unsk(n,t){var e=$(n);if(e){e.textContent=t;e.className=e.className.replace(/\bsk\b/,'').trim()}}
+  function ago(iso){var t=Date.parse(iso);if(!t)return null;var h=Math.max(0,Math.round((Date.now()-t)/36e5));
+    if(h<1)return '<1h ago';if(h<48)return h+'h ago';return Math.round(h/24)+'d ago'}
+  function fmt(n){try{return Number(n).toLocaleString('en-US')}catch(e){return String(n)}}
+  function card(a){
+    var c=el('article','th-card'),top=el('div','th-top'),sev=String(a.severity||'').toUpperCase();
+    top.appendChild(el('span','pill '+(sev==='CRITICAL'?'crit':'high'),sev));
+    if(a.kev)top.appendChild(el('span','pill kev','Actively exploited'));
+    c.appendChild(top);
+    var idl=el('div','th-id',a.id);
+    (a.aliases||[]).slice(0,1).forEach(function(x){idl.appendChild(el('span','th-alias',' / '+x))});
+    c.appendChild(idl);
+    c.appendChild(el('p','th-sum',a.summary||'No summary published.'));
+    var pk=(a.packages||[]).join(', ');
+    var meta=el('div','th-meta');
+    meta.appendChild(el('span','th-pkg',(pk||'unknown package')+(a.ecosystem?' ('+a.ecosystem+')':'')));
+    meta.appendChild(el('span','th-fix',a.fixed?'Fixed in '+a.fixed:'No fixed version listed'));
+    c.appendChild(meta);
+    var foot=el('div','th-foot');
+    foot.appendChild(el('span','th-hint',a.fixed?'Arachne would open a fix PR':'Arachne would flag it and track a fix'));
+    if(typeof a.epss==='number'&&a.epss>0)foot.appendChild(el('span','th-epss','EPSS '+Math.round(a.epss*100)+'%'));
+    if(a.modified)foot.appendChild(el('span','th-date',a.modified));
+    c.appendChild(foot);return c}
+  function live(d){
+    var c=d.counts||{},eco=Object.keys(c.ecosystems||{}).length;
+    unsk('th-total',fmt(c.total));unsk('th-kev',fmt(c.known_exploited));unsk('th-eco',fmt(eco));
+    var a=d.fetched_at?ago(d.fetched_at):null;
+    unsk('th-upd',a||(d.source==='bundled'?'bundled set':'6-hourly'));
+    if(c.epss_high>0){var p=$('th-epss');p.textContent=fmt(c.epss_high)+(c.epss_high===1?' advisory has':' advisories have')+' an EPSS exploit-likelihood score of '+Math.round((c.epss_threshold||0.5)*100)+'% or more.';p.hidden=false}
+    liveNews(d.news||null);
+    var l=$('th-list');l.textContent='';
+    (d.latest||[]).forEach(function(a){l.appendChild(card(a))});
+    if(!l.firstChild){$('th-fallback').hidden=false}}
+  function liveNews(n){
+    var kl=$('th-kev-list'),vl=$('th-vendors'),al=$('th-adv'),any=false;
+    kl.textContent='';vl.textContent='';al.textContent='';
+    if(n){
+      (n.kev_recent||[]).forEach(function(k){
+        var c=el('article','th-card th-k'),top=el('div','th-top');
+        if(k.date_added)top.appendChild(el('span','th-date',k.date_added));
+        if(k.ransomware===true)top.appendChild(el('span','pill ransom','Ransomware use reported'));
+        c.appendChild(top);
+        c.appendChild(el('h4','th-vendor',k.vendor||'Unknown vendor'));
+        c.appendChild(el('div','th-prod',k.product||''));
+        c.appendChild(el('div','th-id',k.cveID));
+        c.appendChild(el('p','th-sum',k.name||''));
+        if(k.due_date)c.appendChild(el('div','th-due','CISA remediation due date: '+k.due_date));
+        kl.appendChild(c);any=true});
+      (n.vendors||[]).forEach(function(v){
+        var li=el('li','th-chip');li.appendChild(el('span','th-chip-n',v.vendor));li.appendChild(el('b',null,String(v.count)));
+        vl.appendChild(li);any=true});
+      (n.advisories||[]).forEach(function(x){
+        if(!/^https:\/\/www\.cisa\.gov\//.test(String(x.link||'')))return;
+        var li=el('li'),a=el('a',null,x.title);
+        a.href=x.link;a.target='_blank';a.rel='noopener noreferrer';
+        li.appendChild(a);li.appendChild(el('span','th-date',x.published||''));al.appendChild(li);any=true});
+    }
+    var ids=['th-kev-list','th-vendors','th-adv'],hs=['kevnews-h','vendors-h','cisaadv-h'];
+    ids.forEach(function(id,j){var e=$(id),h=$(hs[j]),sub=h.nextElementSibling;
+      e.hidden=!e.firstChild;h.hidden=e.hidden;if(sub&&sub.className==='th-sub')sub.hidden=e.hidden});
+    if(!any){$('th-news-fallback').hidden=false}else{$('th-news-src').hidden=false;
+      var t=n&&n.fetched_at?ago(n.fetched_at):null;if(t)$('th-news-upd').textContent='Updated '+t+'.'}}
+  function fail(){
+    liveNews(null);
+    ['th-total','th-kev','th-eco','th-upd'].forEach(function(n){unsk(n,'—')});
+    $('th-list').textContent='';$('th-fallback').hidden=false}
+  function news(){
+    var raw;try{raw=JSON.parse($('th-news-data').textContent)}catch(e){return}
+    var box=$('th-news');
+    raw.items.forEach(function(n){
+      var c=el('article','th-card th-new');
+      c.appendChild(el('div','th-yr',String(n.year)));
+      c.appendChild(el('h4','th-nm',n.name));
+      c.appendChild(el('div','th-comp',n.component));
+      c.appendChild(el('p','th-sum',n.text));
+      c.appendChild(el('p','th-rep',n.reported));
+      var s=el('div','th-src');s.appendChild(el('span',null,'Source: '));
+      n.sources.forEach(function(x,i){
+        if(i)s.appendChild(document.createTextNode(' · '));
+        var a=el('a',null,x.name);a.href=x.url;a.target='_blank';a.rel='noopener noreferrer';s.appendChild(a)});
+      c.appendChild(s);box.appendChild(c)});
+    $('th-verified').textContent='Checked against the linked sources on '+raw.verified_on+'.'}
+  news();
+  if(!window.fetch){fail();return}
+  fetch('/api/public/threats',{headers:{accept:'application/json'},credentials:'omit'})
+    .then(function(r){if(!r.ok)throw new Error(r.status);return r.json()}).then(live).catch(fail)
+})();
+</script>
+<script type="module" src="/static/arachne3d.js?v=df67f74e1f"></script>
+</body>
+</html>
