@@ -71,7 +71,7 @@ work for your own public repositories once they are on the allowlist (see <a hre
 
 <h2 id="sign-in">1. Sign in<a class="anchor" href="#sign-in" aria-label="Link to this section">#</a></h2>
 <ol class="steps">
-  <li><strong>Open the app</strong>Go to <a href="/app">arachne.withaadhi.com/app</a>. You are sent to the sign-in page.</li>
+  <li><strong>Open the app</strong>Go to <a href="/app">kiroween.withaadhi.com/app</a>. You are sent to the sign-in page.</li>
   <li><strong>Create an account or sign in</strong>Sign-in is email and password (Cognito hosted login). New accounts verify their email with a code before the first sign-in; Arachne refuses an unverified email.</li>
   <li><strong>Land on the dashboard</strong>You get a personal organisation automatically. The header shows your usage meter, for example <em>0 of 3 used this month (resets Dec 1, 2026)</em>.</li>
 </ol>
@@ -103,8 +103,8 @@ selected</strong>. Nothing to type, no token to create.</p>
 <thead><tr><th>Field</th><th>Value</th></tr></thead>
 <tbody>
 <tr><td>Application name</td><td>Arachne</td></tr>
-<tr><td>Homepage URL</td><td><code>https://arachne.withaadhi.com</code></td></tr>
-<tr><td>Authorization callback URL</td><td><code>https://arachne.withaadhi.com/auth/github/callback</code></td></tr>
+<tr><td>Homepage URL</td><td><code>https://kiroween.withaadhi.com</code></td></tr>
+<tr><td>Authorization callback URL</td><td><code>https://kiroween.withaadhi.com/auth/github/callback</code></td></tr>
 </tbody>
 </table>
 <p>Generate a client secret, then store both values in AWS Secrets Manager (Terraform creates the two secrets empty; it never overwrites the values you set):</p>
@@ -131,7 +131,7 @@ like the GitHub flow above, and a connected project behaves exactly like one con
 <thead><tr><th>Field</th><th>Value</th></tr></thead>
 <tbody>
 <tr><td>Name</td><td>Arachne</td></tr>
-<tr><td>Redirect URI</td><td><code>https://arachne.withaadhi.com/auth/gitlab/callback</code></td></tr>
+<tr><td>Redirect URI</td><td><code>https://kiroween.withaadhi.com/auth/gitlab/callback</code></td></tr>
 <tr><td>Confidential</td><td>Yes (leave ticked)</td></tr>
 <tr><td>Scopes</td><td><code>api</code>, <code>read_api</code>, <code>read_user</code>, <code>read_repository</code>, <code>write_repository</code>, <code>profile</code>, <code>email</code> (Arachne requests only <code>api read_user</code> at sign-in)</td></tr>
 </tbody>
@@ -161,7 +161,7 @@ bitbucket.org; approve access there and it closes by itself. Pick a <strong>work
 <thead><tr><th>Field</th><th>Value</th></tr></thead>
 <tbody>
 <tr><td>Name</td><td>Arachne</td></tr>
-<tr><td>Callback URL</td><td><code>https://arachne.withaadhi.com/auth/bitbucket/callback</code></td></tr>
+<tr><td>Callback URL</td><td><code>https://kiroween.withaadhi.com/auth/bitbucket/callback</code></td></tr>
 <tr><td>This is a private consumer</td><td>Yes (tick it, so the consumer has a secret)</td></tr>
 <tr><td>Permissions</td><td><strong>Account</strong>: Read. <strong>Repositories</strong>: Read, Write and <strong>Admin</strong> (Bitbucket requires Admin to create a repository; without it Create Bitbucket repository is refused, while listing and connecting still work). <strong>Pull requests</strong>: Read and Write.</td></tr>
 </tbody>

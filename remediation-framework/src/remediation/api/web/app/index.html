@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="theme-color" content="#eef7f6">
 <meta name="color-scheme" content="light dark">
-<meta name="arachne-version" content="5f973d0ed1">
+<meta name="arachne-version" content="d40620ccef">
 <title>Arachne — Work mode</title>
 <script id="theme-init">(function(){var d=document.documentElement,K='arachne-theme',E='arachne-themechange',m=window.matchMedia?window.matchMedia('(prefers-color-scheme: dark)'):null;function g(k){try{return localStorage.getItem(k)}catch(e){return null}}function s(k,v){try{localStorage.setItem(k,v)}catch(e){}}function ok(v){return v==='light'||v==='dark'}var t=g(K);if(!ok(t)){t=g('arachne-docs-theme');if(ok(t))s(K,t);else t=null}if(t)d.setAttribute('data-theme',t);function dark(){var a=d.getAttribute('data-theme');return a?a==='dark':!!(m&&m.matches)}function paint(){var on=dark(),i,b=document.querySelectorAll('[data-theme-toggle]'),c=document.querySelector('meta[name=theme-color]');d.setAttribute('data-scheme',on?'dark':'light');for(i=0;i<b.length;i++)b[i].setAttribute('aria-pressed',on?'true':'false');if(c)c.setAttribute('content',on?'#0a1819':'#eef7f6')}function apply(v,save){if(ok(v))d.setAttribute('data-theme',v);else d.removeAttribute('data-theme');if(save&&ok(v))s(K,v);paint();try{window.dispatchEvent(new CustomEvent(E,{detail:{theme:dark()?'dark':'light'}}))}catch(e){}}window.arachneTheme={isDark:dark,set:function(v){apply(v,true)},toggle:function(){apply(dark()?'light':'dark',true)}};if(m){var f=function(){if(!d.getAttribute('data-theme'))apply(null)};if(m.addEventListener)m.addEventListener('change',f);else if(m.addListener)m.addListener(f)}window.addEventListener('storage',function(e){if(e.key===K&&ok(e.newValue))apply(e.newValue)});document.addEventListener('click',function(e){var x=e.target&&e.target.closest?e.target.closest('[data-theme-toggle]'):null;if(x){e.preventDefault();window.arachneTheme.toggle()}});document.addEventListener('DOMContentLoaded',paint);paint()})();</script>
 <link rel="stylesheet" href="/static/app.css?v=3ecd0b91a4">
@@ -406,12 +406,12 @@ VIEWS.dashboard = async function renderDashboard() {
 const MCP_INSTALL_PROMPT = [
   'Install and verify the Arachne MCP server for me.',
   '',
-  'Endpoint: https://arachne.withaadhi.com/mcp (Streamable HTTP). Auth: a Bearer personal access token (arpat_...) that I created in the Arachne app under Dashboard > MCP access tokens. Clients that support remote MCP with OAuth can sign in through Cognito instead.',
+  'Endpoint: https://kiroween.withaadhi.com/mcp (Streamable HTTP). Auth: a Bearer personal access token (arpat_...) that I created in the Arachne app under Dashboard > MCP access tokens. Clients that support remote MCP with OAuth can sign in through Cognito instead.',
   '',
   'Token rules: do NOT ask me to paste the token into this chat. Ask me to put it in an environment variable named ARACHNE_TOKEN and reference that variable. Never print, echo, log or store the token or its value, and never write it into a file or commit.',
   '',
-  'Claude Code: claude mcp add --transport http arachne https://arachne.withaadhi.com/mcp --header "Authorization: Bearer $ARACHNE_TOKEN"',
-  'Claude Desktop, Cursor, VS Code, Continue and other clients: use exactly the config shape for my client from https://arachne.withaadhi.com/docs/mcp/install/ and do not invent flags.',
+  'Claude Code: claude mcp add --transport http arachne https://kiroween.withaadhi.com/mcp --header "Authorization: Bearer $ARACHNE_TOKEN"',
+  'Claude Desktop, Cursor, VS Code, Continue and other clients: use exactly the config shape for my client from https://kiroween.withaadhi.com/docs/mcp/install/ and do not invent flags.',
   '',
   'Then verify: call tools/list and advisories_latest (limit 1), and report the tool names. An owner or admin sees 8: advisories_latest, advisories_search, advisory_explain, repos_affected, propose_version, job_status, fix_submit, pr_open. If a restart is needed, tell me. On a 401, report the message and stop.'
 ].join('\n');

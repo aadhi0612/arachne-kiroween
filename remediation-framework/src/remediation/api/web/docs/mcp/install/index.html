@@ -71,7 +71,7 @@ Before you paste it, <a href="/app">create a token</a> (Dashboard → MCP access
 <code>export ARACHNE_TOKEN="arpat_…"</code>.</p>
 <pre><code class="lang-text">Install and verify the Arachne MCP server for me.
 
-Endpoint: https://arachne.withaadhi.com/mcp (Streamable HTTP, JSON-RPC over HTTPS).
+Endpoint: https://kiroween.withaadhi.com/mcp (Streamable HTTP, JSON-RPC over HTTPS).
 Auth: a Bearer personal access token that starts with arpat_. I create it in the Arachne web app under
 Dashboard &gt; MCP access tokens. Clients that support remote MCP with OAuth can instead sign in through
 Cognito; if I ask for that, follow your client's own OAuth flow.
@@ -86,14 +86,14 @@ Token rules (important):
 Use the section for my client. Do not invent flags or options that are not shown here.
 
 Claude Code:
-  claude mcp add --transport http arachne https://arachne.withaadhi.com/mcp \
+  claude mcp add --transport http arachne https://kiroween.withaadhi.com/mcp \
     --header "Authorization: Bearer $ARACHNE_TOKEN"
 
 Cursor (~/.cursor/mcp.json, or .cursor/mcp.json for one project):
   {
     "mcpServers": {
       "arachne": {
-        "url": "https://arachne.withaadhi.com/mcp",
+        "url": "https://kiroween.withaadhi.com/mcp",
         "headers": { "Authorization": "Bearer ${env:ARACHNE_TOKEN}" }
       }
     }
@@ -107,14 +107,14 @@ replace the placeholder token there myself rather than giving it to you:
     "mcpServers": {
       "arachne": {
         "command": "npx",
-        "args": ["-y", "mcp-remote", "https://arachne.withaadhi.com/mcp", "--header", "Authorization:${ARACHNE_AUTH}"],
+        "args": ["-y", "mcp-remote", "https://kiroween.withaadhi.com/mcp", "--header", "Authorization:${ARACHNE_AUTH}"],
         "env": { "ARACHNE_AUTH": "Bearer arpat_REPLACE_WITH_YOUR_TOKEN" }
       }
     }
   }
 
 Any other client that can send a custom header to a remote Streamable-HTTP server:
-  { "url": "https://arachne.withaadhi.com/mcp", "headers": { "Authorization": "Bearer arpat_REPLACE_WITH_YOUR_TOKEN" } }
+  { "url": "https://kiroween.withaadhi.com/mcp", "headers": { "Authorization": "Bearer arpat_REPLACE_WITH_YOUR_TOKEN" } }
   (keep the real token out of the file if the client can read it from an environment variable or secret store).
 
 Verify:
@@ -123,7 +123,7 @@ Verify:
 3. Report the tool names you see. An owner or admin sees 8: advisories_latest, advisories_search, advisory_explain,
    repos_affected, propose_version, scan_report, job_status, fix_submit, pr_open. Fewer is normal for member or viewer roles.
 4. If you cannot reach the server from inside this session, run the curl checks from
-   https://arachne.withaadhi.com/docs/mcp/install/#verify, which read the token from $ARACHNE_TOKEN without printing it.
+   https://kiroween.withaadhi.com/docs/mcp/install/#verify, which read the token from $ARACHNE_TOKEN without printing it.
 5. On 401, tell me which message you got (missing bearer token, or invalid or revoked access token) and stop.</code></pre>
 <div class="callout note"><p class="callout-title">Check what it did</p>
 <p>An assistant that edits configuration is acting on your machine, so read the command or file change it proposes before you approve it.
@@ -134,7 +134,7 @@ It should reference <code>ARACHNE_TOKEN</code> and never contain your actual tok
 <table>
   <thead><tr><th>Setting</th><th>Value</th></tr></thead>
   <tbody>
-    <tr><td>URL</td><td><code>https://arachne.withaadhi.com/mcp</code></td></tr>
+    <tr><td>URL</td><td><code>https://kiroween.withaadhi.com/mcp</code></td></tr>
     <tr><td>Transport</td><td>Streamable HTTP (sometimes labelled "HTTP" or "remote")</td></tr>
     <tr><td>Header</td><td><code>Authorization: Bearer arpat_…</code></td></tr>
   </tbody>
@@ -157,7 +157,7 @@ export ARACHNE_TOKEN="arpat_REPLACE_WITH_YOUR_TOKEN"</code></pre>
 <div class="tab-panel" data-label="Claude Code">
 <p>One command. The shell expands <code>$ARACHNE_TOKEN</code> when you run it, and Claude Code stores the header in its local
 (per-project, private) configuration.</p>
-<pre><code class="lang-bash">claude mcp add --transport http arachne https://arachne.withaadhi.com/mcp \
+<pre><code class="lang-bash">claude mcp add --transport http arachne https://kiroween.withaadhi.com/mcp \
   --header "Authorization: Bearer $ARACHNE_TOKEN"</code></pre>
 <p>To share the server with your team without sharing a token, check in a project <code>.mcp.json</code> that references an
 environment variable; each person sets their own <code>ARACHNE_TOKEN</code>:</p>
@@ -165,7 +165,7 @@ environment variable; each person sets their own <code>ARACHNE_TOKEN</code>:</p>
   "mcpServers": {
     "arachne": {
       "type": "http",
-      "url": "https://arachne.withaadhi.com/mcp",
+      "url": "https://kiroween.withaadhi.com/mcp",
       "headers": { "Authorization": "Bearer ${ARACHNE_TOKEN}" }
     }
   }
@@ -174,7 +174,7 @@ environment variable; each person sets their own <code>ARACHNE_TOKEN</code>:</p>
 </div>
 <div class="tab-panel" data-label="Claude Desktop">
 <p><strong>Option A: custom connector with a request header.</strong> In Claude, go to <strong>Customize → Connectors →
-Add → Add custom connector</strong>, enter the name <em>Arachne</em> and the URL <code>https://arachne.withaadhi.com/mcp</code>.
+Add → Add custom connector</strong>, enter the name <em>Arachne</em> and the URL <code>https://kiroween.withaadhi.com/mcp</code>.
 Under authentication choose <strong>No sign-in</strong>, open <strong>Request headers</strong>, pick <code>authorization</code> and
 enter the value <code>Bearer arpat_…</code> (include the word <code>Bearer</code> and the space). Anthropic documents request-header
 authentication as a beta that only some organisations have; if you do not see <strong>Request headers</strong>, use option B.</p>
@@ -191,7 +191,7 @@ Open the config file from <strong>Settings → Developer → Edit Config</strong
       "command": "npx",
       "args": [
         "-y", "mcp-remote",
-        "https://arachne.withaadhi.com/mcp",
+        "https://kiroween.withaadhi.com/mcp",
         "--header", "Authorization:${ARACHNE_AUTH}"
       ],
       "env": { "ARACHNE_AUTH": "Bearer arpat_REPLACE_WITH_YOUR_TOKEN" }
@@ -208,7 +208,7 @@ expands <code>${env:NAME}</code> in <code>url</code> and <code>headers</code>, s
 <pre><code class="lang-json">{
   "mcpServers": {
     "arachne": {
-      "url": "https://arachne.withaadhi.com/mcp",
+      "url": "https://kiroween.withaadhi.com/mcp",
       "headers": { "Authorization": "Bearer ${env:ARACHNE_TOKEN}" }
     }
   }
@@ -231,7 +231,7 @@ so the file itself is safe to commit:</p>
   "servers": {
     "arachne": {
       "type": "http",
-      "url": "https://arachne.withaadhi.com/mcp",
+      "url": "https://kiroween.withaadhi.com/mcp",
       "headers": { "Authorization": "Bearer ${input:arachne-token}" }
     }
   }
@@ -241,7 +241,7 @@ so the file itself is safe to commit:</p>
 <div class="tab-panel" data-label="Other / curl">
 <p>Any MCP client that can send a custom header to a remote Streamable-HTTP server works. Configure:</p>
 <pre><code class="lang-json">{
-  "url": "https://arachne.withaadhi.com/mcp",
+  "url": "https://kiroween.withaadhi.com/mcp",
   "headers": { "Authorization": "Bearer arpat_REPLACE_WITH_YOUR_TOKEN" }
 }</code></pre>
 <p>If your client only speaks stdio, put the <code>mcp-remote</code> bridge from the Claude Desktop tab in front of it. To
@@ -251,7 +251,7 @@ call the server by hand, see the next section.</p>
 
 <h2 id="verify">3. Verify it works<a class="anchor" href="#verify" aria-label="Link to this section">#</a></h2>
 <p>These three calls are what every client does on connect. Run them with your token in <code>ARACHNE_TOKEN</code>.</p>
-<pre><code class="lang-bash">MCP=https://arachne.withaadhi.com/mcp
+<pre><code class="lang-bash">MCP=https://kiroween.withaadhi.com/mcp
 AUTH="Authorization: Bearer $ARACHNE_TOKEN"
 
 curl -s "$MCP" -H "$AUTH" -H 'Content-Type: application/json' \

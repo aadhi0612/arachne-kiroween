@@ -13,7 +13,7 @@ Any MCP client that can send a bearer header to a remote HTTP server can use it.
 remote/HTTP server entry).
 
 On the AWS deployment (infra/mvp: one Lambda behind CloudFront, `MCP_PUBLIC_URL=<site>/mcp`) the MCP server shares
-the site's hostname and its endpoint is simply `<site>/mcp` (e.g. `https://arachne.withaadhi.com/mcp`), which is also
+the site's hostname and its endpoint is simply `<site>/mcp` (e.g. `https://kiroween.withaadhi.com/mcp`), which is also
 its OAuth resource identifier; `<site>/mcp/mcp` is routed there too.
 
 ## Personal access token (recommended)

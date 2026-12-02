@@ -113,7 +113,7 @@ the built-in advisory set" means no feed has been published yet.</p>
 <h3 id="client-cannot-connect">My client can't connect<a class="anchor" href="#client-cannot-connect" aria-label="Link to this section">#</a></h3>
 <ol>
   <li>Run the <a href="/docs/mcp/install/#verify">curl checks</a>. If curl works, the problem is the client's config.</li>
-  <li>Make sure the URL is exactly <code>https://arachne.withaadhi.com/mcp</code> and the transport is HTTP / Streamable HTTP, not SSE or stdio.</li>
+  <li>Make sure the URL is exactly <code>https://kiroween.withaadhi.com/mcp</code> and the transport is HTTP / Streamable HTTP, not SSE or stdio.</li>
   <li>Arachne does not offer an SSE stream on <code>GET /mcp</code> (it answers <code>405</code>); clients should fall back to plain POST responses. A client that insists on SSE-only transport will not work.</li>
   <li>Claude Desktop without request headers: use the <code>mcp-remote</code> bridge (needs Node.js), and run the same <code>npx mcp-remote …</code> command in a terminal to see errors the app hides.</li>
   <li>Client tries to "sign in" and fails: it is attempting OAuth discovery. Configure the PAT header instead.</li>

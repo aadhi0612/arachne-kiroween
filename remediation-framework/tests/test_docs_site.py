@@ -173,7 +173,7 @@ def test_docs_is_not_swagger(client):
 
 def test_mcp_docs_name_the_endpoint_token_prefix_and_every_tool(pages):
     mcp = "".join(p.text for path, p in pages.items() if path.startswith("/docs/mcp/"))
-    assert "https://arachne.withaadhi.com/mcp" in mcp and "arpat_" in mcp
+    assert "https://kiroween.withaadhi.com/mcp" in mcp and "arpat_" in mcp
     for tool in TOOLS:
         assert tool in mcp, tool
         assert f'id="{tool}"' in pages["/docs/mcp/tools/"].text, tool

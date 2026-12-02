@@ -58,7 +58,7 @@
 <p class="eyebrow">MCP server</p>
 <h1>Authentication</h1>
 <p class="lede">How MCP clients authenticate to Arachne: personal access tokens (the recommended path), OAuth access tokens from Arachne&#x27;s Cognito pool, and the limits and error codes that protect the endpoint.</p>
-<p>Every request to <code>https://arachne.withaadhi.com/mcp</code> carries <code>Authorization: Bearer &lt;token&gt;</code>. Two kinds of
+<p>Every request to <code>https://kiroween.withaadhi.com/mcp</code> carries <code>Authorization: Bearer &lt;token&gt;</code>. Two kinds of
 token are accepted:</p>
 <table>
   <thead><tr><th>Token</th><th>Looks like</th><th>Use it when</th></tr></thead>
@@ -77,7 +77,7 @@ token are accepted:</p>
 </ol>
 <h3 id="use">Use it<a class="anchor" href="#use" aria-label="Link to this section">#</a></h3>
 <pre><code class="lang-http">POST /mcp HTTP/1.1
-Host: arachne.withaadhi.com
+Host: kiroween.withaadhi.com
 Authorization: Bearer arpat_REPLACE_WITH_YOUR_TOKEN
 Content-Type: application/json</code></pre>
 <p>Keep it in an environment variable or your client's secret storage and reference it from config:</p>
@@ -135,11 +135,11 @@ exists for clients that support pre-registered OAuth clients; it is <strong>not<
 <table>
   <thead><tr><th>Setting</th><th>Value</th></tr></thead>
   <tbody>
-    <tr><td>Protected-resource metadata</td><td><code>https://arachne.withaadhi.com/mcp/.well-known/oauth-protected-resource</code> (also named in every <code>401</code>'s <code>WWW-Authenticate</code> header)</td></tr>
+    <tr><td>Protected-resource metadata</td><td><code>https://kiroween.withaadhi.com/mcp/.well-known/oauth-protected-resource</code> (also named in every <code>401</code>'s <code>WWW-Authenticate</code> header)</td></tr>
     <tr><td>Authorization server</td><td>the Cognito user pool issuer listed in that metadata (<code>authorization_servers</code>)</td></tr>
     <tr><td>Client</td><td>a public client (no secret), authorization code + PKCE. Ask the operator for its client id.</td></tr>
     <tr><td>Redirect URI</td><td>must match exactly; registered: <code>http://localhost:8976/callback</code> (no wildcard ports)</td></tr>
-    <tr><td>Scopes to request</td><td><code>openid email https://arachne.withaadhi.com/mcp/invoke</code></td></tr>
+    <tr><td>Scopes to request</td><td><code>openid email https://kiroween.withaadhi.com/mcp/invoke</code></td></tr>
     <tr><td>Token lifetime</td><td>access token 60 minutes; refresh token 7 days</td></tr>
   </tbody>
 </table>
@@ -148,9 +148,9 @@ a Cognito access token has no audience, so it must carry the <code>…/mcp/invok
 the pool's UserInfo endpoint with the same token (nothing is stored), signs you in exactly like a web login (same identity,
 first use creates the account), and acts in your personal organisation with your role's tool scopes.</p>
 <p>For Claude Code, which supports pre-registered clients, the configuration would look like this (replace the client id):</p>
-<pre><code class="lang-bash">claude mcp add-json arachne '{"type":"http","url":"https://arachne.withaadhi.com/mcp",
+<pre><code class="lang-bash">claude mcp add-json arachne '{"type":"http","url":"https://kiroween.withaadhi.com/mcp",
   "oauth":{"clientId":"YOUR_MCP_CLIENT_ID","callbackPort":8976,
-           "scopes":"openid email https://arachne.withaadhi.com/mcp/invoke"}}'
+           "scopes":"openid email https://kiroween.withaadhi.com/mcp/invoke"}}'
 # then, inside Claude Code: /mcp  -&gt; arachne -&gt; authenticate in the browser</code></pre>
 <div class="callout limits"><p class="callout-title">Limits of the OAuth path</p>
 <ul>
