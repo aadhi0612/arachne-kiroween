@@ -1,12 +1,16 @@
-<!-- {"title": "Kiro usage", "description": "How Kiro IDE was used to build Arachne — specs, steering, hooks, and MCP."} -->
-<p>Arachne was built in Kiro IDE for the Kiroween 2026 hackathon. Everything Kiro read to guide the work lives in the
-repository under <code>.kiro/</code>: three specs, four steering files and four hooks.</p>
+<!-- {"title": "Built with Kiro", "description": "Arachne is built with Kiro: specs, steering, hooks, a custom agent, a Power and MCP."} -->
+<p>Arachne is built with <a href="https://kiro.dev">Kiro</a> for the Kiroween 2026 hackathon. What Kiro reads to guide the work lives in
+the repository under <code>.kiro/</code>: eight specs (three written afterwards to document finished features), six steering files, seven hooks, a custom agent and the MCP settings.</p>
 
-<h2 id="overview">Arachne built in Kiro IDE</h2>
-<p>The pipeline, the test suite, this documentation site and the Hollowmere landing page were all built inside Kiro. The
-working loop was the same each time: write the behaviour down in a spec, let Kiro implement it together with its tests and
-docs, then verify with <code>make test</code>. Steering files kept Kiro's context stable between sessions, and hooks ran the
-linter, the security check and the tests without anyone asking.</p>
+<h2 id="overview">Built with Kiro</h2>
+<p>The working loop: write the behaviour down in a spec, implement it with its tests and docs, then verify with
+<code>make test</code>. Steering files keep project knowledge and security rules in context, and hooks run checks automatically.</p>
+<h2 id="inside">Arachne inside Kiro</h2>
+<ul>
+  <li><strong>Power</strong> (<code>powers/arachne/</code>): the MCP server, two skills and proof-first steering for any project.</li>
+  <li><strong>Custom agent</strong> (<code>.kiro/agents/arachne-remediator.json</code>): triage first; fixes and pull requests only on request.</li>
+  <li><strong>Dependency guard hook</strong>: saving a manifest makes Kiro check the changed versions with Arachne.</li>
+</ul>
 <table>
   <thead><tr><th>Kiro feature</th><th>Where it lives</th><th>What it did for Arachne</th></tr></thead>
   <tbody>
@@ -26,7 +30,7 @@ linter, the security check and the tests without anyone asking.</p>
       <td>Requirements R1–R8: advisory ingestion, deterministic resolver (lowest safe version, 7-day cooldown, major bumps stop at <code>needs_approval</code>), patcher, the five gates and their six outcomes, generated smoke tests, the tool-free LLM fixer behind EditGate, evidence bundle and PR, run outcomes.</td>
       <td>The resolver, patchers, gates, fixer and PR writer, and the 46-case testbed. Open tasks: property-based tests (Task 8), PHP/Composer to Tier 1, a Gradle adapter.</td></tr>
     <tr><td><code>mcp-server.md</code></td>
-      <td>OAuth 2.1 bearer auth with <code>aud=MCP</code>, the contract for eight tools, the JSON and error envelope, per-tenant rate limits.</td>
+      <td>OAuth 2.1 bearer auth with <code>aud=MCP</code>, the tool contracts, the JSON and error envelope, per-tenant rate limits.</td>
       <td>The MCP server and its docs pages. Open task: integration tests with a real MCP client.</td></tr>
     <tr><td><code>halloween-landing.md</code></td>
       <td>Hollowmere: five scenes joined by four seam bands, every animation parameter, responsive and reduced-motion rules.</td>
@@ -38,7 +42,7 @@ satisfies every advisory at once, respects the cooldown and stops at <code>needs
 each clause became a test.</p>
 
 <h2 id="steering">Steering</h2>
-<p>Four files, each with a different inclusion mode set in its front matter.</p>
+<p>Six files. These four show the different inclusion modes; <code>api-and-data-model.md</code> and <code>infra-and-deployment.md</code> load automatically by description.</p>
 <table>
   <thead><tr><th>File</th><th>Inclusion</th><th>Holds</th></tr></thead>
   <tbody>
@@ -58,6 +62,9 @@ SSRF rules were applied while code was being written instead of found afterwards
     <tr><td><code>lint-on-save</code></td><td><code>PostFileSave</code> on <code>*.py</code></td><td>Runs <code>ruff check</code> (E, W, F) over the source tree.</td></tr>
     <tr><td><code>security-review</code></td><td><code>PreToolUse</code> on file writes</td><td>An agent checks the pending edit against the security constraints: no secrets, no EditGate or sandbox bypass, no tools for the fixer, no audit-table changes, no SSRF vectors.</td></tr>
     <tr><td><code>test-after-task</code></td><td><code>PostTaskExec</code></td><td>Runs the whole pytest suite and shows the tail. Regressions surfaced within seconds of the task that caused them.</td></tr>
+    <tr><td><code>docs-check-on-save</code></td><td><code>PostFileSave</code> on docs pages</td><td>Rebuilds the documentation site.</td></tr>
+    <tr><td><code>migration-safety-check</code></td><td><code>PreToolUse</code> on file writes</td><td>Checks database migrations.</td></tr>
+    <tr><td><code>arachne-dependency-guard</code></td><td><code>PostFileSave</code> on dependency manifests</td><td>Asks Arachne whether the changed versions are affected.</td></tr>
     <tr><td><code>sast-on-session-start</code></td><td><code>SessionStart</code></td><td>Runs <code>bandit</code> at medium severity and above and shows the summary before any new code is written.</td></tr>
   </tbody>
 </table>
@@ -68,7 +75,8 @@ was written down first, the user-facing <a href="/docs/mcp/tools/">tools referen
 <table>
   <thead><tr><th>Tool</th><th>Use</th></tr></thead>
   <tbody>
-    <tr><td><code>advisories_latest</code>, <code>advisories_search</code>, <code>advisory_explain</code></td><td>Read the live advisory data, including EPSS and KEV.</td></tr>
+    <tr><td><code>advisories_latest</code>, <code>advisories_search</code>, <code>advisory_explain</code></td><td>Read the advisory data, refreshed every six hours, including EPSS and KEV.</td></tr>
+    <tr><td><code>scan_report</code></td><td>A Markdown remediation report for a project's last scan.</td></tr>
     <tr><td><code>repos_affected</code></td><td>Which connected repositories have an advisory in their installed tree.</td></tr>
     <tr><td><code>propose_version</code></td><td>The lowest safe version the resolver would pick.</td></tr>
     <tr><td><code>fix_submit</code>, <code>job_status</code>, <code>pr_open</code></td><td>Start a fix job, follow its gates, open the pull request. Submitting and opening need the approval scope, and a human reviews and merges on the git platform.</td></tr>

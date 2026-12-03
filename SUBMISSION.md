@@ -2,8 +2,8 @@
 
 **Project name:** Arachne — Autonomous Vulnerability Remediation Platform  
 **Hashtag:** #KiroweenHackathon26  
-**Category:** [fill in your chosen category]  
-**GitHub repo:** https://github.com/aadhi0612/arachne-build  
+**Category:** Costume Contest  
+**GitHub repo:** https://github.com/aadhi0612/arachne-kiroween  
 **Live URL:** https://kiroween.withaadhi.com (landing, `/simulator`, `/docs`, and the working app at `/app`)  
 **Demo video:** [YouTube link — to be added before submission]
 
@@ -11,7 +11,7 @@
 
 ## Project description
 
-Arachne is an autonomous dependency-vulnerability remediation agent. It connects to a repository, identifies vulnerable dependencies, picks a deterministically verified lowest-safe upgrade version, runs five validation gates (reinstall, rescan, build, test delta, policy), and opens a pull request carrying the full evidence bundle — the gate results, the diff, generated smoke tests, and a confidence label — after a single human approval.
+Arachne is an autonomous dependency-vulnerability remediation agent. It connects to a repository, identifies vulnerable dependencies, picks a deterministically verified lowest-safe upgrade version, runs five validation gates (reinstall, rescan, build, test delta, policy), and opens a pull request carrying the full evidence bundle — the gate results, the diff, generated smoke tests, and a confidence label — when a person clicks Open PR. A major version jump also needs a person's approval.
 
 **What makes it different from alert tools**: Arachne does not stop at "here is a vulnerability". It opens a PR with proof that the fix works, or tells you honestly why it could not verify one.
 
@@ -29,6 +29,15 @@ Arachne is an autonomous dependency-vulnerability remediation agent. It connects
 
 ---
 
+## Vulnerability data, refreshed every six hours
+
+Arachne keeps its own vulnerability database current. A scheduled job runs **every six hours (four times a day)**,
+pulls the OSV bulk data, the CISA Known Exploited Vulnerabilities catalogue, EPSS exploit-likelihood scores and
+CISA news, and publishes a new versioned snapshot. The manifest is written last, so readers never see a half-updated
+set. Scans, the MCP advisory tools and the home page figures read this data.
+
+---
+
 ## Text description (Devpost)
 
 Arachne is a proof-based vulnerability remediation platform. Where most security tools generate alerts, Arachne generates evidence. Connect a repository, and the agent finds the vulnerable dependency, writes the fix, runs five gates to prove it works, and opens a pull request with every result attached. You review the evidence; you decide to merge.
@@ -42,97 +51,74 @@ Arachne is a proof-based vulnerability remediation platform. Where most security
 
 The PR body contains: which advisory was fixed, why this version was chosen, each gate result with a log excerpt, the test delta, the diff, generated smoke tests, and a confidence label (high / medium / low).
 
+**Fresh data:** a scheduled job refreshes Arachne's vulnerability database every six hours from OSV, CISA KEV, EPSS and CISA news.
+
 **Supported languages (Tier 1 — end-to-end verified):** Python (pip), JavaScript (npm/yarn), Go, Java (Maven), Rust (Cargo), Ruby (Bundler), .NET (NuGet).
 
-**MCP integration:** An MCP server exposes 8 tools so AI coding assistants can query the vulnerability database, propose safe versions, and trigger remediation jobs directly from the chat context.
+**MCP integration:** An MCP server exposes 9 tools so AI coding assistants can query the vulnerability database, propose safe versions, and trigger remediation jobs directly from the chat context.
 
-**Halloween theme:** The landing page is "Hollowmere: A Night of Lanterns" — a single-file HTML/CSS/JS illustrated descent with five Halloween scenes, animated ghost-light waterfalls, ghost sprites that flee the cursor, bat flapping, lava streams, and particle systems — built entirely from a Kiro spec.
+**Halloween theme:** The landing page is "Hollowmere: A Night of Lanterns" — a single-file HTML/CSS/JS illustrated descent with five Halloween scenes, animated ghost-light waterfalls, ghost sprites that flee the cursor, bat flapping, lava streams, and particle systems — specified in a Kiro spec.
 
 ---
 
 ## How Kiro was used
 
-### Kiro IDE
+Arachne is built with Kiro.
 
-The entire project — pipeline code, test suite, documentation site, landing page — was built inside Kiro IDE. Kiro's context window and tool use meant that large, interconnected changes (e.g., adding a new gate that touched the pipeline runner, the gate module, the test fixture, the eval harness, and the docs page simultaneously) could be made as single coherent edits rather than manually coordinating across six files.
+**Arachne inside Kiro:** a Power, a custom agent, a dependency-guard hook and a 9-tool MCP server, so a developer can go from "am I exposed?" to a verified pull request in the IDE.
 
-The most impactful workflow: describe a gate's behaviour in the spec, let Kiro implement the gate function, the test cases, and the docs section in one pass, then verify with `make test`.
+### Specs (`.kiro/specs/`)
+| Spec | Covers |
+|---|---|
+| `vulnerability-remediation-pipeline.md` | Resolver, patcher, five gates, evidence bundle |
+| `mcp-server.md` | Authentication, rate limits and the tool contracts |
+| `api-and-workbench.md` | Web API and app |
+| `data-sync-and-vulndb.md` | Advisory data sync |
+| `halloween-landing.md` | The landing page, scene by scene |
+| `landing-and-docs-ux.md` | Landing flow showcase and docs diagrams. Written after the feature was built |
+| `scm-oauth-integrations.md` | GitLab, Bitbucket and private repository cloning. Written after the feature was built |
+| `threat-news-and-advisory-feed.md` | Public threat news and the advisory feed. Written after the feature was built |
 
-### Spec-driven development
+### Steering (`.kiro/steering/`)
+`project-overview` is always included. `security-constraints`, `testing-standards`, `api-and-data-model` and
+`infra-and-deployment` load when relevant; `landing-page` loads by file match.
 
-Three specs live in `.kiro/specs/`:
+### Hooks (`.kiro/hooks/`)
+| Hook | Fires on | Does |
+|---|---|---|
+| `security-review` | before a file write | Checks the edit against the security constraints |
+| `migration-safety-check` | before a file write | Checks database migrations |
+| `lint-on-save` | Python save | Runs ruff |
+| `docs-check-on-save` | docs page save | Rebuilds the docs |
+| `test-after-task` | spec task finished | Runs the tests |
+| `sast-on-session-start` | session start | Runs bandit |
+| `arachne-dependency-guard` | manifest save | Asks Arachne about the changed versions |
 
-**`vulnerability-remediation-pipeline.md`** — The core pipeline spec. Each requirement (R1–R8) maps to a concrete, testable behaviour. Tasks are marked `[x]` as they complete. Writing the spec first forced precision: "the resolver picks the lowest safe version" is ambiguous; "the resolver picks the lowest safe version that satisfies all advisories simultaneously, respects a 7-day cooldown, and stops at `needs_approval` for major bumps" is not. Kiro's implementation then matched exactly what the spec said, because the spec was precise enough to be unambiguous.
+### Custom agent (`.kiro/agents/arachne-remediator.json`)
+Triage, then fix only on request. Read tools are pre-approved; `fix_submit` and `pr_open` always ask.
 
-Spec-driven development vs vibe coding: vibe coding on a security-critical pipeline is risky — it tends to produce code that "looks right" but has subtle gaps (e.g., a gate that catches a crash but re-raises it instead of returning `error`). The spec forced every edge case to be listed and testable before a line was written. The 10 real PRs with 36/46 testbed matches are a direct result of that discipline.
-
-**`mcp-server.md`** — The MCP server spec. Each tool's input/output contract is defined before implementation, which made writing the MCP docs page trivial (the docs are just the spec in prose form).
-
-**`halloween-landing.md`** — The Hollowmere page spec. The scene list, every overlay position (in % of the art box), every canvas type, every animation parameter, and every responsive breakpoint were specified in the requirements. Kiro translated this directly into the single-file HTML implementation with no back-and-forth. This would have taken 3–4 hours of manual front-end work; with the spec it took one pass.
-
-### Steering docs
-
-Four steering files in `.kiro/steering/`:
-
-**`project-overview.md`** (always-included): project purpose, architecture summary, key directories, language support, development commands, and code conventions. This eliminated the need to repeat context at the start of every session. Kiro knew which gate outcomes exist, what `GateResult` is, and that tests must not hit real networks — without being told every time.
-
-**`security-constraints.md`** (auto-included when working on pipeline/sandbox/SCM code): the invariants that must never be violated — no credentials in the sandbox, LLM has no tools, `EditGate` blocks forbidden edits, no audit-log mutations, SSRF prevention rules. Having these in a steering file meant Kiro flagged potential violations proactively during code generation, not just when explicitly asked to review.
-
-**`testing-standards.md`** (auto-included when writing tests): test fixture layout, what to test per ecosystem, property-based testing guidance, CI requirements. This standardised test structure across 7 language adapters without requiring manual review of each one.
-
-**`landing-page.md`** (file-match: `api/web/**`): design tokens, theme system rules, asset stamping conventions, docs-site build process, and Halloween theme notes. Automatically activated when working on web files.
-
-The biggest steering win: `security-constraints.md` being auto-included on pipeline edits meant that when adding new SCM adapter code, Kiro reminded itself of the SSRF prevention requirements and the token write-only rule without being prompted. This caught a potential issue where a new error message would have included a token fragment.
-
-### Agent hooks
-
-Four hooks in `.kiro/hooks/`:
-
-**`lint-on-save.json`** (`PostFileSave`, `.py` files): runs `ruff check` on save. Caught 12 style issues during development that would otherwise have accumulated into a noisy CI failure.
-
-**`security-review.json`** (`PreToolUse`, file writes): injects the security constraints prompt before any file edit. Ensures every write is reviewed against the constraints in `.kiro/steering/security-constraints.md`.
-
-**`test-after-task.json`** (`PostTaskExec`): runs `pytest` after each spec task completes. Gave instant feedback on regressions — particularly useful when the gate module and the pipeline runner were being developed in tandem.
-
-**`sast-on-session-start.json`** (`SessionStart`): runs `bandit` and prints the last 10 lines. A lightweight reminder of any SAST findings that need addressing, before writing any new code.
-
-The `test-after-task` hook was the highest-value automation: running tests automatically after each task completion meant regressions were caught within seconds rather than accumulating over multiple tasks.
+### Power (`powers/arachne/`)
+An Agent Plugins package: `plugin.json`, `mcp.json`, two skills (`triage-vulnerabilities`,
+`fix-and-open-pr`) and `dev.kiro/` instructions and steering. Import it from the Powers panel.
 
 ### MCP
+Arachne is itself an MCP server with 9 tools. `.kiro/settings/mcp.json` connects this workspace to it.
 
-The Arachne MCP server (`remediation/mcp/`) was spec'd and built using Kiro. The 8 MCP tools let an AI assistant:
-- Query the live vulnerability database (`advisories_search`, `advisory_explain`)
-- Find which connected repos are affected (`repos_affected`)
-- Get a safe version for a specific package right now (`propose_version`)
-- Trigger a fix job and monitor it (`fix_submit`, `job_status`)
-- Open the PR after verification (`pr_open`)
+### Property-based testing
+Hypothesis tests cover the version comparator, the edit guard and the advisory parser
+(`remediation-framework/tests/test_*_pbt.py`).
 
-This means a developer using an MCP-aware assistant can ask "is my Flask version vulnerable?" and get a specific answer with the safe upgrade version, then trigger the fix job, all without opening a browser. The MCP integration was built from the `mcp-server.md` spec; Kiro's understanding of the MCP protocol (from its built-in knowledge) combined with the spec's tool contracts produced the server implementation in one pass.
-
-### Custom agents
-
-No custom agents were created for this project, but Kiro's built-in `context-gatherer` sub-agent was used extensively to understand the existing codebase before making changes — particularly when tracing how gate outcomes flow from individual gate functions through the pipeline runner to the evidence bundle. This avoided several incorrect assumptions about where outcomes are aggregated.
-
-### Kiro powers
-
-No third-party Kiro powers were used. The project relied on Kiro's built-in capabilities: code generation, codebase navigation, spec-driven task execution, and the hooks system.
-
-### Property-based testing (PBT)
-
-The spec (`vulnerability-remediation-pipeline.md`, Task 8) specifies PBT with `hypothesis` for three components:
-- **`LooseVer`** version comparator: fuzz with arbitrary version strings, assert total ordering and no crashes. Caught an edge case where a CalVer year (`certifi 2024`) was classified as a major bump.
-- **`EditGate`**: fuzz with arbitrary LLM-emitted JSON, assert no forbidden path is ever written. The invariant "a fully compromised model changes nothing" is exactly a property: `∀ edit ∈ LLMOutput: EditGate(edit) ∩ ForbiddenPaths = ∅`.
-- **Advisory parser**: fuzz with malformed OSV JSON, assert no crashes and always returns a typed result.
-
-PBT was particularly valuable for `LooseVer` — the unit tests covered known versions (semver, PEP 440, CalVer), but hypothesis found the CalVer year edge case that the unit tests missed, which turned out to be a real bug (reported in the testbed as a fixed mismatch).
+### Checks on these files
+`remediation-framework/tests/test_kiro_assets.py` fails if the agent or skills name a tool the server does
+not have, if a write tool is pre-approved, or if a Kiro file contains a token or a machine-specific path.
 
 ---
 
 ## Demo instructions
 
 ```bash
-git clone https://github.com/aadhi0612/arachne-build
-cd arachne-build
+git clone https://github.com/aadhi0612/arachne-kiroween
+cd arachne-kiroween
 make setup
 make demo
 ```
@@ -145,7 +131,6 @@ cd remediation-framework/src/remediation/api/web
 python3 -m http.server 8099
 ```
 - Landing page: http://localhost:8099/public/index.html
-- Halloween theme: http://localhost:8099/public/index.html
 
 ---
 
@@ -162,32 +147,3 @@ python3 -m http.server 8099
 - [ ] Category and bonus category identified
 - [ ] Devpost submission form completed
 - [ ] Video link added
-
----
-
-## Video script outline (< 3 minutes)
-
-**0:00–0:20** — Problem statement: "Vulnerability alerts pile up. Nobody has time to fix them one by one, verify the fix works, write the PR, and document why. Arachne does all of that."
-
-**0:20–0:50** — `make demo` running live: show the pipeline stages printing to terminal — planner, resolver choosing a version, gates passing one by one, evidence bundle output.
-
-**0:50–1:20** — Show a real PR on GitHub (`aadhi0612/vulnerabilities/pull/1`): point out the gate results table, the diff, the smoke test, and the confidence label in the PR body.
-
-**1:20–1:50** — MCP demo: in an AI assistant, ask "is requests 2.28.0 vulnerable?" → `advisories_search` returns the GHSA ID → `propose_version` returns `2.31.0` → `fix_submit` enqueues the job.
-
-**1:50–2:20** — Kiro workflow: show `.kiro/specs/vulnerability-remediation-pipeline.md`, `.kiro/steering/security-constraints.md`, and the `test-after-task` hook firing after a task completes.
-
-**2:20–2:50** — Hollowmere Halloween landing page: scroll through the five scenes, show ghost cursor repulsion, waterfall animation, lava streams. "This page was built from a single Kiro spec."
-
-**2:50–3:00** — Close: GitHub link, hashtag.
-
-
----
-
-## Trying the live deployment (for judges)
-
-- Site: https://kiroween.withaadhi.com — sign in at `/app` (Cognito) or with GitHub, GitLab or Bitbucket to connect a repository, public or private.
-- Flow: connect repo → scan → start a fix → review the evidence → open the PR → review and merge it on the git platform. A major-version bump stops at `needs_approval` until a human approves it.
-- A repo whose own tests already fail is reported `unverifiable`, not `verified`: the fix passed the install, rescan, build and policy gates, but cannot be proven safe.
-- MCP endpoint: `https://kiroween.withaadhi.com/mcp` (discovery at `/.well-known/oauth-protected-resource/mcp`).
-- Infrastructure: `infra/kiroween` (Terraform; `deploy.sh` redeploys the UI). The stack runs until the judging period ends.

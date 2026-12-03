@@ -1,6 +1,7 @@
 # Arachne — Autonomous Vulnerability Remediation Platform
 
-> **Kiroween 2026 Hackathon submission.** Built with [Kiro IDE](https://kiro.dev).
+> **Kiroween 2026 Hackathon submission.** Proof-gated dependency fixes, usable from inside [Kiro](https://kiro.dev).
+> Live: https://kiroween.withaadhi.com
 
 [![License: Apache 2.0](https://img.shields.io/badge/License-Apache_2.0-blue.svg)](LICENSE)
 
@@ -8,11 +9,37 @@ Arachne finds vulnerable open-source dependencies, writes a verified fix, and op
 
 ---
 
+## Vulnerability data, refreshed every six hours
+
+Arachne keeps its own vulnerability database current. A scheduled job runs **every six hours (four times a day)**,
+pulls the OSV bulk data, the CISA Known Exploited Vulnerabilities catalogue, EPSS exploit-likelihood scores and
+CISA news, and publishes a new versioned snapshot. The manifest is written last, so readers never see a half-updated
+set. Scans, the MCP advisory tools and the home page figures read this data.
+
+---
+
+## Built with Kiro
+
+### Arachne inside Kiro
+
+Ask Kiro what is vulnerable, fix it with proof, and open the pull request without leaving the IDE.
+
+| Piece | Where | What it does |
+|---|---|---|
+| **Kiro Power** | [`powers/arachne`](powers/arachne) | Powers panel → Add Custom Power → import from folder or GitHub. Brings the MCP server, two skills and proof-first steering to any project |
+| **Custom agent** | [`.kiro/agents/arachne-remediator.json`](.kiro/agents/arachne-remediator.json) | Triage first, fix only when asked. Only read tools are pre-approved |
+| **Dependency guard hook** | [`.kiro/hooks/arachne-dependency-guard.json`](.kiro/hooks/arachne-dependency-guard.json) | Saving a manifest makes Kiro check the changed versions |
+| **Workspace MCP config** | [`.kiro/settings/mcp.json`](.kiro/settings/mcp.json) | Token comes from `ARACHNE_TOKEN`, never from the file |
+
+Full list of specs, steering and hooks: [`docs/KIRO.md`](docs/KIRO.md).
+
+---
+
 ## Quick start
 
 ```bash
-git clone https://github.com/aadhi0612/arachne-build
-cd arachne-build
+git clone https://github.com/aadhi0612/arachne-kiroween
+cd arachne-kiroween
 make setup    # creates .venv and installs dependencies
 make demo     # runs the full pipeline on a fixture repo
 make test     # pytest suite (~200 tests)
@@ -24,7 +51,6 @@ make eval     # evaluation harness report
 cd remediation-framework/src/remediation/api/web
 python3 -m http.server 8099
 # open http://localhost:8099/public/index.html
-# open http://localhost:8099/public/index.html  ← Halloween theme
 ```
 
 ---
@@ -140,7 +166,7 @@ MCP docs: [`docs/`](docs/) → MCP section
 
 ## Kiro usage
 
-This project was built entirely with **Kiro IDE**. See [`SUBMISSION.md`](SUBMISSION.md) for the full writeup on how Kiro features were used: spec-driven development, steering docs, agent hooks, and the MCP integration.
+Arachne is specified, steered and extended through Kiro: specs, steering, hooks, a custom agent, a Power and an MCP server. See [`docs/KIRO.md`](docs/KIRO.md) and [`SUBMISSION.md`](SUBMISSION.md).
 
 ---
 
