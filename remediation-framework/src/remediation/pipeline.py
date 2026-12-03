@@ -7,6 +7,7 @@ from __future__ import annotations
 import difflib, os, re, shutil, tempfile, time, logging
 from dataclasses import dataclass, field
 from pathlib import Path
+from packaging.specifiers import SpecifierSet
 from . import ecosystems, gates as G, resolver as R, testgen
 from .agents import fixer
 from .packs import load_pack
@@ -266,6 +267,39 @@ def _run(repo_src, ctx, strategy, ev, stage):
         return gs, after
 
     gs, after = validate()
+    # A fixed version can require a newer release of a package that is pinned but not itself vulnerable (flask 3 needs
+    # itsdangerous>=2.2). Raise that companion pin, under the same policy, instead of giving up on the fix. pip names one
+    # conflict at a time, hence the loop.
+    needed: dict[str, SpecifierSet] = {}
+    for _ in range(8):
+        if gs[0].status != G.FAIL: break
+        moved, majors = {}, []
+        for c in gs[0].detail.get("conflicts", []):
+            n = c["name"]
+            if n not in deps: continue
+            spec = needed.get(n, SpecifierSet()) & SpecifierSet(c["spec"])
+            if spec.contains(chosen.get(n, deps[n].version), prereleases=True): continue
+            nxt = R.resolve(ctx.store, eco.osv_name, n, deps[n].version, ctx.registry.versions(eco.osv_name, n), ctx.policy, require=spec)
+            if nxt.status != "fix_found": continue
+            needed[n] = spec
+            nxt.reason = f"companion pin: {c['by']} requires {n}{c['spec']}"
+            ev["plan"] = [p for p in ev["plan"] if p["package"] != n] + [nxt.to_dict()]
+            if nxt.major_bump and n not in ctx.approved_majors and "*" not in ctx.approved_majors: majors.append(n)
+            else: moved[n] = nxt.chosen
+        if majors:
+            # the re-run gets exactly this list, so it also carries the majors already approved for this job
+            ev["outcome"] = "needs_approval"; ev["confidence"] = "pending"
+            ev["needs_approval_for"] = sorted(set(majors) | {p["package"] for p in ev["plan"] if p["major_bump"] and p["package"] in chosen})
+            ev["gates"].append(G.GateResult("major_bump_approval", G.NEEDS_APPROVAL, {"packages": majors},
+                                            "a required companion package needs a major bump").to_dict())
+            stage("resolver", f"companion major bump requires approval: {majors}"); shutil.rmtree(base, ignore_errors=True)
+            return ev
+        if not moved: break
+        for n, v in moved.items():
+            stage("resolver", f"companion pin {n} {chosen.get(n, deps[n].version)} blocks the install; moving to {v}")
+            chosen[n] = v; eco.apply_version(work, deps[n], v, sb, reg_env)
+        ev["versions"] = {n: {"from": deps[n].version, "to": v} for n, v in chosen.items()}
+        gs, after = validate()
     # A fixed version that cannot be installed (e.g. an old sdist-only release that no longer builds on the current
     # Python) is no fix: exclude it, take the next version the policy accepts, and validate again (pip only: its
     # apply_version replaces the pin by name).

@@ -32,7 +32,11 @@ def gate_clean_room(eco, repo, sb, reg_env):
     if missing:
         return GateResult("clean_room_reinstall", UNVERIFIABLE, {"reason": missing}, f"cannot verify: {missing}")
     r = eco.clean_install(repo, sb, reg_env)
-    return GateResult("clean_room_reinstall", PASS if r.ok else FAIL, {"exit": r.code, "tail": (r.out + r.err)[-400:]},
+    detail = {"exit": r.code, "tail": (r.out + r.err)[-400:]}
+    if not r.ok and hasattr(eco, "install_conflicts"):
+        conflicts = eco.install_conflicts(r.out + r.err)
+        if conflicts: detail["conflicts"] = conflicts
+    return GateResult("clean_room_reinstall", PASS if r.ok else FAIL, detail,
                       "fresh install from lockfile via registry mirror")
 
 
