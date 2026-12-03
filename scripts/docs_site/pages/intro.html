@@ -1,10 +1,10 @@
-<!-- {"title": "Introduction", "description": "Arachne finds vulnerable dependencies in your repositories, proves a fix in a sandbox, and opens the pull request only after a person approves it."} -->
+<!-- {"title": "Introduction", "description": "Arachne finds vulnerable dependencies in your repositories, proves a fix in a sandbox, and opens a pull request that you review on your git platform."} -->
 <h2 id="what-is-arachne">What is Arachne?</h2>
 <p>Arachne is a dependency-vulnerability remediation service. You connect a GitHub repository; Arachne reads its
 manifests, matches every declared dependency against its advisory database (OSV and GitHub advisories, enriched with
 CISA KEV and EPSS), and for each fixable finding it can run a <strong>fix job</strong>: pick the lowest safe version,
 patch the manifest and lockfile, then prove the change in a sandbox with five verification gates. A verified fix waits
-for a human. Only after you approve it does Arachne push a branch and open the pull request, with the evidence in the PR body.</p>
+for a human. Only when you click Open PR does Arachne push a branch and open the pull request, with the evidence in the PR body.</p>
 <p>You can drive it from the web app, or from your own AI assistant through the <a href="/docs/mcp/">Arachne MCP server</a>:
 your model reasons and talks to you; Arachne supplies advisory data, scans and metered actions.</p>
 
@@ -22,23 +22,23 @@ flowchart TB
   S --> F["Fix job in a sandbox"]
   F --> G{"5 gates pass?"}
   G -- "no" --> X["failed or unverifiable: no PR, use returned"]
-  G -- "yes: verified" --> A{"You approve?"}
-  A -- "reject" --> R["rejected: use returned"]
-  A -- "approve" --> P["PR opened: 1 use"]
+  G -- "yes: verified" --> A["You click Open PR"]
+  A --> P["PR opened: 1 use"]
+  P --> R["Review and merge on your git platform"]
 </pre></div>
-<p class="caption">A fix only becomes a pull request after it is verified <em>and</em> a person approves it.</p>
+<p class="caption">Only a verified fix can become a pull request, and Arachne never merges it.</p>
 <ol class="steps">
   <li><strong>Connect</strong>Add a repository by its <code>owner/name</code>. It becomes a <em>project</em> in your organisation.</li>
   <li><strong>Scan</strong>Arachne clones the repo, reads the declared dependencies and lists the findings, most urgent first (KEV, then EPSS).</li>
   <li><strong>Fix</strong>"Fix this" queues a sandboxed fix job. It resolves a safe version, patches, and runs the five gates.</li>
-  <li><strong>Review</strong>You read the plan, the gate results and the diff, then approve or reject.</li>
-  <li><strong>PR</strong>On approval, Arachne pushes a <code>remediation/…</code> branch and opens the pull request. That is the one moment a use is counted.</li>
+  <li><strong>Review</strong>You read the plan, the gate results and the diff, then open the pull request.</li>
+  <li><strong>PR</strong>When you click Open PR, Arachne pushes a <code>remediation/…</code> branch and opens the pull request. That is the one moment a use is counted.</li>
 </ol>
 
 <h2 id="what-it-does-not-do">What Arachne does not do</h2>
 <ul>
   <li>It does <strong>not</strong> merge anything. It opens a pull request; merging is yours.</li>
-  <li>It does <strong>not</strong> open a PR without a human approval, from the web app or from MCP. <code>pr_open</code> fails unless someone approved the job.</li>
+  <li>It does <strong>not</strong> merge anything. A pull request is opened only for a verified fix, and you approve and merge it on your git platform.</li>
   <li>It does <strong>not</strong> scan your first-party code for bugs (no SAST). It looks at declared dependencies against published advisories.</li>
   <li>It does <strong>not</strong> run an LLM of its own against your code in production today: the fixer model is configured as a mock, so live fixes are deterministic, dependency-only changes.</li>
   <li>It does <strong>not</strong> forward your MCP token anywhere, and the sandbox that runs your build never sees a cloud or GitHub credential.</li>

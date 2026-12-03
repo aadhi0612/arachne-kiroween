@@ -149,7 +149,7 @@ def wait_job(env, tenant, jid):
     raise AssertionError("job did not finish")
 
 
-def test_e2e_verified_fix_requires_approval_then_opens_idempotent_pr(env):
+def test_e2e_verified_fix_opens_an_idempotent_pr(env):
     t, api = env["t1"], env["api"]; pid = add_project(env, t)
     r = api.post("/api/jobs", headers=H(env, t), json={"project_id": pid, "idempotency_key": "e2e-1"}).json()
     again = api.post("/api/jobs", headers=H(env, t), json={"project_id": pid, "idempotency_key": "e2e-1"}).json()
@@ -157,10 +157,8 @@ def test_e2e_verified_fix_requires_approval_then_opens_idempotent_pr(env):
     j = wait_job(env, t, r["job_id"]); assert j["outcome"] == "verified", j["result"]
     d = api.get(f"/api/jobs/{r['job_id']}", headers=H(env, t)).json()
     assert d["result"]["versions"]["acme-yamlish"]["to"] == "1.0.1" and "## Automated" in d["markdown"] and d["events"]
-    # PR must be refused before human approval
-    assert api.post(f"/api/jobs/{r['job_id']}/open-pr", headers=H(env, t)).status_code == 409
-    assert api.post(f"/api/approvals/{r['job_id']}/open_pr", headers=H(env, t, ["jobs:read"]), json={"approve": True}).status_code == 403
-    assert api.post(f"/api/approvals/{r['job_id']}/open_pr", headers=H(env, t), json={"approve": True}).json()["ok"]
+    # opening needs the pr:open permission, and nothing else: review and merge happen on the git host
+    assert api.post(f"/api/jobs/{r['job_id']}/open-pr", headers=H(env, t, ["jobs:read"])).status_code == 403
     pr = api.post(f"/api/jobs/{r['job_id']}/open-pr", headers=H(env, t)).json(); pr2 = api.post(f"/api/jobs/{r['job_id']}/open-pr", headers=H(env, t)).json()
     assert pr["created"] is True and pr2["created"] is False and pr["url"] == pr2["url"]
     body = json.loads(open(pr["url"].replace("file://", "")).read())["body"]

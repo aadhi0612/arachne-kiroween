@@ -74,7 +74,7 @@ Lambda, driven by EventBridge Scheduler, never runs a fix itself: it claims queu
   GW --&gt; API["API + MCP Lambda"]
   API --&gt; IDS["Cognito, Secrets Manager"]
   API --&gt; DDB[("DynamoDB: accounts, projects, findings, jobs, ledger, audit")]
-  API -- "PR, approved only" --&gt; GH["GitHub"]
+  API -- "PR, verified only" --&gt; GH["GitHub"]
   EB["Worker Lambda, EventBridge every minute"] -- "claim job" --&gt; DDB
   EB -- "StartBuild" --&gt; RUN
   subgraph CB["CodeBuild fix-job build"]
@@ -101,7 +101,7 @@ Lambda, driven by EventBridge Scheduler, never runs a fix itself: it claims queu
 <h2 id="scan-to-pr">From scan to pull request<a class="anchor" href="#scan-to-pr" aria-label="Link to this section">#</a></h2>
 <p>A scan is synchronous: the API clones the repository, reads its manifests and matches every declared dependency
 against the advisory database. A fix is asynchronous: submitting it reserves a use and queues a job; the worker hands
-the job to CodeBuild; the build writes the result back; a human approves; only then does the API push and open the PR.</p>
+the job to CodeBuild; the build writes the result back; when a person asks for it, the API pushes and opens the PR.</p>
 <div class="diagram wide"><pre class="mermaid">sequenceDiagram
   autonumber
   actor You
@@ -125,9 +125,8 @@ the job to CodeBuild; the build writes the result back; a human approves; only t
   Note over CB: Resolve, patch, run 5 gates in the sandbox
   CB-&gt;&gt;DB: Complete with outcome, approval pending
   You-&gt;&gt;API: Read plan, gates, diff
-  You-&gt;&gt;API: Approve PR
   You-&gt;&gt;API: Open PR / pr_open
-  API-&gt;&gt;DB: check verified + approved
+  API-&gt;&gt;DB: check verified, record who asked
   API-&gt;&gt;GH: Push branch, open PR with evidence
   API-&gt;&gt;DB: Consume the reserved use
   API--&gt;&gt;You: PR URL</pre></div>
@@ -162,7 +161,7 @@ pipeline concluded). Approvals are separate records attached to the job.</p>
     pending --&gt; approved
     pending --&gt; rejected
   }
-  approval --&gt; pr_opened: open_pr approved, PR opened (use consumed)
+  approval --&gt; pr_opened: Open PR clicked (use consumed)
   approval --&gt; rerun: major bump approved, new job queued (use moves over)
   approval --&gt; released: rejected (use returned)
   rerun --&gt; [*]
@@ -170,7 +169,7 @@ pipeline concluded). Approvals are separate records attached to the job.</p>
   released --&gt; [*]
   dead --&gt; [*]</pre></div>
 <ul>
-  <li><strong>verified</strong>: every gate passed. An <code>open_pr</code> approval is created and waits for a person.</li>
+  <li><strong>verified</strong>: every gate passed. You can open its pull request; review and merge happen on your git platform.</li>
   <li><strong>needs_approval</strong>: the safe version is a major-version bump. Nothing was patched; a <code>major_bump</code> approval waits. Approving it queues a re-run that may take the major, and the held use moves to the re-run.</li>
   <li><strong>failed</strong> (a gate failed, errored or was skipped), <strong>unverifiable</strong> (the baseline tests were red or absent), <strong>no_fix_available</strong>, <strong>nothing_to_fix</strong>: no PR is possible and the use is returned.</li>
   <li><strong>dead</strong>: the job could not be run after 3 attempts (infrastructure failure, not a verdict on your code). The use is returned.</li>
@@ -249,7 +248,7 @@ read or write is bound to exactly one tenant or person scope.</p>
     TC["Toolchain containers: install, build, tests"]
   end
   TC -- "through the proxy" --&gt; NET["Allowlisted package registries"]
-  APIZ -- "reviewed file map, approved only" --&gt; GHX["GitHub pull request"]</pre></div>
+  APIZ -- "verified file map only" --&gt; GHX["GitHub pull request"]</pre></div>
 <ul>
   <li><strong>No token passthrough.</strong> Your bearer token authenticates you to Arachne and nothing else. Calls to GitHub use Arachne's own credentials, limited in code to an allowlisted repository and branch prefix.</li>
   <li><strong>The sandbox gets no secrets.</strong> CodeBuild receives only the tenant id, job id and lease owner. The toolchain containers sit on an internal network whose only way out is the allowlisting proxy, which also refuses link-local and loopback addresses (the cloud metadata endpoints).</li>

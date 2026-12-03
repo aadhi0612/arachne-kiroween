@@ -130,17 +130,16 @@ the existing job and never reserves a second use. Jobs are retried on infrastruc
   </tbody>
 </table>
 <div class="callout note"><p class="callout-title">Note</p>
-<p>There is no screen or API route to change a project's mode yet, and no code path opens a PR without a human approval.
-Whatever the stored mode, every PR today requires an explicit approval.</p></div>
+<p>There is no screen or API route to change a project's mode yet, and no code path opens a PR on its own.
+Whatever the stored mode, every PR today is opened by a person or their assistant on request.</p></div>
 
 <h2 id="approvals">Approvals<a class="anchor" href="#approvals" aria-label="Link to this section">#</a></h2>
 <p>An <strong>approval</strong> is a pending human decision attached to a job. There are two kinds:</p>
 <ul>
-  <li><code>open_pr</code>: created when a job ends <code>verified</code>. Approve it to allow the PR; reject it to drop the fix and return the use.</li>
+  <li><code>open_pr</code>: created when a job ends <code>verified</code> and recorded as approved when someone opens the pull request. The review itself happens on your git platform.</li>
   <li><code>major_bump</code>: created when the only safe version is a new major version (<code>needs_approval</code>). Approving queues a re-run that may take the major bump; the held use moves to the re-run. If the re-run cannot be queued (quota, frozen organisation) the approval goes back to pending.</li>
 </ul>
-<p>Approvals are decided in the web app by an owner or admin. No MCP tool can approve; <code>pr_open</code> refuses with
-<code>not_approved</code> until someone has.</p>
+<p>Approvals are decided in the web app by an owner or admin. No MCP tool can approve a major version bump.</p>
 
 <h2 id="evidence-bundle">The evidence bundle<a class="anchor" href="#evidence-bundle" aria-label="Link to this section">#</a></h2>
 <p>Every finished job keeps its evidence, and the PR body is rendered from it:</p>

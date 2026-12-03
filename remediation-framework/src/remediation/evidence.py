@@ -38,7 +38,7 @@ def render_markdown(ev: dict, job_id: str = "") -> str:
         for a in ev["agent"]["attempts"]:
             L.append(f"- {a['explanation']} (accepted {len(a['accepted'])}, rejected {len(a['rejected'])}, injection signals {a['injection_signals']})")
     L += ["", "### Diff", "", "```diff", ev.get("diff", "").strip(), "```", "",
-          "_Opened by the orchestrator after human approval. Sandbox had no cloud or git credentials._"]
+          "_Opened by Arachne at a person's request. Review before merging. Sandbox had no cloud or git credentials._"]
     return "\n".join(L)
 
 

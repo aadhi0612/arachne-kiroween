@@ -226,8 +226,7 @@ job (<code>created: false</code>) and never reserves twice.</p>
  "text":"{\"error\": \"quota_exhausted\", \"resets_at\": \"2026-12-01T00:00:00+00:00\", \"options\": [\"upgrade\", \"request_more\", \"wait\"]}"}]}}</code></pre>
 
 <h2 id="pr_open">pr_open <span class="pill metered">1 PR = 1 use</span><a class="anchor" href="#pr_open" aria-label="Link to this section">#</a></h2>
-<p>Opens the pull request for a job that is <code>verified</code> <strong>and</strong> whose <code>open_pr</code> approval a person
-approved in the web app. Pushes a <code>remediation/…</code> branch with exactly the reviewed files and opens the PR with the evidence
+<p>Opens the pull request for a job that is <code>verified</code>. Review and merge happen on your git platform. Pushes a <code>remediation/…</code> branch with exactly the reviewed files and opens the PR with the evidence
 bundle as its body. This is when the reserved use is consumed. Calling it again for the same job returns the existing PR
 (<code>created: false</code>) and counts nothing.</p>
 <table><thead><tr><th>Argument</th><th>Type</th><th></th></tr></thead><tbody>
@@ -237,8 +236,8 @@ bundle as its body. This is when the reserved use is consumed. Calling it again 
  "params":{"name":"pr_open","arguments":{"job_id":"aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee"}}}</code></pre>
 <pre><code class="lang-json">{"url":"https://github.com/aadhi0612/arachne-demo/pull/1","number":1,"created":true,
  "usage":{"allowance":3,"consumed":1,"reserved":0,"remaining":2,"resets_at":"2026-12-01T00:00:00+00:00","plan":"hatchling"}}</code></pre>
-<p>Without an approval it refuses:</p>
-<pre><code class="lang-json">{"error":"not_approved","detail":"open_pr requires an approved human decision"}</code></pre>
+<p>If the fix was rejected it refuses:</p>
+<pre><code class="lang-json">{"error":"not_approved","detail":"this fix was rejected or cannot open a pull request"}</code></pre>
 
 <h2 id="errors">Errors<a class="anchor" href="#errors" aria-label="Link to this section">#</a></h2>
 <p>Tool-level problems come back as a normal JSON-RPC result with <code>isError: true</code> and a JSON body
@@ -249,7 +248,7 @@ bundle as its body. This is when the reserved use is consumed. Calling it again 
     <tr><td><code>invalid_argument</code></td><td>Missing required field, unknown field, wrong type or size, bad cursor. <code>detail</code> says which.</td></tr>
     <tr><td><code>not_found</code></td><td>No such project, job, advisory or package, <em>including</em> anything that belongs to another organisation (Arachne never says whether it exists elsewhere).</td></tr>
     <tr><td><code>quota_exhausted</code> / <code>payments_not_enabled</code></td><td>Allowance used up; carries <code>resets_at</code> and <code>options</code>.</td></tr>
-    <tr><td><code>not_approved</code></td><td><code>pr_open</code> on a job that is not verified or not approved.</td></tr>
+    <tr><td><code>not_approved</code></td><td><code>pr_open</code> on a job that is not verified, or was rejected.</td></tr>
     <tr><td><code>rate_limited</code></td><td>Per-person or action limit; carries <code>retry_after_seconds</code>.</td></tr>
     <tr><td><code>org_frozen</code>, <code>not_a_member</code>, <code>account_required</code></td><td>The organisation is frozen, you are not a member, or the action needs a person account.</td></tr>
     <tr><td><code>busy</code></td><td>Storage contention; retry after <code>retry_after_seconds</code>.</td></tr>

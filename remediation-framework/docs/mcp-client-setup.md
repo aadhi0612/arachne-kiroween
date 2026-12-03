@@ -94,7 +94,7 @@ or `pr_open` even with those scopes. Clients that do OAuth discovery can read
 | `propose_version {project_id, package}` | repos.read | free |
 | `job_status {job_id}` | repos.read | free |
 | `fix_submit {project_id, idempotency_key (8-128 chars)}` | fix.submit | reserves 1 use |
-| `pr_open {job_id}` | pr.open | 1 PR = 1 use (needs a verified job and a human approval in the web app) |
+| `pr_open {job_id}` | pr.open | 1 PR = 1 use (needs a verified job; review and merge on the git platform) |
 
 The free plan includes 3 uses a month. A fix job that does not end in a PR gives its use back. When the allowance is
 used up, `fix_submit` returns a tool error with the same body as the web app's `402`:

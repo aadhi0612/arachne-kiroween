@@ -74,7 +74,7 @@
   <li>The containers can reach only the package registries on the proxy's allowlist (exact host match: npm, PyPI, Maven Central, crates.io, RubyGems, NuGet, Packagist, the Go proxy, GitHub for git dependencies, Meteor). The proxy refuses link-local, loopback and other reserved addresses whatever a name resolves to, which blocks the cloud metadata and container-credential endpoints.</li>
   <li>The result is written back through the same storage ports, and the job runs only while it still holds the dispatcher's lease, so a late duplicate build does nothing.</li>
 </ol>
-<p>Pushing the branch and opening the PR happen later, in the API, only for an approved verified job, and only with the
+<p>Pushing the branch and opening the PR happen later, in the API, only for a verified job that a person asked to open, and only with the
 reviewed file map.</p>
 
 <h2 id="what-is-stored">What is stored<a class="anchor" href="#what-is-stored" aria-label="Link to this section">#</a></h2>

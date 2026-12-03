@@ -38,7 +38,7 @@ Arachne is a proof-based vulnerability remediation platform. Where most security
 2. The patcher updates the manifest and regenerates the lockfile.
 3. Five validation gates run in a sandboxed environment: reinstall from scratch, independent rescan of installed inventory, build, test delta (with generated smoke tests), and policy check.
 4. If a gate fails, an LLM fixer agent proposes targeted edits — with no tools and hard output guards — and the gates retry.
-5. After passing gates, the pipeline constructs an evidence bundle and opens a PR after human approval.
+5. After passing gates, the pipeline constructs an evidence bundle and opens a PR when a person clicks Open PR; review and merge happen on the git platform.
 
 The PR body contains: which advisory was fixed, why this version was chosen, each gate result with a log excerpt, the test delta, the diff, generated smoke tests, and a confidence label (high / medium / low).
 
@@ -187,7 +187,7 @@ python3 -m http.server 8099
 ## Trying the live deployment (for judges)
 
 - Site: https://kiroween.withaadhi.com — sign in at `/app` (Cognito) or with GitHub, GitLab or Bitbucket to connect a repository, public or private.
-- Flow: connect repo → scan → start a fix → review the evidence → approve → open the PR. A major-version bump stops at `needs_approval` until a human approves it.
+- Flow: connect repo → scan → start a fix → review the evidence → open the PR → review and merge it on the git platform. A major-version bump stops at `needs_approval` until a human approves it.
 - A repo whose own tests already fail is reported `unverifiable`, not `verified`: the fix passed the install, rescan, build and policy gates, but cannot be proven safe.
 - MCP endpoint: `https://kiroween.withaadhi.com/mcp` (discovery at `/.well-known/oauth-protected-resource/mcp`).
 - Infrastructure: `infra/kiroween` (Terraform; `deploy.sh` redeploys the UI). The stack runs until the judging period ends.

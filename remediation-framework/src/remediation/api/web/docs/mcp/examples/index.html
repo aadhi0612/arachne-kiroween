@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Examples · Arachne docs</title>
-<meta name="description" content="Copy-paste prompts for your AI assistant and the Arachne tool calls they turn into, from a morning advisory check to an approved pull request.">
+<meta name="description" content="Copy-paste prompts for your AI assistant and the Arachne tool calls they turn into, from a morning advisory check to a pull request.">
 <meta name="color-scheme" content="light dark">
 <meta name="theme-color" content="#f4fbfb">
 <script id="theme-init">(function(){var d=document.documentElement,K='arachne-theme',E='arachne-themechange',m=window.matchMedia?window.matchMedia('(prefers-color-scheme: dark)'):null;function g(k){try{return localStorage.getItem(k)}catch(e){return null}}function s(k,v){try{localStorage.setItem(k,v)}catch(e){}}function ok(v){return v==='light'||v==='dark'}var t=g(K);if(!ok(t)){t=g('arachne-docs-theme');if(ok(t))s(K,t);else t=null}if(t)d.setAttribute('data-theme',t);function dark(){var a=d.getAttribute('data-theme');return a?a==='dark':!!(m&&m.matches)}function paint(){var on=dark(),i,b=document.querySelectorAll('[data-theme-toggle]'),c=document.querySelector('meta[name=theme-color]');d.setAttribute('data-scheme',on?'dark':'light');for(i=0;i<b.length;i++)b[i].setAttribute('aria-pressed',on?'true':'false');if(c)c.setAttribute('content',on?'#0a1819':'#eef7f6')}function apply(v,save){if(ok(v))d.setAttribute('data-theme',v);else d.removeAttribute('data-theme');if(save&&ok(v))s(K,v);paint();try{window.dispatchEvent(new CustomEvent(E,{detail:{theme:dark()?'dark':'light'}}))}catch(e){}}window.arachneTheme={isDark:dark,set:function(v){apply(v,true)},toggle:function(){apply(dark()?'light':'dark',true)}};if(m){var f=function(){if(!d.getAttribute('data-theme'))apply(null)};if(m.addEventListener)m.addEventListener('change',f);else if(m.addListener)m.addListener(f)}window.addEventListener('storage',function(e){if(e.key===K&&ok(e.newValue))apply(e.newValue)});document.addEventListener('click',function(e){var x=e.target&&e.target.closest?e.target.closest('[data-theme-toggle]'):null;if(x){e.preventDefault();window.arachneTheme.toggle()}});document.addEventListener('DOMContentLoaded',paint);paint()})();</script>
@@ -56,7 +56,7 @@
 <main class="content" id="content">
 <p class="eyebrow">MCP server</p>
 <h1>Examples</h1>
-<p class="lede">Copy-paste prompts for your AI assistant and the Arachne tool calls they turn into, from a morning advisory check to an approved pull request.</p>
+<p class="lede">Copy-paste prompts for your AI assistant and the Arachne tool calls they turn into, from a morning advisory check to a pull request.</p>
 <p>Once Arachne is connected, talk to your assistant normally. These prompts work in any client; the tool calls listed
 are what a capable model typically makes. Your model decides the exact sequence, and your client may ask you to allow each
 call (allow the read tools freely; look closely before allowing <code>fix_submit</code> and <code>pr_open</code>).</p>
@@ -77,11 +77,11 @@ call (allow the read tools freely; look closely before allowing <code>fix_submit
   <li><code>propose_version</code> <code>{"project_id": "…", "package": "requests"}</code> → <code>2.31.0</code>, not a major bump.</li>
   <li><code>fix_submit</code> <code>{"project_id": "…", "idempotency_key": "fix-requests-…"}</code> → <code>job_id</code>, one use reserved.</li>
   <li><code>job_status</code> repeatedly until <code>status</code> is <code>done</code>; then it reports the outcome, confidence, chosen versions and the five gates.</li>
-  <li>The model stops and tells you to approve the PR in the web app (it cannot approve), then calls <code>pr_open</code> when you say so.</li>
+  <li>The model shows you the evidence and calls <code>pr_open</code> when you say so; you review and merge on your git platform.</li>
 </ol>
 <div class="callout tip"><p class="callout-title">Tip</p>
 <p>The diff itself is in the web app's job page. Ask the model for the job id and open
-<a href="/app">the app</a> to read the diff and click <strong>Approve PR</strong>.</p></div>
+<a href="/app">the app</a> to read the diff first.</p></div>
 
 <h2 id="cve-lookup">Am I exposed to this CVE?<a class="anchor" href="#cve-lookup" aria-label="Link to this section">#</a></h2>
 <pre><code class="lang-text">Is CVE-2023-32681 in any of my projects? If so, what version should I move to?</code></pre>

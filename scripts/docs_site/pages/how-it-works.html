@@ -16,7 +16,7 @@ flowchart TB
   GW --> API["API + MCP Lambda"]
   API --> IDS["Cognito, Secrets Manager"]
   API --> DDB[("DynamoDB: accounts, projects, findings, jobs, ledger, audit")]
-  API -- "PR, approved only" --> GH["GitHub"]
+  API -- "PR, verified only" --> GH["GitHub"]
   EB["Worker Lambda, EventBridge every minute"] -- "claim job" --> DDB
   EB -- "StartBuild" --> RUN
   subgraph CB["CodeBuild fix-job build"]
@@ -44,7 +44,7 @@ flowchart TB
 <h2 id="scan-to-pr">From scan to pull request</h2>
 <p>A scan is synchronous: the API clones the repository, reads its manifests and matches every declared dependency
 against the advisory database. A fix is asynchronous: submitting it reserves a use and queues a job; the worker hands
-the job to CodeBuild; the build writes the result back; a human approves; only then does the API push and open the PR.</p>
+the job to CodeBuild; the build writes the result back; when a person asks for it, the API pushes and opens the PR.</p>
 <div class="diagram wide"><pre class="mermaid">
 sequenceDiagram
   autonumber
@@ -69,9 +69,8 @@ sequenceDiagram
   Note over CB: Resolve, patch, run 5 gates in the sandbox
   CB->>DB: Complete with outcome, approval pending
   You->>API: Read plan, gates, diff
-  You->>API: Approve PR
   You->>API: Open PR / pr_open
-  API->>DB: check verified + approved
+  API->>DB: check verified, record who asked
   API->>GH: Push branch, open PR with evidence
   API->>DB: Consume the reserved use
   API-->>You: PR URL
@@ -108,7 +107,7 @@ stateDiagram-v2
     pending --> approved
     pending --> rejected
   }
-  approval --> pr_opened: open_pr approved, PR opened (use consumed)
+  approval --> pr_opened: Open PR clicked (use consumed)
   approval --> rerun: major bump approved, new job queued (use moves over)
   approval --> released: rejected (use returned)
   rerun --> [*]
@@ -117,7 +116,7 @@ stateDiagram-v2
   dead --> [*]
 </pre></div>
 <ul>
-  <li><strong>verified</strong>: every gate passed. An <code>open_pr</code> approval is created and waits for a person.</li>
+  <li><strong>verified</strong>: every gate passed. You can open its pull request; review and merge happen on your git platform.</li>
   <li><strong>needs_approval</strong>: the safe version is a major-version bump. Nothing was patched; a <code>major_bump</code> approval waits. Approving it queues a re-run that may take the major, and the held use moves to the re-run.</li>
   <li><strong>failed</strong> (a gate failed, errored or was skipped), <strong>unverifiable</strong> (the baseline tests were red or absent), <strong>no_fix_available</strong>, <strong>nothing_to_fix</strong>: no PR is possible and the use is returned.</li>
   <li><strong>dead</strong>: the job could not be run after 3 attempts (infrastructure failure, not a verdict on your code). The use is returned.</li>
@@ -201,7 +200,7 @@ flowchart TB
     TC["Toolchain containers: install, build, tests"]
   end
   TC -- "through the proxy" --> NET["Allowlisted package registries"]
-  APIZ -- "reviewed file map, approved only" --> GHX["GitHub pull request"]
+  APIZ -- "verified file map only" --> GHX["GitHub pull request"]
 </pre></div>
 <ul>
   <li><strong>No token passthrough.</strong> Your bearer token authenticates you to Arachne and nothing else. Calls to GitHub use Arachne's own credentials, limited in code to an allowlisted repository and branch prefix.</li>

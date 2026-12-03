@@ -42,7 +42,7 @@ claim()           → status = "running", locked_until = now + lease
 
 Approval kinds:
   POST /api/approvals/{jid}/major_bump   → unblocks major-version bump in resolver
-  POST /api/approvals/{jid}/open_pr      → triggers svc.open_pr()
+  POST /api/jobs/{jid}/open-pr           → triggers svc.open_pr() (verified jobs only)
 ```
 
 **Backoff formula** (`queue.py`): `min(600, 5 × 2^(attempt-1))` seconds. Max attempts: configurable, default 3. After max: `status = "dead"`.

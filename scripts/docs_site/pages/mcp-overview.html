@@ -19,7 +19,7 @@ deterministic version proposals, and the metered fix and PR actions with all the
 <ul>
   <li>You choose the model, and its costs and data terms are between you and your model provider.</li>
   <li>Arachne's answers are deterministic data (advisory records, findings, gate results), never generated prose, so they are the same whichever model asks.</li>
-  <li>Actions that cost a use or touch GitHub (<code>fix_submit</code>, <code>pr_open</code>) go through exactly the same checks as the web app, and a PR still needs a person's approval in the web app.</li>
+  <li>Actions that cost a use or touch GitHub (<code>fix_submit</code>, <code>pr_open</code>) go through exactly the same checks as the web app, and you review and merge every PR on your git platform.</li>
 </ul>
 
 <div class="diagram wide"><pre class="mermaid">
@@ -35,7 +35,7 @@ flowchart TB
     CHK --> T1["read tools: advisories, repos_affected, propose_version, scan_report, job_status"]
     CHK --> T2["metered tools: fix_submit, pr_open"]
     T1 --> D[("advisory DB and your projects")]
-    T2 --> Q["fix job queue; PR only after approval"]
+    T2 --> Q["fix job queue; PR only for verified fixes"]
   end
 </pre></div>
 <p class="caption">The model never talks to Arachne directly; the client sends tool calls on its behalf with your token.</p>
@@ -45,7 +45,7 @@ flowchart TB
   <div class="card"><b>Watch new advisories</b><span><code>advisories_latest</code> pages through the newest records; <code>advisories_search</code> looks up a CVE/GHSA or a package and version.</span></div>
   <div class="card"><b>Check your repos</b><span><code>repos_affected</code> scans your organisation's connected projects; <code>advisory_explain</code> adds impact, fix guidance and your findings.</span></div>
   <div class="card"><b>Plan a fix</b><span><code>propose_version</code> gives the lowest safe version with every rejected candidate and why.</span></div>
-  <div class="card"><b>Fix and ship</b><span><code>fix_submit</code> queues a sandboxed fix, <code>job_status</code> shows the gates, <code>pr_open</code> opens the approved PR.</span></div>
+  <div class="card"><b>Fix and ship</b><span><code>fix_submit</code> queues a sandboxed fix, <code>job_status</code> shows the gates, <code>pr_open</code> opens the PR.</span></div>
 </div>
 
 <h2 id="protocol-support">Protocol support</h2>

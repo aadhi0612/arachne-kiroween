@@ -129,7 +129,7 @@ was written down first, the user-facing <a href="/docs/mcp/tools/">tools referen
     <tr><td><code>advisories_latest</code>, <code>advisories_search</code>, <code>advisory_explain</code></td><td>Read the live advisory data, including EPSS and KEV.</td></tr>
     <tr><td><code>repos_affected</code></td><td>Which connected repositories have an advisory in their installed tree.</td></tr>
     <tr><td><code>propose_version</code></td><td>The lowest safe version the resolver would pick.</td></tr>
-    <tr><td><code>fix_submit</code>, <code>job_status</code>, <code>pr_open</code></td><td>Start a fix job, follow its gates, open the pull request. Submitting and opening need the approval scope, and a human still approves in the app.</td></tr>
+    <tr><td><code>fix_submit</code>, <code>job_status</code>, <code>pr_open</code></td><td>Start a fix job, follow its gates, open the pull request. Submitting and opening need the approval scope, and a human reviews and merges on the git platform.</td></tr>
   </tbody>
 </table>
 <p>In practice an assistant can answer "is my Flask version vulnerable?" with a specific safe version, then queue the fix, without

@@ -177,10 +177,9 @@ probability of exploitation in the next 30 days).</p></div>
 <code>failed</code> or <code>unverifiable</code> instead, nothing can be opened and your use has already been returned.
 <a href="/docs/how-it-works/#gates">What each gate checks</a>.</p>
 
-<h2 id="approve">6. Approve, then open the PR</h2>
+<h2 id="approve">6. Open the PR</h2>
 <ol class="steps">
-  <li><strong>Approve PR</strong>Records your decision on the job's <code>open_pr</code> approval. (Reject instead and the reserved use goes back.)</li>
-  <li><strong>Open PR</strong>Arachne re-checks that the job is <code>verified</code> and approved, pushes a branch named <code>remediation/&lt;job-id-prefix&gt;-&lt;project&gt;</code> with exactly the reviewed files, and opens the pull request. The PR body is the evidence bundle: plan, gate results and confidence.</li>
+  <li><strong>Open PR</strong>Arachne re-checks that the job is <code>verified</code>, pushes a branch named <code>remediation/&lt;job-id-prefix&gt;-&lt;project&gt;</code> with exactly the reviewed files, and opens the pull request. The PR body is the evidence bundle: plan, gate results and confidence.</li>
   <li><strong>Done</strong>A "Pull request opened" card links to the PR, and the meter now reads <em>1 of 3 used</em>. Review and merge it on GitHub as you would any PR.</li>
 </ol>
 <div class="callout warning"><p class="callout-title">Warning</p>
@@ -248,6 +247,6 @@ Arachne's own credentials, refuses a name that is taken without creating anythin
 and <code>POST /v1/scaffold/zip</code> for the archive. Up to 50 packages; names are validated strictly for each ecosystem.</p>
 
 <h2 id="from-your-assistant">Do the same from your AI assistant</h2>
-<p>Everything above except the approval can be driven over MCP: <code>repos_affected</code> scans,
-<code>fix_submit</code> queues the job, <code>job_status</code> shows the gates, and <code>pr_open</code> opens the PR once you have
-approved it in the web app. Start with <a href="/docs/mcp/install/">Install &amp; connect</a>.</p>
+<p>All of this can be driven over MCP: <code>repos_affected</code> scans,
+<code>fix_submit</code> queues the job, <code>job_status</code> shows the gates, and <code>pr_open</code> opens the PR.
+You review and merge it on your git platform. Start with <a href="/docs/mcp/install/">Install &amp; connect</a>.</p>

@@ -77,7 +77,7 @@ advisory detected
        ↓
   (if gates fail) fixer agent → EditGate → retry
        ↓
-  evidence bundle → PR (after human approval)
+  evidence bundle → Open PR → review and merge on your git platform
 ```
 
 **Outcomes**: `verified` · `failed` · `unverifiable` · `needs_approval` · `no_fix_available` · `nothing_to_fix`

@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="theme-color" content="#eef7f6">
 <meta name="color-scheme" content="light dark">
-<meta name="arachne-version" content="30ea1830ab">
+<meta name="arachne-version" content="90f31e7d38">
 <title>Arachne — Work mode</title>
 <script id="theme-init">(function(){var d=document.documentElement,K='arachne-theme',E='arachne-themechange',m=window.matchMedia?window.matchMedia('(prefers-color-scheme: dark)'):null;function g(k){try{return localStorage.getItem(k)}catch(e){return null}}function s(k,v){try{localStorage.setItem(k,v)}catch(e){}}function ok(v){return v==='light'||v==='dark'}var t=g(K);if(!ok(t)){t=g('arachne-docs-theme');if(ok(t))s(K,t);else t=null}if(t)d.setAttribute('data-theme',t);function dark(){var a=d.getAttribute('data-theme');return a?a==='dark':!!(m&&m.matches)}function paint(){var on=dark(),i,b=document.querySelectorAll('[data-theme-toggle]'),c=document.querySelector('meta[name=theme-color]');d.setAttribute('data-scheme',on?'dark':'light');for(i=0;i<b.length;i++)b[i].setAttribute('aria-pressed',on?'true':'false');if(c)c.setAttribute('content',on?'#0a1819':'#eef7f6')}function apply(v,save){if(ok(v))d.setAttribute('data-theme',v);else d.removeAttribute('data-theme');if(save&&ok(v))s(K,v);paint();try{window.dispatchEvent(new CustomEvent(E,{detail:{theme:dark()?'dark':'light'}}))}catch(e){}}window.arachneTheme={isDark:dark,set:function(v){apply(v,true)},toggle:function(){apply(dark()?'light':'dark',true)}};if(m){var f=function(){if(!d.getAttribute('data-theme'))apply(null)};if(m.addEventListener)m.addEventListener('change',f);else if(m.addListener)m.addListener(f)}window.addEventListener('storage',function(e){if(e.key===K&&ok(e.newValue))apply(e.newValue)});document.addEventListener('click',function(e){var x=e.target&&e.target.closest?e.target.closest('[data-theme-toggle]'):null;if(x){e.preventDefault();window.arachneTheme.toggle()}});document.addEventListener('DOMContentLoaded',paint);paint()})();</script>
 <link rel="stylesheet" href="/static/app.css?v=3ecd0b91a4">
@@ -103,7 +103,7 @@ function humanError(e) {
     return "You don't have permission to do that.";
   }
   if (s === 404) return /approval/i.test(detail) ? 'Nothing is waiting for approval on this job any more.' : 'That item no longer exists.';
-  if (s === 409) return /approv/i.test(detail) ? 'Approve the pull request before opening it.' : 'That changed in the meantime. Refresh and try again.';
+  if (s === 409) return /approv/i.test(detail) ? 'This fix cannot open a pull request.' : 'That changed in the meantime. Refresh and try again.';
   if (s === 422) return 'Some details look wrong. Check the fields and try again.';
   if (s === 429) return 'Too many requests. Wait a moment and try again.';
   if (s === 503) return 'Arachne is busy right now. Try again in a moment.';
@@ -1467,7 +1467,7 @@ VIEWS.connect = async function renderConnect() {
           h('ol', { class: 'steps' },
             h('li', {}, h('span', {}, h('b', {}, 'Scan'), 'Arachne reads your lockfiles and matches them against advisories. Free.')),
             h('li', {}, h('span', {}, h('b', {}, 'Fix'), 'It picks the smallest safe upgrade and proves it with your tests in a sandbox.')),
-            h('li', {}, h('span', {}, h('b', {}, 'Approve'), 'Nothing is pushed until you approve. With a token Arachne opens the PR; without one, download the verified patch.')))))),
+            h('li', {}, h('span', {}, h('b', {}, 'Open PR'), 'Nothing is pushed until you click Open PR. Review and merge it on your git platform; if a PR cannot be opened, download the verified patch.')))))),
     newProjectPanel(),
   ];
 };
@@ -1618,9 +1618,7 @@ VIEWS.job = async function renderJob(jobId) {
   const patchNote = h('div', { class: 'patchnote', hidden: true, role: 'status' });
   if (r.outcome === 'verified' && !prCache[jobId])
     actions.push(
-      actBtn('Approve PR', 'primary', () => decide(jobId, 'open_pr', true)),
-      actBtn('Reject', 'danger', () => decide(jobId, 'open_pr', false)),
-      actBtn('Open PR', '', () => openPr(jobId, patchNote)));
+      actBtn('Open PR', 'primary', () => openPr(jobId, patchNote)));
   // a verified fix is never stuck: whatever the PR situation (no token, Any Git, provider error), export it
   if (r.outcome === 'verified')
     actions.push(h('a', { class: 'btn', href: `/api/jobs/${encodeURIComponent(jobId)}/patch`, download: `arachne-${shortId(jobId)}.patch` }, 'Download patch'));

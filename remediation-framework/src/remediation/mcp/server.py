@@ -102,7 +102,7 @@ TOOLS = {
                                         "path": {"type": "string", "maxLength": 200}},
                                      ["project_id", "idempotency_key"])},
     "pr_open": {"scope": PR_OPEN, "role": "pr:open", "readOnly": False, "action": True,
-                "description": "METERED (1 PR = 1 use). Open the PR for a VERIFIED job. Fails unless a human approved it in the Workbench.",
+                "description": "METERED (1 PR = 1 use). Open the PR for a VERIFIED job. Review and merge happen on the git platform; Arachne never merges.",
                 "schema": _schema({"job_id": _S}, ["job_id"])},
 }
 

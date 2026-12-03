@@ -77,7 +77,7 @@ API POST /api/jobs  →  queue.enqueue()  →  worker.claim()  →  pipeline.run
   8. GATES          — gate_rescan + gate_tests + gate_policy (all results collected)
   9. OUTCOME        — verified / failed / unverifiable / needs_approval / no_fix_available / nothing_to_fix
  10. EVIDENCE       — diff + gate results + smoke tests + confidence label
- 11. PR             — svc.open_pr() after human approval (POST /api/approvals/{jid}/open_pr)
+ 11. PR             — svc.open_pr() on request (POST /api/jobs/{jid}/open-pr); review and merge on the git platform
 ```
 
 ---
