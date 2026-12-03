@@ -27,7 +27,7 @@ locals {
   # Route prefixes served by the Lambda (api/app.py, auth/usage/billing/token routers, MCP). "/app" is the signed-in
   # shell: served by FastAPI so its session gate (redirect to /auth/login) applies. "/metrics" is deliberately NOT
   # routed (internal Prometheus text; it falls through to Amplify -> 404).
-  api_paths = ["/api/*", "/auth/*", "/v1/*", "/webhooks/*", "/mcp", "/mcp/*", "/.well-known/*", "/app", "/healthz",
+  api_paths = ["/api/*", "/auth/*", "/v1/*", "/webhooks/*", "/.well-known/*", "/app", "/healthz",
   "/readyz"]
 }
 
@@ -111,6 +111,22 @@ resource "aws_cloudfront_distribution" "site" {
     }
   }
 
+  origin {
+    origin_id   = "mcp-function-url"
+    domain_name = trimsuffix(trimprefix(aws_lambda_function_url.mcp.function_url, "https://"), "/")
+    custom_origin_config {
+      http_port              = 80
+      https_port             = 443
+      origin_protocol_policy = "https-only"
+      origin_ssl_protocols   = ["TLSv1.2"]
+      origin_read_timeout    = 120
+    }
+    custom_header {
+      name  = "x-origin-verify"
+      value = random_password.origin_verify.result
+    }
+  }
+
   default_cache_behavior {
     target_origin_id       = local.amplify_origin_id
     viewer_protocol_policy = "redirect-to-https"
@@ -130,6 +146,24 @@ resource "aws_cloudfront_distribution" "site" {
       cached_methods           = ["GET", "HEAD"]
       cache_policy_id          = data.aws_cloudfront_cache_policy.disabled.id
       origin_request_policy_id = data.aws_cloudfront_origin_request_policy.all_viewer.id
+      compress                 = true
+      function_association {
+        event_type   = "viewer-request"
+        function_arn = aws_cloudfront_function.viewer_ip.arn
+      }
+    }
+  }
+
+  dynamic "ordered_cache_behavior" {
+    for_each = ["/mcp", "/mcp/*"]
+    content {
+      path_pattern             = ordered_cache_behavior.value
+      target_origin_id         = "mcp-function-url"
+      viewer_protocol_policy   = "redirect-to-https"
+      allowed_methods          = ["GET", "HEAD", "OPTIONS", "PUT", "POST", "PATCH", "DELETE"]
+      cached_methods           = ["GET", "HEAD"]
+      cache_policy_id          = data.aws_cloudfront_cache_policy.disabled.id
+      origin_request_policy_id = data.aws_cloudfront_origin_request_policy.all_viewer_except_host.id
       compress                 = true
       function_association {
         event_type   = "viewer-request"
