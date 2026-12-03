@@ -1,0 +1,16 @@
+{
+  "mcpServers": {
+    "arachne": {
+      "url": "https://kiroween.withaadhi.com/mcp",
+      "headers": {
+        "Authorization": "Bearer ${ARACHNE_TOKEN}"
+      },
+      "timeout": 120000,
+      "autoApprove": [
+        "advisories_latest",
+        "advisories_search",
+        "advisory_explain"
+      ]
+    }
+  }
+}

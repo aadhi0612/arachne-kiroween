@@ -233,7 +233,7 @@ def test_fix_submit_reserves_and_quota_exhausted_matches_the_web_402(w):
     assert acts.count("mcp.call") == 5
 
 
-def test_pr_open_needs_approval_then_consumes_exactly_one_use(w):
+def test_pr_open_on_a_verified_job_consumes_exactly_one_use(w):
     a = person(w)
     pid = project(a)
     h = tok(w, a)
@@ -242,10 +242,7 @@ def test_pr_open_needs_approval_then_consumes_exactly_one_use(w):
     st = ok(w, h, "job_status", job_id=jid)
     assert st["status"] == "done" and st["outcome"] == "verified" and st["approvals"] == {"open_pr": "pending"}
     assert st["versions"] and st["gates"] and all({"name", "status"} == set(g) for g in st["gates"])
-    is_err, body = call(w, h, "pr_open", job_id=jid)
-    assert is_err and body["error"] == "not_approved"
     assert usage(w, a.aid).consumed == 0
-    w.svc.decide(a.tenant, jid, "open_pr", True, "human@example.com")
     pr1 = ok(w, h, "pr_open", job_id=jid)
     pr2 = ok(w, h, "pr_open", job_id=jid)
     assert pr1["url"] == pr2["url"] and pr1["usage"]["consumed"] == 1 and pr2["usage"]["consumed"] == 1
@@ -395,3 +392,11 @@ def test_idempotency_hit_does_not_bypass_authorisation(w, monkeypatch):
     monkeypatch.setattr("remediation.store.postgres.PgAccountRepo.is_frozen", lambda self, t: True)  # Entitlements' port
     is_err, body = call(w, h, "fix_submit", project_id=pid, idempotency_key=key)
     assert is_err and body == {"error": "org_frozen"}         # refused, the existing job id is not disclosed
+
+
+def test_propose_version_names_a_repository_that_cannot_be_cloned_instead_of_internal_error(w, monkeypatch):
+    a = person(w); pid = project(a); h = tok(w, a, READ)
+    def boom(*args, **kw): raise RuntimeError("clone failed: fatal: repository not found (secret detail)")
+    monkeypatch.setattr(w.svc, "propose_version", boom)
+    is_err, body = call(w, h, "propose_version", project_id=pid, package="acme-yamlish")
+    assert body["error"] == "scan_failed" and "secret detail" not in json.dumps(body)

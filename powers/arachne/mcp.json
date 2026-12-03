@@ -1,0 +1,12 @@
+{
+  "$schema": "https://agent-plugins.org/schemas/1.0.0/mcp.schema.json",
+  "mcpServers": {
+    "arachne": {
+      "type": "streamable-http",
+      "url": "https://kiroween.withaadhi.com/mcp",
+      "headers": {
+        "Authorization": "Bearer ${ARACHNE_TOKEN}"
+      }
+    }
+  }
+}

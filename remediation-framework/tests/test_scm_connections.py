@@ -268,8 +268,6 @@ def test_public_connection_clones_anonymously_and_exports_a_git_apply_patch(wc, 
     clone = [x for x in calls if x[0] == "git" and "clone" in x[1]][0]
     assert clone[1][-2] == f"https://gitlab.com/{c['repo_id']}.git" and "http.followRedirects=false" in clone[1]
     assert not any("authorization" in str(x).lower() or TOKEN in str(x) for x in calls)
-    assert a.c.post(f"/api/jobs/{jid}/open-pr").status_code in (403, 409)        # not approved yet
-    assert a.c.post(f"/api/approvals/{jid}/open_pr", json={"approve": True}).status_code == 200
     r = a.c.post(f"/api/jobs/{jid}/open-pr")
     assert r.status_code == 409 and r.json()["error"] == "pr_unavailable" and "patch" in r.json()["detail"]
     p = a.c.get(f"/api/jobs/{jid}/patch")

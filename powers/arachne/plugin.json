@@ -1,0 +1,23 @@
+{
+  "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
+  "name": "arachne",
+  "version": "1.0.0",
+  "description": "Find vulnerable dependencies, prove the upgrade through five gates, and open a pull request, from inside Kiro.",
+  "author": {
+    "name": "Arachne"
+  },
+  "homepage": "https://kiroween.withaadhi.com/docs/",
+  "repository": "https://github.com/aadhi0612/arachne-kiroween",
+  "license": "Apache-2.0",
+  "keywords": [
+    "vulnerability",
+    "vulnerabilities",
+    "dependency",
+    "dependencies",
+    "CVE",
+    "GHSA",
+    "security upgrade",
+    "remediation",
+    "arachne"
+  ]
+}

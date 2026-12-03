@@ -185,3 +185,8 @@ figcaption,.caption{font-size:13px;color:var(--mid);margin:0 0 1.4em}
   pre{font-size:12px}
 }
 @media (prefers-reduced-motion:reduce){.sidebar{transition:none}}
+
+/* cross-fade between docs pages instead of a blank flash (browsers without support just navigate) */
+@view-transition { navigation: auto; }
+::view-transition-old(root), ::view-transition-new(root) { animation-duration: .16s; }
+@media (prefers-reduced-motion: reduce) { @view-transition { navigation: none; } }

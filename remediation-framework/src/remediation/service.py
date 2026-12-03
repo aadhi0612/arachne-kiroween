@@ -783,7 +783,7 @@ class Service:
     def approvals(self, tenant, status="pending"):
         return self._tenant(tenant).approvals.list(str(tenant), status)
 
-    # ---- open_pr: only the orchestrator pushes, only the reviewed diff, only after approval
+    # ---- open_pr: only the orchestrator pushes, only the verified diff, only when a person with pr:open asks for it
     def open_pr(self, tenant, job_id, actor, account_id=None):
         self.require(account_id, "open_pr", tenant)
         tenant = str(tenant)
@@ -792,8 +792,16 @@ class Service:
         job_id = str(job["id"])
         ev = job["result"] or {}
         if ev.get("outcome") != "verified": raise NotApproved(f"job outcome is {ev.get('outcome')}; only verified fixes can open a PR")
-        appr = self._tenant(tenant).approvals.get(tenant, job_id, "open_pr")
-        if (appr or {}).get("status") != "approved": raise NotApproved("open_pr requires an approved human decision")
+        # Review and approval of the change happen on the git host; asking for the PR is the person's decision here,
+        # recorded on the job's open_pr approval. A fix that was rejected stays rejected.
+        approvals = self._tenant(tenant).approvals
+        state = (approvals.get(tenant, job_id, "open_pr") or {}).get("status")
+        if state == "pending" and approvals.decide(tenant, job_id, "open_pr", "approved", actor, "opened a pull request"):
+            self.audit(tenant, actor, "approval.approved", job_id, {"kind": "open_pr", "note": "opened a pull request"})
+            state = "approved"
+        elif state == "pending":                       # decided by someone else in between
+            state = (approvals.get(tenant, job_id, "open_pr") or {}).get("status")
+        if state != "approved": raise NotApproved("this fix was rejected or cannot open a pull request")
         if is_prod() and self.job_account(job) is None:     # a PR is a use: prod never opens one nobody is billed for
             raise PermissionError("job has no account to bill; resubmit it with an account")
         proj = self._project(tenant, str(job["project_id"]))

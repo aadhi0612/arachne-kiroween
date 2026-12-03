@@ -33,13 +33,17 @@ class Resolution:
 
 
 def resolve(store: VulnStore, ecosystem: str, name: str, current: str, infos: list[VersionInfo],
-            policy: Policy, now: dt.datetime | None = None) -> Resolution:
+            policy: Policy, now: dt.datetime | None = None, exclude: frozenset[str] = frozenset(), require=None) -> Resolution:
+    """`exclude`: versions already tried and rejected for installability (the clean-room install could not build them);
+    they are skipped so the next acceptable version is chosen.
+    `require`: a specifier another package demands of this one (a companion pin): a version is then needed even when
+    the current one is not vulnerable, and only matching versions qualify."""
     now = now or dt.datetime.now(dt.timezone.utc)
     matches = store.lookup(ecosystem, name, current)
     res = Resolution(name, ecosystem, current, "not_vulnerable", advisories=[m.advisory.id for m in matches])
-    if not matches:
+    if not matches and require is None:
         return res
-    if all(m.fix_state.value == "no_fix_known" for m in matches):
+    if matches and all(m.fix_state.value == "no_fix_known" for m in matches):
         res.status, res.reason = "no_fix_known", "no advisory lists a fixed version"
         return res
     cands = []
@@ -47,6 +51,7 @@ def resolve(store: VulnStore, ecosystem: str, name: str, current: str, infos: li
         try:
             if V.is_prerelease(ecosystem, i.version) or i.yanked: continue
             if V.cmp(ecosystem, i.version, current) <= 0: continue
+            if require is not None and not require.contains(i.version, prereleases=True): continue
             cands.append(i)
         except ValueError:
             continue
@@ -56,6 +61,8 @@ def resolve(store: VulnStore, ecosystem: str, name: str, current: str, infos: li
     ordered = [c for c in cands if V.breaking_key(ecosystem, c.version) == cur_major] + \
               [c for c in cands if V.breaking_key(ecosystem, c.version) != cur_major]
     for c in ordered[: policy.max_versions_considered]:
+        if c.version in exclude:
+            res.rejected.append({"version": c.version, "why": "failed to install in the clean-room build"}); continue
         left = store.lookup(ecosystem, name, c.version)
         if left:
             res.rejected.append({"version": c.version, "why": "known vulnerable: " + ",".join(m.advisory.id for m in left)}); continue
@@ -67,7 +74,8 @@ def resolve(store: VulnStore, ecosystem: str, name: str, current: str, infos: li
         res.status, res.chosen = "fix_found", c.version
         res.major_bump = V.breaking_key(ecosystem, c.version) != cur_major
         return res
-    res.status, res.reason = "no_safe_candidate", "advisories have fixes but no registry version passed policy"
+    res.status, res.reason = "no_safe_candidate", ("no newer version satisfies the requirement and passes policy" if require is not None
+                                                   else "advisories have fixes but no registry version passed policy")
     return res
 
 

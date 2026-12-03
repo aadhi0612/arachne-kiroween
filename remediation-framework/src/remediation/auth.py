@@ -88,10 +88,10 @@ class TokenValidator:
                 aud = claims["aud"]
                 auds = aud if isinstance(aud, list) else [aud]
                 if self.audience not in auds: raise AuthError("token audience does not match this resource")
-            elif self.audience_scope in scopes:
-                scopes = scopes | self.audience_scope_grants
-            else:
-                raise AuthError("token has no audience and lacks the resource scope")
+            # the resource scope is the grant, with or without `aud`: a client that follows the MCP spec sends the
+            # `resource` parameter, so Cognito then adds `aud` (== this resource) to the access token as well
+            if self.audience_scope in scopes: scopes = scopes | self.audience_scope_grants
+            elif "aud" not in claims: raise AuthError("token has no audience and lacks the resource scope")
         tenant = claims.get(self.tenant_claim)
         if not tenant and self.require_tenant: raise AuthError("token has no tenant claim", 403, "insufficient_scope")
         account = claims.get(self.account_claim)

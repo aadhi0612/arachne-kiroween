@@ -25,8 +25,7 @@ up a new role immediately.</p>
   <li><strong>upgrade</strong>: payments are not enabled yet, so this is not available today.</li>
 </ul>
 <p>Uses held by jobs that end without a PR come back automatically. A reservation whose job never finished is released by
-the reaper within about an hour; a verified fix waiting for your approval holds its use for up to 7 days, so approve or
-reject waiting fixes to free it sooner.</p>
+the reaper within about an hour; a verified fix with no pull request yet holds its use for up to 7 days.</p>
 
 <h3 id="429-rate-limited">429 rate_limited</h3>
 <p>Per IP: 120 requests a minute. Per person (all your tokens together): 60 requests a minute. <code>fix_submit</code> plus
@@ -42,9 +41,8 @@ reject waiting fixes to free it sooner.</p>
 <p>The rest of a multi-project <code>repos_affected</code> call still succeeds; failed projects are listed under <code>errors</code>.</p>
 
 <h3 id="not-approved">not_approved</h3>
-<p><code>pr_open</code> needs a <code>verified</code> job <em>and</em> an approved <code>open_pr</code> decision. Open the job in
-<a href="/app">the app</a>, read the evidence, click <strong>Approve PR</strong>, then retry. Jobs that ended <code>failed</code>,
-<code>unverifiable</code> or <code>needs_approval</code> cannot open a PR.</p>
+<p><code>pr_open</code> needs a <code>verified</code> job. Jobs that ended <code>failed</code>,
+<code>unverifiable</code> or <code>needs_approval</code> cannot open a PR, and neither can a fix that was rejected.</p>
 
 <h3 id="data-stale">"Vulnerability data is stale" banner</h3>
 <p>The advisory sources have not synced within 48 hours (or never). Arachne keeps serving the last good data rather than
@@ -55,8 +53,9 @@ the built-in advisory set" means no feed has been published yet.</p>
 <h3 id="client-cannot-connect">My client can't connect</h3>
 <ol>
   <li>Run the <a href="/docs/mcp/install/#verify">curl checks</a>. If curl works, the problem is the client's config.</li>
-  <li>Make sure the URL is exactly <code>https://arachne.withaadhi.com/mcp</code> and the transport is HTTP / Streamable HTTP, not SSE or stdio.</li>
+  <li>Make sure the URL is exactly <code>https://kiroween.withaadhi.com/mcp</code> and the transport is HTTP / Streamable HTTP, not SSE or stdio.</li>
   <li>Arachne does not offer an SSE stream on <code>GET /mcp</code> (it answers <code>405</code>); clients should fall back to plain POST responses. A client that insists on SSE-only transport will not work.</li>
+  <li>Kiro or Kiro CLI shows no tools: run <code>kiro-cli mcp list</code> and <code>/mcp</code>, check that <code>ARACHNE_TOKEN</code> is set in the shell that started Kiro, and in the IDE approve it under <em>Mcp Approved Env Vars</em>.</li>
   <li>Claude Desktop without request headers: use the <code>mcp-remote</code> bridge (needs Node.js), and run the same <code>npx mcp-remote …</code> command in a terminal to see errors the app hides.</li>
   <li>Client tries to "sign in" and fails: it is attempting OAuth discovery. Configure the PAT header instead.</li>
 </ol>
@@ -106,8 +105,8 @@ sent to any language model: the fixer model is not enabled in production.</p>
 status. None of the tools return your source files.</p>
 
 <h3 id="faq-pr-without-me">Can Arachne open a PR without me?</h3>
-<p>No. Every PR needs a verified job and a person's approval in the web app; no MCP tool can approve. Writes are further
-limited to an allowlisted repository and to <code>remediation/…</code> branches, never the default branch.</p>
+<p>A PR is opened only for a verified job, when someone with permission clicks Open PR or their assistant calls <code>pr_open</code>
+with their token. Arachne never merges. Writes are also limited to an allowlisted repository and to <code>remediation/…</code> branches, never the default branch.</p>
 
 <h3 id="faq-delete">How do I remove my data?</h3>
 <p>Revoke your MCP tokens from the dashboard at any time. There is no self-service account deletion in the app yet; ask

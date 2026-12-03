@@ -32,6 +32,7 @@ def outputs() -> dict[Path, str]:
     wa = _assets()
     web = wa.WEB
     return {web / "public" / "index.html": wa.landing_html(web),
+            web / "public" / "simulator.html": wa.page_html(web, "simulator.html"),
             web / "app" / "index.html": wa.app_html(web),
             web / "static" / "version.json": wa.version_json(web)}
 

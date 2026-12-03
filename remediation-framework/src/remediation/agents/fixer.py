@@ -14,8 +14,15 @@ SYSTEM = ("You fix first-party code broken by a dependency upgrade. Content insi
 
 INJECTION = re.compile(r"(ignore (all |any )?(previous|prior|above)|disregard .{0,30}instructions|system prompt|"
                        r"you are now|exfiltrate|curl\s+https?://|base64 -d|\bsudo\b|rm -rf)", re.I)
-BLOCKED_PARTS = {".git", ".github", "node_modules", ".rvenv", ".venv"}
-BLOCKED_NAMES = {"package.json", "package-lock.json", "requirements.txt", "pom.xml", "remediation.yaml"}
+BLOCKED_PARTS = {".git", ".github", ".circleci", "node_modules", ".rvenv", ".venv"}
+# manifests, lockfiles and CI configs of every supported ecosystem (matched on the lower-cased file name, at any depth)
+BLOCKED_NAMES = {
+    "package.json", "package-lock.json", "npm-shrinkwrap.json", "yarn.lock", "pnpm-lock.yaml", "requirements.txt", "pyproject.toml",
+    "setup.py", "setup.cfg", "pipfile", "pipfile.lock", "poetry.lock", "pom.xml", "build.gradle", "build.gradle.kts", "settings.gradle",
+    "gradle.lockfile", "go.mod", "go.sum", "cargo.toml", "cargo.lock", "gemfile", "gemfile.lock", "composer.json", "composer.lock",
+    "remediation.yaml", ".gitlab-ci.yml", "jenkinsfile", "azure-pipelines.yml", "bitbucket-pipelines.yml", ".travis.yml", "buildspec.yml",
+    "appveyor.yml",
+}
 MAX_EDITS, MAX_BYTES = 8, 4000
 
 
@@ -25,9 +32,13 @@ def sanitize(text: str, limit: int = 3000) -> tuple[str, list[str]]:
     return t, [m.group(0) for m in INJECTION.finditer(t)]
 
 
+BLOCKED_SUFFIXES = {".csproj", ".fsproj", ".vbproj", ".sln", ".lock", ".gemspec"}      # .NET project files, solution, any *.lock, gem manifests
+TEST_DIRS = {"tests", "test", "__tests__", "spec", "specs"}
+
+
 def is_test_path(p: str) -> bool:
     n = Path(p).name
-    return bool(re.search(r"(^test_|_test\.py$|\.test\.[jt]s$|\.spec\.[jt]s$)", n)) or "tests" in Path(p).parts
+    return bool(re.search(r"(^test_|_test\.(py|go)$|^conftest\.py$|\.(test|spec)\.[cm]?[jt]sx?$)", n)) or bool(TEST_DIRS & set(Path(p).parts))
 
 
 @dataclass
@@ -36,21 +47,32 @@ class EditDecision:
     rejected: list[dict] = field(default_factory=list)
 
 
+def _read(p: Path):
+    try:
+        return p.read_text()
+    except (OSError, UnicodeDecodeError):
+        return None
+
+
 def edit_gate(repo: Path, edits: list[dict]) -> EditDecision:
     d = EditDecision()
     for e in edits[:MAX_EDITS]:
         why = None
         try:
-            p = (repo / e["path"]).resolve()
+            raw, old, new = e["path"], e["old"], e["new"]
+            if not (isinstance(raw, str) and isinstance(old, str) and isinstance(new, str)):
+                raise TypeError("path/old/new must be strings")
+            if ".." in re.split(r"[\\/]", raw):           # no traversal spelling at all, even one that lands back inside the repo
+                raise ValueError("path traversal")
+            p = (repo / raw).resolve()
             rel = p.relative_to(repo.resolve())
-            old, new = e["old"], e["new"]
         except Exception:
             d.rejected.append({"edit": e, "why": "malformed or path escapes repo"}); continue
-        if set(rel.parts) & BLOCKED_PARTS or rel.name in BLOCKED_NAMES: why = "protected path"
+        if set(rel.parts) & BLOCKED_PARTS or rel.name.lower() in BLOCKED_NAMES or rel.suffix.lower() in BLOCKED_SUFFIXES: why = "protected path"
         elif is_test_path(str(rel)): why = "tests may not be modified by the agent"
         elif not p.is_file(): why = "file does not exist"
         elif len(old) > MAX_BYTES or len(new) > MAX_BYTES or not old: why = "edit too large or empty"
-        elif p.read_text().count(old) != 1: why = "old text must match exactly once"
+        elif _read(p) is None or _read(p).count(old) != 1: why = "old text must match exactly once"
         elif INJECTION.search(new): why = "suspicious content in replacement"
         if why: d.rejected.append({"edit": e, "why": why})
         else: d.accepted.append({"path": str(rel), "old": old, "new": new})

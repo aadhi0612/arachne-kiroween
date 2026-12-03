@@ -1,0 +1,14 @@
+{
+  "version": "v1",
+  "hooks": [
+    {
+      "name": "Ruff lint on Python save",
+      "trigger": "PostFileSave",
+      "matcher": "\\.py$",
+      "action": {
+        "type": "command",
+        "command": "cd /home/aadhityaa/code/spooy-vulnerability/arachne-build && .venv/bin/ruff check remediation-framework/src --select E9,F --quiet 2>&1 | head -40 || true"
+      }
+    }
+  ]
+}

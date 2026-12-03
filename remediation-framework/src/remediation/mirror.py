@@ -18,10 +18,12 @@ def _wheel(name: str, ver: str, src: Path) -> tuple[str, bytes]:
     buf = io.BytesIO()
     with zipfile.ZipFile(buf, "w") as z:
         for f in src.rglob("*"):
-            if f.is_file():
+            if f.is_file() and f.name != "REQUIRES":
                 z.writestr(str(f.relative_to(src)), f.read_bytes())
         di = f"{norm}-{ver}.dist-info"
-        z.writestr(f"{di}/METADATA", f"Metadata-Version: 2.1\nName: {name}\nVersion: {ver}\n")
+        req = src / "REQUIRES"       # optional: one requirement per line, published as Requires-Dist
+        needs = "".join(f"Requires-Dist: {l}\n" for l in req.read_text().splitlines() if l.strip()) if req.is_file() else ""
+        z.writestr(f"{di}/METADATA", f"Metadata-Version: 2.1\nName: {name}\nVersion: {ver}\n{needs}")
         z.writestr(f"{di}/WHEEL", "Wheel-Version: 1.0\nGenerator: mirror\nRoot-Is-Purelib: true\nTag: py3-none-any\n")
         z.writestr(f"{di}/RECORD", "")
     return fn, buf.getvalue()

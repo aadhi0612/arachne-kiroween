@@ -3,217 +3,224 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Arachne — proof, not alerts</title>
-<meta name="description" content="Arachne connects to your repo, finds vulnerable dependencies, fixes them, and opens a pull request carrying the evidence.">
-<meta name="theme-color" content="#eef7f6">
-<meta name="color-scheme" content="light dark">
+<title>Arachne — something is living in your dependencies</title>
+<meta name="description" content="Arachne finds vulnerable dependencies, writes a verified fix inside a sandbox, and opens a pull request carrying the evidence. You approve; Arachne never merges.">
+<meta property="og:type" content="website">
+<meta property="og:title" content="Arachne — something is living in your dependencies">
+<meta property="og:description" content="Finds vulnerable dependencies, writes a verified fix in a sandbox, and opens a pull request with the evidence. You approve; Arachne never merges.">
+<meta property="og:url" content="https://kiroween.withaadhi.com/">
+<meta property="og:image" content="https://kiroween.withaadhi.com/static/og.jpg">
+<meta property="og:image:width" content="1200">
+<meta property="og:image:height" content="630">
+<meta name="twitter:card" content="summary_large_image">
+<meta name="twitter:image" content="https://kiroween.withaadhi.com/static/og.jpg">
+<meta name="theme-color" content="#110A2A">
+<meta name="color-scheme" content="dark">
 <script id="theme-init">(function(){var d=document.documentElement,K='arachne-theme',E='arachne-themechange',m=window.matchMedia?window.matchMedia('(prefers-color-scheme: dark)'):null;function g(k){try{return localStorage.getItem(k)}catch(e){return null}}function s(k,v){try{localStorage.setItem(k,v)}catch(e){}}function ok(v){return v==='light'||v==='dark'}var t=g(K);if(!ok(t)){t=g('arachne-docs-theme');if(ok(t))s(K,t);else t=null}if(t)d.setAttribute('data-theme',t);function dark(){var a=d.getAttribute('data-theme');return a?a==='dark':!!(m&&m.matches)}function paint(){var on=dark(),i,b=document.querySelectorAll('[data-theme-toggle]'),c=document.querySelector('meta[name=theme-color]');d.setAttribute('data-scheme',on?'dark':'light');for(i=0;i<b.length;i++)b[i].setAttribute('aria-pressed',on?'true':'false');if(c)c.setAttribute('content',on?'#0a1819':'#eef7f6')}function apply(v,save){if(ok(v))d.setAttribute('data-theme',v);else d.removeAttribute('data-theme');if(save&&ok(v))s(K,v);paint();try{window.dispatchEvent(new CustomEvent(E,{detail:{theme:dark()?'dark':'light'}}))}catch(e){}}window.arachneTheme={isDark:dark,set:function(v){apply(v,true)},toggle:function(){apply(dark()?'light':'dark',true)}};if(m){var f=function(){if(!d.getAttribute('data-theme'))apply(null)};if(m.addEventListener)m.addEventListener('change',f);else if(m.addListener)m.addListener(f)}window.addEventListener('storage',function(e){if(e.key===K&&ok(e.newValue))apply(e.newValue)});document.addEventListener('click',function(e){var x=e.target&&e.target.closest?e.target.closest('[data-theme-toggle]'):null;if(x){e.preventDefault();window.arachneTheme.toggle()}});document.addEventListener('DOMContentLoaded',paint);paint()})();</script>
-<link rel="stylesheet" href="/static/landing.css?v=4781acb34d">
-<script type="importmap">
-{ "imports": {
-  "three": "/static/vendor/three/three.module.min.js?v=08fd7545d1",
-  "three/addons/RoomEnvironment.js": "/static/vendor/three/RoomEnvironment.js?v=85869bdd22",
-  "three/addons/BufferGeometryUtils.js": "/static/vendor/three/BufferGeometryUtils.js?v=c25b7930e5"
-} }
-</script>
+<link rel="preload" href="/static/fonts/Oswald-latin.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="/static/hollowmere.css?v=5de62147b2">
+<link rel="stylesheet" href="/static/spooky-ui.css?v=70f6171648">
 </head>
-<body class="landing">
+<body class="hollow">
+<canvas id="grain" aria-hidden="true"></canvas>
+<div class="vignette" aria-hidden="true"></div>
+<div id="flash" aria-hidden="true"></div>
+<div class="lamp" id="lamp" aria-hidden="true"></div>
+<svg width="0" height="0" style="position:absolute" aria-hidden="true"><defs>
+  <symbol id="web" viewBox="0 0 200 200"><g fill="none" stroke="currentColor" stroke-width="1" stroke-linecap="round">
+    <path d="M0 0H200M0 0L190 70M0 0L160 150M0 0L70 190M0 0V200"/>
+    <path d="M30 0Q26 26 0 30M62 0Q54 54 0 62M96 0Q84 84 0 96M132 0Q112 112 0 132M170 0Q142 142 0 170"/>
+    <path d="M52 0Q50 28 42 52"  stroke-opacity=".0"/></g></symbol>
+</defs></svg>
+<svg class="cobweb tl" aria-hidden="true"><use href="#web"/></svg>
+<svg class="cobweb tr" aria-hidden="true"><use href="#web"/></svg>
+<div class="dangler" id="dangler" aria-hidden="true">
+  <svg viewBox="0 0 80 100" width="64" height="80"><g id="dspider" fill="#0a0612" stroke="#8d7bd8" stroke-width=".8">
+    <g stroke="#0a0612" stroke-width="2.2" fill="none" stroke-linecap="round"><path d="M40 52L12 36L4 50M40 54L8 56L6 74M40 56L14 76L20 94M40 58L30 84L36 98M40 52L68 36L76 50M40 54L72 56L74 74M40 56L66 76L60 94M40 58L50 84L44 98"/></g>
+    <ellipse cx="40" cy="64" rx="13" ry="17"/><ellipse cx="40" cy="42" rx="8" ry="8"/>
+    <path d="M40 58l-4 7h8z" fill="#c1121f" stroke="none"/><circle cx="37" cy="40" r="1.6" fill="#ff2a2a"/><circle cx="43" cy="40" r="1.6" fill="#ff2a2a"/></g></svg>
+</div>
 
-<!-- HERO: the AR-8 field simulator. The static spider below is the default; /static/arachne3d.js upgrades the
-     section to the live three.js scene (adds .is-3d) only when WebGL works and reduced motion is not requested.
-     Local dev: from remediation-framework/src/remediation/api/web run `python3 -m http.server 8099` and open
-     http://localhost:8099/public/index.html (every asset is referenced as /static/..., same as production). -->
-<section class="sim" id="top" aria-label="Arachne AR-8 field simulator">
-  <div class="sim-bg" aria-hidden="true"><div class="bigtype">arachne</div></div>
+<header class="nav" id="nav">
+  <nav class="l" aria-label="Sections"><a href="#how">How it works</a><a href="#gates">The five gates</a><a href="#threats">Threats</a></nav>
+  <a class="logo" href="#top" aria-label="Arachne, back to top">
+    <svg width="26" height="24" viewBox="0 0 26 24" aria-hidden="true"><path d="M13 1 25 23H1z" fill="#fff"/><circle cx="13" cy="15.2" r="3.4" fill="#110A2A"/><circle cx="14.4" cy="14.4" r="3" fill="#fff"/></svg>
+    <b>ARACHNE</b></a>
+  <nav class="r" aria-label="Account"><a href="#pricing">Pricing</a><a href="/docs/">Docs</a><a href="/simulator">Simulator</a><a href="/auth/login">Sign in</a><a class="tix" href="/auth/login">Get started free</a></nav>
+</header>
 
-  <canvas class="stage" id="stage" aria-hidden="true"></canvas>
-  <svg class="leaders" id="leaders" aria-hidden="true"></svg>
-  <div class="labels" id="labels" aria-hidden="true"></div>
+<main id="scroller">
 
-  <div class="fallback" aria-hidden="true">
-    <svg viewBox="0 0 600 420" class="fb-spider">
-      <g class="fb-web">
-        <path d="M300 0 V420 M0 210 H600 M70 0 L530 420 M530 0 L70 420 M180 0 L420 420 M420 0 L180 420"/>
-        <path d="M300 130 L357 153 L380 210 L357 267 L300 290 L243 267 L220 210 L243 153 Z"/>
-        <path d="M300 80 L392 118 L430 210 L392 302 L300 340 L208 302 L170 210 L208 118 Z"/>
-        <path d="M300 30 L427 83 L480 210 L427 337 L300 390 L173 337 L120 210 L173 83 Z"/>
-      </g>
-      <path class="fb-thread" d="M300 0 V160"/>
-      <g class="fb-legs">
-        <path d="M262 214 Q200 150 150 170 Q120 200 96 262"/><path d="M338 214 Q400 150 450 170 Q480 200 504 262"/>
-        <path d="M258 226 Q180 190 130 228 Q110 260 98 312"/><path d="M342 226 Q420 190 470 228 Q490 260 502 312"/>
-        <path d="M262 238 Q200 240 168 286 Q156 316 152 352"/><path d="M338 238 Q400 240 432 286 Q444 316 448 352"/>
-        <path d="M270 248 Q236 280 226 330 Q222 356 224 380"/><path d="M330 248 Q364 280 374 330 Q378 356 376 380"/>
-      </g>
-      <ellipse class="fb-abdomen" cx="300" cy="196" rx="54" ry="46"/>
-      <ellipse class="fb-ceph" cx="300" cy="244" rx="40" ry="32"/>
-      <path class="fb-seam" d="M300 150 V242 M262 176 Q300 200 338 176 M268 214 Q300 230 332 214"/>
-      <circle class="fb-eye" cx="286" cy="262" r="9"/><circle class="fb-eye" cx="314" cy="262" r="9"/>
-      <circle class="fb-eye sm" cx="270" cy="250" r="4.5"/><circle class="fb-eye sm" cx="330" cy="250" r="4.5"/>
-      <circle class="fb-eye sm" cx="278" cy="240" r="3.5"/><circle class="fb-eye sm" cx="322" cy="240" r="3.5"/>
-      <circle class="fb-eye sm" cx="290" cy="234" r="3"/><circle class="fb-eye sm" cx="310" cy="234" r="3"/>
-    </svg>
+<section class="scene hero" id="top" style="--focus:50" aria-label="Arachne: the haunted dependency canyon">
+  <div class="art" id="heroArt">
+    <div class="bg" id="heroBg" style="--img:url('/static/art/scene-01.webp')"></div>
+    <i class="moonglow" style="left:50.2%;top:25.6%;width:21%"></i>
+    <canvas class="fall" data-kind="ghost" data-speed="1" style="left:47.4%;top:51%;width:5.6%;height:22%"></canvas>
+    <i class="mist" style="left:50%;top:73%;width:22%;height:9%"></i>
+    <canvas class="fall" data-kind="ghost" data-speed="1.15" style="left:44%;top:80%;width:12.4%;height:34%"></canvas>
+    <i class="glow " style="left:4.8%;top:54.4%;width:4.6%"></i>
+    <i class="glow " style="left:18.5%;top:50.6%;width:3.6%"></i>
+    <i class="glow " style="left:17.5%;top:69.4%;width:3.8%"></i>
+    <i class="glow " style="left:25.9%;top:38.3%;width:2.6%"></i>
+    <i class="glow " style="left:31.6%;top:42%;width:2.4%"></i>
+    <i class="glow " style="left:30.4%;top:63%;width:2.4%"></i>
+    <i class="glow " style="left:80%;top:36.7%;width:3%"></i>
+    <i class="glow " style="left:85%;top:45.3%;width:3%"></i>
+    <i class="glow " style="left:93.8%;top:53%;width:4.6%"></i>
+    <i class="glow " style="left:87.8%;top:73%;width:3.8%"></i>
+    <i class="glow " style="left:74.5%;top:61%;width:2.6%"></i>
+    <i class="glow " style="left:67.2%;top:64.8%;width:2.6%"></i>
+    <canvas class="dust" data-kind="wisp" data-n="70"></canvas>
+    <div class="sprite ghost" data-s="ghost1" data-x="21" data-y="30" data-w="4.2"></div>
+    <div class="sprite ghost" data-s="ghost2" data-x="78" data-y="21" data-w="3.4"></div>
+    <div class="sprite ghost" data-s="ghost4" data-x="64" data-y="44" data-w="2.8"></div>
+    <div class="sprite ghost" data-s="ghost3" data-x="36" data-y="46" data-w="2.4"></div>
+    <div class="sprite bat" data-band="8,34"></div><div class="sprite bat" data-band="8,34"></div><div class="sprite bat" data-band="8,34"></div><div class="sprite bat" data-band="8,34"></div>
+    <i class="eyes" style="left:2.5%;top:60%;--s:1.2;--d:0.4s" aria-hidden="true"></i>
+    <i class="eyes" style="left:9%;top:80%;--s:1;--d:2.2s" aria-hidden="true"></i>
+    <i class="eyes" style="left:95%;top:66%;--s:1.3;--d:1.1s" aria-hidden="true"></i>
+    <i class="eyes" style="left:88.5%;top:86%;--s:0.9;--d:3.5s" aria-hidden="true"></i>
   </div>
-
-  <header class="hud-top">
-    <a class="brandmark" href="#top"><span class="glyph" aria-hidden="true"></span><b>ARACHNE</b><span class="sep">/</span><span class="sub">VULNERABILITY REMEDIATION PLATFORM</span></a>
-    <nav class="hud-nav">
-      <a href="#how">How it works</a>
-      <a href="#threats">Threats</a>
-      <a href="#pricing">Pricing</a>
-      <a href="/docs/">Docs</a>
-      <button type="button" class="theme-toggle" data-theme-toggle aria-pressed="false" aria-label="Dark mode" title="Dark mode"><svg class="ico-moon" viewBox="0 0 24 24" aria-hidden="true"><path d="M20.5 14.2A8.5 8.5 0 1 1 9.8 3.5a7 7 0 0 0 10.7 10.7z"/></svg><svg class="ico-sun" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="4.2"/><path d="M12 2.5v2.2M12 19.3v2.2M4.6 4.6l1.6 1.6M17.8 17.8l1.6 1.6M2.5 12h2.2M19.3 12h2.2M4.6 19.4l1.6-1.6M17.8 6.2l1.6-1.6"/></svg><span class="theme-txt">Dark</span></button>
-      <a class="signin" href="/auth/login">Sign in</a>
-    </nav>
-  </header>
-
-  <div class="hud-left">
-    <div class="hero-copy">
-      <div class="kicker">AR-8 &middot; FIELD UNIT</div>
-      <h1>Vulnerabilities fixed, with proof.</h1>
-      <p class="lead">Arachne connects to your repository, finds vulnerable dependencies, writes the fix, and opens a
-        pull request carrying the evidence &mdash; the gates it passed, the diff, and why.</p>
-      <div class="ctas">
-        <a class="btn-primary" href="/auth/login">Get started free</a>
-        <a class="btn-link" href="/auth/login">Sign in &rarr;</a>
-      </div>
-      <p class="fine">3 free fixes every month. No card required.</p>
-    </div>
-
-    <div class="card glass pipeline" id="pipeline">
-      <div class="card-h"><span>PIPELINE</span><span class="dim" id="pipe-clock">RUN 0142</span></div>
-      <ol>
-        <li data-step="connect" class="done"><i></i><span>CONNECT</span><em>repo linked</em></li>
-        <li data-step="scan" class="done"><i></i><span>SCAN</span><em>advisories matched</em></li>
-        <li data-step="fix" class="done"><i></i><span>FIX</span><em>gates passed</em></li>
-        <li data-step="pr" class="active"><i></i><span>PR</span><em>evidence attached</em></li>
-      </ol>
-    </div>
-  </div>
-
-  <div class="hud-right">
-    <div class="mode">
-      <div class="mode-k">OPERATING MODE</div>
-      <div class="mode-v" id="mode">FIX VERIFIED</div>
-    </div>
-
-    <div class="card glass gates" id="gates">
-      <div class="card-h"><span>GATES</span><span class="dim" id="gates-n">5 / 5</span></div>
-      <ul>
-        <li class="pass"><span>clean_room_reinstall</span><b>PASS</b></li>
-        <li class="pass"><span>build</span><b>PASS</b></li>
-        <li class="pass"><span>independent_rescan</span><b>PASS</b></li>
-        <li class="pass"><span>test_delta</span><b>PASS</b></li>
-        <li class="pass"><span>policy</span><b>PASS</b></li>
-      </ul>
-    </div>
-
-    <div class="card glass feed" id="feed">
-      <div class="card-h"><span>ADVISORY FEED</span><span class="dim" id="feed-n">01 / 05</span></div>
-      <div class="adv">
-        <div class="adv-id" id="adv-id">GHSA-j8r2-6x86-q33q</div>
-        <div class="adv-pkg"><span id="adv-eco">pypi</span> <b id="adv-name">requests</b></div>
-        <div class="adv-ver"><span class="from" id="adv-from">2.30.0</span><span class="arrow">&rarr;</span><span class="to" id="adv-to">2.31.0</span></div>
-        <div class="adv-note" id="adv-note">Proxy-Authorization header leaked on redirect</div>
-      </div>
-    </div>
-
-    <div class="card glass usage">
-      <span>USAGE</span><b>0 / 3</b><span class="dim">FREE PER MONTH</span>
-    </div>
-  </div>
-
-  <div class="hud-bottom">
-    <div class="controls">
-      <button type="button" class="ctl play" id="play" aria-label="Pause tour">II</button>
-      <div class="group" role="group" aria-label="Assembly">
-        <button type="button" class="ctl" data-jump="23">HERO</button>
-        <button type="button" class="ctl" data-jump="6.2">OPTICS</button>
-        <button type="button" class="ctl" data-jump="9.6">CARAPACE</button>
-        <button type="button" class="ctl" data-jump="13.2">CORE</button>
-        <button type="button" class="ctl" data-jump="14.9">LEG</button>
-        <button type="button" class="ctl" data-jump="18.8">SPINNERET</button>
-      </div>
-      <div class="group toggles" role="group" aria-label="Display">
-        <button type="button" class="ctl tog on" data-toggle="labels" aria-pressed="true">LABELS</button>
-        <button type="button" class="ctl tog" data-toggle="exploded" aria-pressed="false">EXPLODED</button>
-        <button type="button" class="ctl tog on" data-toggle="web" aria-pressed="true">WEB</button>
-        <button type="button" class="ctl tog" data-toggle="turntable" aria-pressed="false">TURNTABLE</button>
-      </div>
-    </div>
-    <div class="rail">
-      <div class="ticks" aria-hidden="true">
-        <span style="left:0%">DROP</span><span style="left:12%">CONNECT</span><span style="left:28%">SCAN</span>
-        <span style="left:44%">FIX</span><span style="left:64%">PR</span><span style="left:80%">TEARDOWN</span><span style="left:88%">HOLD</span>
-      </div>
-      <input type="range" id="scrub" min="0" max="25" step="0.01" value="0" aria-label="Tour timeline (seconds)">
-      <div class="status" id="status">T+00.00 S &middot; AR-8 STANDING BY &middot; DRAG TO ORBIT &middot; SPACE TO PAUSE</div>
-    </div>
+  <div class="hero-copy" id="heroCopy">
+    <h1 id="heroTitle" aria-label="Arachne">ARACHNE</h1>
+    <p class="sub" id="heroSub">Vulnerabilities haunt your code</p>
+    <p class="hero-lede" id="heroLede">It hunts the vulnerable dependencies, writes the fix in a sandbox, and opens a pull request carrying the proof.</p>
+    <div class="hero-cta" id="heroCta"><a class="btn" href="/auth/login">Get started free</a><a class="btn ghost" href="#how">How it works</a></div>
   </div>
 </section>
 
-<main class="below">
-  <section class="scene flow" id="how">
-    <div class="sec-k">01 &middot; HOW IT WORKS</div>
-    <h2>From alert to pull request in seven steps</h2>
-    <p class="flow-lead">This is the same path the tour above follows. Each step says what Arachne does and what you get.</p>
-    <ol class="flow-steps">
-      <li class="flow-step">
-        <div class="flow-mark"><span class="flow-n">01</span><span class="flow-ico"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2v9"/><circle cx="12" cy="15" r="4"/><path d="M8.5 13 5 10.5M15.5 13 19 10.5M9 18l-3 3M15 18l3 3"/></svg></span></div>
-        <div class="flow-body"><div class="flow-k">DROP</div><h3>Meet AR-8</h3>
-          <p>Arachne is the agent that works through your vulnerable dependencies so you do not have to chase every alert by hand.</p>
-          <p class="flow-get"><b>You get</b> A clear picture of what is about to happen, and nothing touched yet.</p></div>
-      </li>
-      <li class="flow-step">
-        <div class="flow-mark"><span class="flow-n">02</span><span class="flow-ico"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M10 14a4 4 0 0 0 5.7 0l3-3a4 4 0 0 0-5.7-5.7l-1 1"/><path d="M14 10a4 4 0 0 0-5.7 0l-3 3a4 4 0 0 0 5.7 5.7l1-1"/></svg></span></div>
-        <div class="flow-body"><div class="flow-k">CONNECT</div><h3>Point it at a repository</h3>
-          <p>Sign in and add a repository by its owner and name. Arachne starts read-only and asks before it can do more.</p>
-          <p class="flow-get"><b>You get</b> A project in your organisation, ready to scan.</p></div>
-      </li>
-      <li class="flow-step">
-        <div class="flow-mark"><span class="flow-n">03</span><span class="flow-ico"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="6.5"/><path d="m16 16 5 5"/></svg></span></div>
-        <div class="flow-body"><div class="flow-k">SCAN</div><h3>See what is actually exposed</h3>
-          <p>Arachne reads the dependencies your manifests declare and matches them against known advisories, with actively exploited and most likely to be exploited issues first.</p>
-          <p class="flow-get"><b>You get</b> A short, ranked list instead of a wall of alerts.</p></div>
-      </li>
-      <li class="flow-step">
-        <div class="flow-mark"><span class="flow-n">04</span><span class="flow-ico"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M14.5 6.5a4 4 0 0 0-5 5L3 18l3 3 6.5-6.5a4 4 0 0 0 5-5L15 12l-3-3z"/></svg></span></div>
-        <div class="flow-body"><div class="flow-k">FIX</div><h3>Write the fix and prove it</h3>
-          <p>In a sandbox, a resolver picks the lowest safe version, patches your manifest and runs five gates: reinstall, build, independent rescan, tests and policy.</p>
-          <p class="flow-get"><b>You get</b> A verified fix, or an honest answer that it could not be verified.</p></div>
-      </li>
-      <li class="flow-step">
-        <div class="flow-mark"><span class="flow-n">05</span><span class="flow-ico"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="6" cy="6" r="2.5"/><circle cx="6" cy="18" r="2.5"/><circle cx="18" cy="18" r="2.5"/><path d="M6 8.5v7M18 15.5V10a3 3 0 0 0-3-3h-3"/><path d="m14 4-3 3 3 3"/></svg></span></div>
-        <div class="flow-body"><div class="flow-k">PR</div><h3>Open a pull request with evidence</h3>
-          <p>When you approve, Arachne pushes a branch and opens the pull request. It carries the plan, the gate results and the diff.</p>
-          <p class="flow-get"><b>You get</b> A pull request you can review with the proof attached.</p></div>
-      </li>
-      <li class="flow-step">
-        <div class="flow-mark"><span class="flow-n">06</span><span class="flow-ico"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="4" y="4" width="7" height="7" rx="1.5"/><rect x="13" y="4" width="7" height="7" rx="1.5"/><rect x="4" y="13" width="7" height="7" rx="1.5"/><rect x="13" y="13" width="7" height="7" rx="1.5"/></svg></span></div>
-        <div class="flow-body"><div class="flow-k">TEARDOWN</div><h3>Nothing is a black box</h3>
-          <p>The tour pulls AR-8 apart so you can see its parts. Every fix is just as open: the plan, each gate and the exact diff are there to inspect.</p>
-          <p class="flow-get"><b>You get</b> A reason to trust the change, not just a green tick.</p></div>
-      </li>
-      <li class="flow-step">
-        <div class="flow-mark"><span class="flow-n">07</span><span class="flow-ico"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3 5 6v5c0 4.5 3 8 7 10 4-2 7-5.5 7-10V6z"/><path d="m9 12 2 2 4-4"/></svg></span></div>
-        <div class="flow-body"><div class="flow-k">HOLD</div><h3>You stay in charge</h3>
-          <p>Arachne never merges anything and never opens a pull request without your approval. Merging is always yours.</p>
-          <p class="flow-get"><b>You get</b> Three free fixes every month, no card required.</p></div>
-      </li>
-    </ol>
-  </section>
+<div class="seam" style="--focus:48" aria-hidden="true"><div class="band"><canvas class="fall" data-kind="ghost" data-speed="1" data-water="1" style="left:44.8%;top:2%;width:10.4%;height:90%"></canvas><img src="/static/art/scene-07.webp" alt="" decoding="async"></div></div>
 
-  <section class="scene threats" id="threats" aria-labelledby="threats-h">
-    <div class="sec-k">02 &middot; THREAT NEWS</div>
-    <h2 id="threats-h">Attackers do not wait for your next sprint</h2>
-    <p class="th-lead">Open-source dependencies are a well-documented route into large organisations. The figures below are read live from the advisory data Arachne itself syncs every six hours.</p>
+<section class="scene" id="how" style="--focus:48" aria-labelledby="how-h">
+  <div class="art">
+    <div class="bg" style="--img:url('/static/art/scene-02.webp')"></div>
+    <canvas class="fall" data-kind="ghost" data-speed=".9" style="left:40.6%;top:0%;width:17.2%;height:90%"></canvas>
+    <i class="mist" style="left:49%;top:84%;width:34%;height:14%"></i>
+    <i class="glow cold" style="left:20.3%;top:69.8%;width:7%"></i>
+    <i class="glow cold" style="left:72.5%;top:19%;width:5%"></i>
+    <i class="glow cold" style="left:80.4%;top:18.1%;width:4.4%"></i>
+    <i class="glow cold" style="left:76%;top:41.6%;width:5.6%"></i>
+    <i class="glow cold" style="left:85%;top:43.3%;width:4%"></i>
+    <i class="glow cold" style="left:70.5%;top:68.5%;width:4.4%"></i>
+    <i class="glow cold" style="left:77.3%;top:63.7%;width:4.4%"></i>
+    <i class="glow cold" style="left:85.3%;top:66.3%;width:4%"></i>
+    <i class="glow " style="left:7.6%;top:85%;width:4.4%"></i>
+    <i class="glow " style="left:13.2%;top:87%;width:3.2%"></i>
+    <i class="glow " style="left:92.2%;top:84%;width:3.6%"></i>
+    <canvas class="dust" data-kind="mote" data-n="50"></canvas>
+    <div class="sprite ghost" data-s="ghost4" data-x="30" data-y="22" data-w="2.6"></div>
+    <i class="eyes" style="left:3%;top:18%;--s:1.1;--d:1.3s" aria-hidden="true"></i>
+    <i class="eyes" style="left:60%;top:92%;--s:0.9;--d:2.6s" aria-hidden="true"></i>
+    <i class="eyes" style="left:97%;top:52%;--s:1;--d:0.2s" aria-hidden="true"></i>
+  </div>
+  <div class="copy" style="left:6.5%;top:24%;width:34%">
+    <h2 id="how-h">How it works</h2><div class="rule"></div>
+    <h3>It finds what is hiding.</h3><p>Connect a repository. Arachne matches the dependencies it declares against known advisories, actively exploited ones first.</p>
+    <h3>It writes the fix, and proves it.</h3><p>In a credential-free sandbox it picks the lowest safe version, patches the manifest and runs five gates.</p>
+    <h3>You stay in charge.</h3><p>The pull request carries the plan, every gate result and the diff. Nothing is merged, or opened, without your approval. <a class="tl" href="/docs/how-it-works/">Read the full guide</a></p>
+  </div>
+</section>
 
+<div class="seam" style="--focus:40" aria-hidden="true"><div class="band"><canvas class="fall" data-kind="ghost" data-speed="1" data-water="1" style="left:21.4%;top:22%;width:10.6%;height:74%"></canvas><img src="/static/art/scene-10.webp" alt="" decoding="async"></div></div>
+
+<section class="scene" id="gates" style="--focus:40" aria-labelledby="gates-h">
+  <div class="art">
+    <div class="bg" style="--img:url('/static/art/scene-03.webp')"></div>
+    <canvas class="fall" data-kind="ghost" data-speed="1.05" style="left:19.5%;top:0%;width:18%;height:38%"></canvas>
+    <i class="mist" style="left:31%;top:33%;width:22%;height:10%"></i>
+    <i class="glow " style="left:12%;top:34%;width:4.2%"></i>
+    <i class="glow " style="left:37.5%;top:47.7%;width:4.2%"></i>
+    <i class="glow " style="left:32.3%;top:52.6%;width:4.2%"></i>
+    <i class="glow " style="left:11.7%;top:62.3%;width:4.2%"></i>
+    <i class="glow " style="left:39%;top:78.2%;width:4.2%"></i>
+    <i class="glow " style="left:61.4%;top:75%;width:2.4%"></i>
+    <i class="glow " style="left:72.6%;top:75.4%;width:2.4%"></i>
+    <i class="glow " style="left:91.5%;top:75.4%;width:2.4%"></i>
+    <i class="glow cold" style="left:64.5%;top:70.3%;width:9%"></i>
+    <i class="glow cold" style="left:88.5%;top:70.7%;width:9%"></i>
+    <canvas class="dust" data-kind="spray" data-n="60" data-x="20" data-w="20" data-y="30" data-h="18"></canvas>
+    <i class="eyes" style="left:51%;top:92%;--s:1;--d:0.8s" aria-hidden="true"></i>
+    <i class="eyes" style="left:96%;top:20%;--s:1.1;--d:2.9s" aria-hidden="true"></i>
+    <i class="eyes" style="left:2%;top:90%;--s:1;--d:1.7s" aria-hidden="true"></i>
+  </div>
+  <div class="copy" style="left:55%;top:23%;width:40%">
+    <h2 id="gates-h">The five gates</h2><div class="rule"></div>
+    <h3>Clean-room reinstall, then independent rescan.</h3><p>Everything is reinstalled from scratch, then the installed tree, not the manifest, is checked against every advisory.</p>
+    <h3>Build, then test delta.</h3><p>Lost or deleted tests fail the run, and a generated smoke test proves each upgraded package still works.</p>
+    <h3>Policy.</h3><p>A release cooldown, no new vulnerable version anywhere, and major bumps wait for your approval.</p>
+  </div>
+</section>
+
+<div class="seam" style="--focus:66" aria-hidden="true"><div class="band"><canvas class="fall" data-kind="ghost" data-speed="1" data-water="1" style="left:60.8%;top:46%;width:13.6%;height:50%"></canvas><img src="/static/art/scene-08.webp" alt="" decoding="async"></div></div>
+
+<section class="scene" id="cauldron" style="--focus:66" aria-labelledby="cauldron-h">
+  <div class="art">
+    <div class="bg" style="--img:url('/static/art/scene-04.webp')"></div>
+    <canvas class="fall" data-kind="ghost" data-speed="1" style="left:67.4%;top:0%;width:11.8%;height:37%"></canvas>
+    <canvas class="fall" data-kind="lava" data-speed=".55" style="left:62.3%;top:66.5%;width:1.8%;height:25%"></canvas>
+    <canvas class="fall" data-kind="lava" data-speed=".6" style="left:69.4%;top:66.5%;width:1.8%;height:25%"></canvas>
+    <canvas class="fall" data-kind="lava" data-speed=".5" style="left:76.5%;top:66.5%;width:1.8%;height:25%"></canvas>
+    <i class="glow " style="left:70%;top:93%;width:26%"></i>
+    <i class="glow " style="left:16.8%;top:78.2%;width:6%"></i>
+    <i class="glow " style="left:27.8%;top:85.3%;width:4%"></i>
+    <i class="glow " style="left:18%;top:66.3%;width:8%"></i>
+    <i class="glow cold" style="left:73%;top:33%;width:14%"></i>
+    <canvas class="dust" data-kind="bubble" data-n="22" data-x="60" data-w="24" data-y="8" data-h="28"></canvas>
+    <i class="eyes" style="left:3%;top:30%;--s:1.2;--d:0.9s" aria-hidden="true"></i>
+    <i class="eyes" style="left:45%;top:10%;--s:0.9;--d:3.1s" aria-hidden="true"></i>
+    <i class="eyes" style="left:98%;top:88%;--s:1;--d:0.1s" aria-hidden="true"></i>
+  </div>
+  <div class="copy" style="left:6.5%;top:25%;width:40%">
+    <h2 id="cauldron-h">The cauldron is boiling</h2><div class="rule"></div>
     <div class="th-strip" id="th-strip" aria-live="polite">
       <div class="th-stat"><div class="th-num sk" id="th-total">&nbsp;</div><div class="th-lab">advisories tracked</div></div>
       <div class="th-stat th-hot"><div class="th-num sk" id="th-kev">&nbsp;</div><div class="th-lab">known exploited (CISA KEV)</div></div>
       <div class="th-stat"><div class="th-num sk" id="th-eco">&nbsp;</div><div class="th-lab">ecosystems</div></div>
       <div class="th-stat"><div class="th-num sk" id="th-upd">&nbsp;</div><div class="th-lab">data last synced</div></div>
     </div>
+    <p>These figures are read live from the advisory data Arachne syncs every six hours from OSV, CISA and EPSS. Attackers do not wait for your next sprint.</p>
+    <a class="btn" href="#threats">See what is rising</a>
+  </div>
+</section>
+
+<div class="seam" style="--focus:45" aria-hidden="true"><div class="band"><img src="/static/art/scene-09.webp" alt="" decoding="async"></div></div>
+
+<section class="scene" id="finale" style="--focus:45" aria-labelledby="finale-h">
+  <div class="art">
+    <div class="bg" style="--img:url('/static/art/scene-05.webp')"></div>
+    <i class="moonglow" style="left:39.1%;top:56.6%;width:19%"></i>
+    <canvas class="dust" data-kind="shimmer" data-n="90" data-x="34" data-w="10" data-y="69" data-h="22"></canvas>
+    <i class="glow " style="left:29.9%;top:76.7%;width:3.4%"></i>
+    <i class="glow " style="left:32.9%;top:72.7%;width:2.4%"></i>
+    <i class="glow " style="left:45.9%;top:72.7%;width:2.4%"></i>
+    <i class="glow " style="left:48.3%;top:77.4%;width:3.6%"></i>
+    <i class="glow " style="left:55.4%;top:81.8%;width:4%"></i>
+    <i class="glow " style="left:58.1%;top:75.6%;width:3.2%"></i>
+    <i class="glow " style="left:53.9%;top:72.2%;width:2.2%"></i>
+    <i class="glow " style="left:62.5%;top:72.5%;width:2.2%"></i>
+    <i class="glow " style="left:69.9%;top:80.9%;width:4%"></i>
+    <i class="glow " style="left:74.9%;top:75.9%;width:3.2%"></i>
+    <i class="glow " style="left:73%;top:72.3%;width:2.2%"></i>
+    <i class="glow " style="left:79.1%;top:72.5%;width:2.2%"></i>
+    <i class="glow " style="left:24.8%;top:72.1%;width:2.2%"></i>
+    <i class="glow " style="left:7.8%;top:65.4%;width:5%"></i>
+    <i class="glow " style="left:89.8%;top:76.9%;width:5%"></i>
+    <div class="sprite ghost" data-s="ghost2" data-x="66" data-y="26" data-w="3"></div>
+    <div class="sprite ghost" data-s="ghost1" data-x="27" data-y="38" data-w="2.6"></div>
+    <div class="sprite bat" data-band="24,40"></div><div class="sprite bat" data-band="24,40"></div><div class="sprite bat" data-band="24,40"></div>
+  </div>
+  <div class="copy center" style="left:50%;top:30%;width:60%">
+    <h2 id="finale-h">Sleep through the night.</h2><div class="rule"></div>
+    <p>Three free fixes every month. No card required. Arachne never merges anything: that part is always yours.</p>
+    <div class="cta-row"><a class="btn" href="/auth/login">Get started free</a><a class="btn ghost" href="/auth/login">Sign in</a></div>
+  </div>
+</section>
+
+<section class="ledger threats" id="threats" aria-labelledby="threats-h">
+    <div class="sec-k">THE LEDGER OF THE DEAD &middot; LIVE THREAT NEWS</div>
+    <h2 id="threats-h">Attackers do not wait for your next sprint</h2>
+    <p class="th-lead">Open-source dependencies are a well-documented route into large organisations. The figures below are read live from the advisory data Arachne itself syncs every six hours.</p>
+
     <p class="th-sub" id="th-epss" hidden></p>
 
     <div id="th-live-news">
@@ -277,46 +284,34 @@
     </script>
   </section>
 
-  <section class="scene" id="pricing">
-    <div class="sec-k">03 &middot; PLANS</div>
+  <section class="ledger" id="pricing">
+    <div class="sec-k">PLANS</div>
     <h2>Plans</h2>
     <p class="mut">Hatchling is free forever. Everything else scales with how much fixing you need.</p>
     <div class="plans">
-      <div class="plan feature">
-        <h3>Hatchling</h3>
-        <div class="price">Free<small> / month</small></div>
+      <div class="plan feature"><h3>Hatchling</h3><div class="price">Free<small> / month</small></div>
         <ul><li>3 fixes / month</li><li>1 connected repo</li><li>Suggest-only or approve-to-create</li></ul>
-        <a class="btn-primary" href="/auth/login">Get started</a>
-      </div>
-      <div class="plan">
-        <h3>Weaver</h3>
-        <div class="price">Pricing TBD<small> / month</small></div>
+        <a class="btn" href="/auth/login">Get started</a></div>
+      <div class="plan"><h3>Weaver</h3><div class="price">Pricing TBD<small> / month</small></div>
         <ul><li>More fixes / month</li><li>Several repos</li><li>Priority queue</li></ul>
-        <a class="btn-ghost" href="/auth/login">Get started</a>
-      </div>
-      <div class="plan">
-        <h3>Warden</h3>
-        <div class="price">Pricing TBD<small> / month</small></div>
+        <a class="btn ghost" href="/auth/login">Get started</a></div>
+      <div class="plan"><h3>Warden</h3><div class="price">Pricing TBD<small> / month</small></div>
         <ul><li>Team seats</li><li>Auto-safe mode</li><li>Dedicated runner</li></ul>
-        <a class="btn-ghost" href="/auth/login">Get started</a>
-      </div>
-      <div class="plan">
-        <h3>King</h3>
-        <div class="price">Talk to us</div>
+        <a class="btn ghost" href="/auth/login">Get started</a></div>
+      <div class="plan"><h3>King</h3><div class="price">Talk to us</div>
         <ul><li>SSO</li><li>Custom limits</li><li>Priority support</li></ul>
-        <a class="btn-ghost" href="/auth/login">Get started</a>
-      </div>
+        <a class="btn ghost" href="/auth/login">Get started</a></div>
     </div>
-    <p class="fine center">3 free fixes every month. No card required.</p>
+    <p class="fine">3 free fixes every month. No card required.</p>
   </section>
 
-  <footer class="footer">
+  <footer class="foot">
     <span>&copy; Arachne. Built on proof, not alerts.</span>
-    <span class="dim">AR-8 is drawn entirely in code &mdash; no images, no models.</span>
-    <a href="/auth/login">Sign in</a>
+    <span><a href="/docs/">Docs</a> &middot; <a href="/simulator">AR-8 simulator</a> &middot; <a href="/auth/login">Sign in</a></span>
   </footer>
 </main>
 
+<img id="sheetProbe" alt="" hidden data-sheet="/static/art/sheet.webp">
 <script>
 /* Threat news: figures come only from GET /api/public/threats; every string is set with textContent. */
 (function(){
@@ -410,6 +405,7 @@
     .then(function(r){if(!r.ok)throw new Error(r.status);return r.json()}).then(live).catch(fail)
 })();
 </script>
-<script type="module" src="/static/arachne3d.js?v=df67f74e1f"></script>
+<script src="/static/hollowmere.js?v=1e103cb202" defer></script>
+<script src="/static/spooky.js?v=4054e0ed76" defer></script>
 </body>
 </html>

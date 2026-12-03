@@ -1,10 +1,12 @@
 from __future__ import annotations
 import json, re, shutil, sys
 from pathlib import Path
+from packaging.requirements import InvalidRequirement, Requirement
 from .base import Ecosystem, Dep, TestReport, parse_junit
 from ..vulndb.models import norm_name
 
 LINE = re.compile(r"^\s*([A-Za-z0-9_.\-]+)\s*==\s*([A-Za-z0-9_.\-+!]+)\s*(#.*)?$")
+CONFLICT = re.compile(r"^[ \t]+(\S+) (\S+) depends on (.+)$", re.M)
 
 
 class PipEcosystem(Ecosystem):
@@ -44,6 +46,15 @@ class PipEcosystem(Ecosystem):
         if not changed:       # not pinned anywhere: append an exact pin (override mechanic)
             p = repo / "requirements.txt"; p.write_text(p.read_text().rstrip("\n") + f"\n{dep.name}=={new_version}\n"); changed.append("requirements.txt")
         return changed
+
+    def install_conflicts(self, output: str) -> list[dict]:
+        """The requirements pip names as unsatisfiable ("<pkg> <ver> depends on <requirement>" lines)."""
+        out = []
+        for m in CONFLICT.finditer(output.partition("The conflict is caused by:")[2]):
+            try: req = Requirement(m.group(3).strip())
+            except InvalidRequirement: continue
+            out.append({"by": f"{m.group(1)} {m.group(2)}", "name": norm_name("PyPI", req.name), "spec": str(req.specifier)})
+        return out
 
     def _venv(self, repo): return repo / ".rvenv"
 

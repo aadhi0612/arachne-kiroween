@@ -278,17 +278,15 @@ def test_dead_job_releases(W, monkeypatch):
 
 
 def test_second_member_opens_the_pr_and_the_submitter_is_charged_once(W):
-    """A (member) submits; B (the owner) approves and opens the PR: the settles act for the job's person, so A's use
+    """A (member) submits; B (the owner) opens the PR: the settles act for the job's person, so A's use
     is consumed exactly once and B's allowance is untouched."""
     org, b, a = org_with_member(W)
     pid = project(W, org, b.aid)
     jid = submit(W, a, pid, tenant=org)
     assert drain(W, org, jid)["outcome"] == "verified"
     assert trail(W, org, jid) == [("reserve", None)]                  # held for the human
-    with pytest.raises(NotApproved):
-        W.svc.open_pr(org, jid, "b", account_id=b.aid)
-    W.svc.decide(org, jid, "open_pr", True, "b")
-    pr1 = W.svc.open_pr(org, jid, "b", account_id=b.aid)
+    pr1 = W.svc.open_pr(org, jid, "b", account_id=b.aid)          # no separate approval: review happens on the git host
+    assert W.svc.job_approvals(org, jid) == {"open_pr": "approved"}   # opening is recorded as the person's decision
     pr2 = W.svc.open_pr(org, jid, "b", account_id=b.aid)
     assert pr1.url == pr2.url and pr1.created and not pr2.created
     sa, sb = usage(W, a.aid), usage(W, b.aid)
@@ -608,15 +606,13 @@ def test_mcp_tools_on_the_ports_are_metered_isolated_and_audited_on_the_person_c
     assert mcp_call(c, hb, "job_status", job_id=jid) == nf
     assert mcp_call(c, hb, "fix_submit", project_id=pid, idempotency_key=uuid.uuid4().hex) == nf
     assert mcp_call(c, hb, "pr_open", job_id=jid) == nf
-    assert mcp_call(c, ha, "pr_open", job_id=jid)[1]["error"] == "not_approved"
-    W.svc.decide(a.tenant, jid, "open_pr", True, "human")
     err, pr = mcp_call(c, ha, "pr_open", job_id=jid)
     assert not err and pr["created"] and pr["usage"]["consumed"] == 1
     assert usage(W, b.aid).reserved == 0
     if W.items is not None:     # spec 2.7: MCP audits on the person chain A#a (tenant still recorded)
         log = W.ports.bind(SystemScope("probe")).audit
         mine = [e for e in log.entries(f"A#{a.aid}", limit=1000) if e["action"] == "mcp.call"]
-        assert len(mine) == 4 and all(e["tenant_id"] == a.tenant for e in mine)   # A's four calls
+        assert len(mine) == 3 and all(e["tenant_id"] == a.tenant for e in mine)   # A's three calls
         assert not [e for e in log.entries(f"T#{a.tenant}", limit=1000) if e["action"].startswith("mcp.")]
 
 
@@ -731,3 +727,12 @@ def test_large_results_get_one_blob_per_attempt():
         assert q.complete(t, j, "w", "verified", big) is True
         refs.append(q.get(t, j)["result_ref"])
     assert refs == [f"s3://memory/{t}/{j}/2.json"] and q.get(t, j)["result"]["blob"] == big["blob"]
+
+
+def test_a_rejected_fix_never_opens_a_pr(W):
+    org, b, a = org_with_member(W)
+    jid = submit(W, a, project(W, org, b.aid), tenant=org)
+    assert drain(W, org, jid)["outcome"] == "verified"
+    W.svc.decide(org, jid, "open_pr", False, "b")
+    with pytest.raises(NotApproved):
+        W.svc.open_pr(org, jid, "b", account_id=b.aid)

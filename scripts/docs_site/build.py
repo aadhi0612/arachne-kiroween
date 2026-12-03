@@ -47,6 +47,7 @@ NAV: list[tuple[str, list[tuple[str, str, str]]]] = [
                     ("mcp/authentication/", "mcp-auth", "Authentication"),
                     ("mcp/tools/", "mcp-tools", "Tools reference"),
                     ("mcp/examples/", "mcp-examples", "Examples")]),
+    ("Built with Kiro", [("kiro/", "kiro-usage", "Kiro usage")]),
     ("Help", [("troubleshooting/", "troubleshooting", "Troubleshooting & FAQ"),
               ("security/", "security", "Security & data handling")]),
 ]
@@ -116,7 +117,7 @@ def render(i: int) -> str:
     mermaid = '<pre class="mermaid">' in body
     title = html.escape(meta["title"])
     scripts = ('<script src="/static/vendor/mermaid/mermaid.min.js" defer></script>\n' if mermaid else "") + \
-        '<script src="/docs/assets/docs.js" defer></script>'
+        '<script src="/docs/assets/docs.js" defer></script>\n<script src="/static/spooky.js" defer></script>'
     page = f"""<!doctype html>
 <html lang="en">
 <head>
@@ -129,6 +130,8 @@ def render(i: int) -> str:
 {WA.THEME_HEAD}
 <link rel="icon" href="/docs/assets/favicon.svg" type="image/svg+xml">
 <link rel="stylesheet" href="/docs/assets/docs.css">
+<link rel="stylesheet" href="/static/spooky.css">
+<link rel="stylesheet" href="/static/spooky-ui.css">
 {scripts}
 </head>
 <body>

@@ -1,0 +1,15 @@
+{
+  "version": "v1",
+  "hooks": [
+    {
+      "name": "Arachne dependency guard",
+      "description": "When a dependency manifest is saved, check the changed versions against Arachne before moving on.",
+      "trigger": "PostFileSave",
+      "matcher": "(^|/)(requirements[^/]*\\.txt|pyproject\\.toml|package\\.json|go\\.mod|pom\\.xml|Cargo\\.toml|composer\\.json|Gemfile)$",
+      "action": {
+        "type": "agent",
+        "prompt": "A dependency manifest was just saved. For each dependency whose version changed or was added, call the Arachne advisories_search tool with its ecosystem, package and version. List only affected ones, with the advisory id and fixed versions, known exploited first. If none are affected, say so in one line. If the Arachne tools are not available, say that nothing was checked. Do not edit files or call fix_submit or pr_open."
+      }
+    }
+  ]
+}

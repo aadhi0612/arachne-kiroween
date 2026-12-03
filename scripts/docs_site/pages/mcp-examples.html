@@ -1,8 +1,9 @@
-<!-- {"title": "Examples", "description": "Copy-paste prompts for your AI assistant and the Arachne tool calls they turn into, from a morning advisory check to an approved pull request."} -->
+<!-- {"title": "Examples", "description": "Copy-paste prompts for your AI assistant and the Arachne tool calls they turn into, from a morning advisory check to a pull request."} -->
 <p>Once Arachne is connected, talk to your assistant normally. These prompts work in any client; the tool calls listed
 are what a capable model typically makes. Your model decides the exact sequence, and your client may ask you to allow each
 call (allow the read tools freely; look closely before allowing <code>fix_submit</code> and <code>pr_open</code>).</p>
 
+<p>These prompts work as typed in <strong>Kiro CLI</strong> (<code>kiro-cli chat</code>) or the <strong>Kiro</strong> chat panel once <a href="/docs/mcp/install/">arachne is connected</a>, and in any other MCP client.</p>
 <h2 id="new-advisories">What is affected by new advisories?</h2>
 <pre><code class="lang-text">What in my repos is affected by new advisories? Start with anything in CISA KEV.</code></pre>
 <ol>
@@ -18,11 +19,11 @@ call (allow the read tools freely; look closely before allowing <code>fix_submit
   <li><code>propose_version</code> <code>{"project_id": "…", "package": "requests"}</code> → <code>2.31.0</code>, not a major bump.</li>
   <li><code>fix_submit</code> <code>{"project_id": "…", "idempotency_key": "fix-requests-…"}</code> → <code>job_id</code>, one use reserved.</li>
   <li><code>job_status</code> repeatedly until <code>status</code> is <code>done</code>; then it reports the outcome, confidence, chosen versions and the five gates.</li>
-  <li>The model stops and tells you to approve the PR in the web app (it cannot approve), then calls <code>pr_open</code> when you say so.</li>
+  <li>The model shows you the evidence and calls <code>pr_open</code> when you say so; you review and merge on your git platform.</li>
 </ol>
 <div class="callout tip"><p class="callout-title">Tip</p>
 <p>The diff itself is in the web app's job page. Ask the model for the job id and open
-<a href="/app">the app</a> to read the diff and click <strong>Approve PR</strong>.</p></div>
+<a href="/app">the app</a> to read the diff first.</p></div>
 
 <h2 id="cve-lookup">Am I exposed to this CVE?</h2>
 <pre><code class="lang-text">Is CVE-2023-32681 in any of my projects? If so, what version should I move to?</code></pre>

@@ -27,7 +27,7 @@ def test_landing_static_files_serve_with_module_safe_types(w):  # noqa: F811
     """The 3D landing page's script, stylesheet and vendored three.js load same-origin (the CSP allows only 'self')
     with a JS MIME type, since nosniff makes the browser refuse a module served as anything else."""
     anon = TestClient(w.app, base_url="https://wb.test", raise_server_exceptions=False)
-    page = anon.get("/").text
+    page = anon.get("/simulator").text
     for path in ("/static/landing.css", "/static/arachne3d.js", "/static/vendor/three/three.module.min.js",
                  "/static/vendor/three/RoomEnvironment.js", "/static/vendor/three/BufferGeometryUtils.js"):
         r = anon.get(path)
@@ -36,6 +36,7 @@ def test_landing_static_files_serve_with_module_safe_types(w):  # noqa: F811
         assert want in r.headers["content-type"], path
     assert "/static/arachne3d.js" in page and "/static/landing.css" in page and 'href="/auth/login"' in page
     assert "Get started free" in page and "Hatchling" in page and "3 free fixes every month" in page
+    assert anon.get("/simulator").headers["cache-control"].startswith("no-cache")
 
 
 def test_static_route_refuses_traversal_and_unknown_types(w):  # noqa: F811
@@ -174,8 +175,9 @@ def _anon():
 
 
 def _surfaces() -> dict[str, str]:
-    """What a browser receives for each surface: landing and app as FastAPI serves them, one docs page as built."""
-    return {"landing": _anon().get("/").text, "app": WA.app_html(), "docs": (WA.WEB / "docs" / "index.html").read_text()}
+    """What a browser receives for each themeable surface: the 3D simulator and the app as FastAPI serves them, one docs page
+    as built. The Hollowmere landing at / is a painted night scene and is dark-only by design (see test_landing_*)."""
+    return {"landing": _anon().get("/simulator").text, "app": WA.app_html(), "docs": (WA.WEB / "docs" / "index.html").read_text()}
 
 
 def test_theme_toggle_is_in_the_header_of_all_three_surfaces():
@@ -227,6 +229,12 @@ def test_every_static_asset_url_is_content_versioned():
             f = WA.asset_path(url)
             assert f is not None, f"{name}: {ref}"
             assert query == f"v={WA.file_hash(f)}", f"{name}: {ref}"
+    page = _anon().get("/").text                                                       # the Hollowmere landing too
+    urls = _asset_urls(page)
+    assert any("hollowmere.css" in u for u in urls) and any("hollowmere.js" in u for u in urls)
+    for ref in urls:
+        url, _, query = ref.partition("?")
+        assert query == f"v={WA.file_hash(WA.asset_path(url))}", ref
     landing = _surfaces()["landing"]
     imap = json.loads(re.search(r'<script type="importmap">(.*?)</script>', landing, re.S).group(1))["imports"]
     assert imap and all("?v=" in v for v in imap.values())          # a prefix entry could not carry a version
@@ -237,6 +245,7 @@ def test_committed_web_build_output_is_fresh():
     r = subprocess.run([sys.executable, str(ROOT / "scripts" / "web_build.py"), "--check"], capture_output=True, text=True)
     assert r.returncode == 0, r.stdout + r.stderr
     assert (WA.WEB / "public" / "index.html").read_text() == WA.landing_html()
+    assert (WA.WEB / "public" / "simulator.html").read_text() == WA.page_html(WA.WEB, "simulator.html")
     assert (WA.WEB / "app" / "index.html").read_text() == WA.app_html()
 
 
@@ -278,7 +287,7 @@ def test_connect_page_has_the_provider_picker_and_access_step():
     assert "createElementNS(SVGNS, 'svg')" in html and "/v1/scm/connections" in html
     assert "Public repository — scan and fix, no token" in html
     assert "Add a token so Arachne can open pull/merge requests" in html
-    assert ("Connect with a token: Arachne uses it to clone the repository for scans and fixes and to open PRs.") in html
+    assert "Connect with a token: Arachne uses it" not in html
     assert "verified against the documented API shapes, not yet against a live account" in html
     for scope in ("Contents — Read and write", "Pull requests — Read and write", "Scope: api", "repository:write",
                   "pullrequest:write", "Code — Read & write"):
@@ -293,3 +302,82 @@ def test_patch_export_needs_auth_and_a_verified_job(w):  # noqa: F811
     assert anon.get("/api/jobs/00000000-0000-0000-0000-000000000000/patch").status_code == 401
     a = person(w)
     assert a.c.get("/api/jobs/00000000-0000-0000-0000-000000000000/patch").status_code == 404
+
+
+# ---- the Hollowmere landing page at "/" ------------------------------------------------------------------------------------
+
+
+
+def test_landing_keeps_every_entry_point_and_section():
+    """The illustrated page must still reach everything the previous landing did: sign-in, docs, the live threat feed,
+    plans, and the 3D simulator (moved to /simulator)."""
+    html = _anon().get("/").text
+    for needle in ('href="/auth/login"', 'href="/docs/"', 'href="/simulator"', 'href="#how"', 'href="#threats"', 'href="#pricing"',
+                   "Get started free", "Sign in", "Hatchling", "Weaver", "Warden", "King", "3 free fixes every month"):
+        assert needle in html, needle
+    for sid in ("top", "how", "gates", "cauldron", "finale", "threats", "pricing"):
+        assert f'id="{sid}"' in html, sid
+    # the live threat strip, lists and news feed the page script fills in
+    for tid in ("th-total", "th-kev", "th-eco", "th-upd", "th-list", "th-kev-list", "th-vendors", "th-adv", "th-news", "th-news-data"):
+        assert f'id="{tid}"' in html, tid
+    assert "/api/public/threats" in html and "innerHTML" not in html
+
+
+def test_landing_is_five_scenes_with_four_seams_and_a_sprite_sheet():
+    import re
+    html = _anon().get("/").text
+    assert html.count('<section class="scene') == 5 and html.count('<div class="seam"') == 4
+    plates = re.findall(r"--img:url\('(/static/art/[^']+\.webp)'\)", html)
+    assert len(plates) == 5 and len(set(plates)) == 5
+    assert len(re.findall(r'<img src="/static/art/[^"]+\.webp" alt=""', html)) == 4
+    assert 'data-sheet="/static/art/sheet.webp' in html
+    assert html.count('class="sprite ghost"') == 7 and html.count('class="sprite bat"') == 7
+
+
+def test_landing_loads_nothing_from_third_parties_except_the_art():
+    """CSP is default-src 'self' only: the art, fonts and scripts are all same-origin files."""
+    import re
+    html = _anon().get("/").text
+    hosts = set(re.findall(r'(?:src|href)="(https?://[^/"]+)', html.replace("&amp;", "&")))
+    assert "images.higgs.ai" not in html and "fonts.googleapis.com" not in html and "fonts.gstatic.com" not in html
+    for tag in re.findall(r"<(?:script|link)\b[^>]*>", html):
+        if "src=" in tag or 'rel="stylesheet"' in tag or 'rel="preload"' in tag:
+            assert re.search(r'(?:src|href)="/', tag), tag
+    css = (WA.WEB / "static" / "hollowmere.css").read_text()
+    assert "@import" not in css and not re.search(r"url\((?!/static/fonts/|['\"]?data:)", css) and "googleapis" not in css
+
+
+def test_csp_allows_only_same_origin_art_and_fonts_are_self_hosted(w):  # noqa: F811
+    anon = TestClient(w.app, base_url="https://wb.test", raise_server_exceptions=False)
+    csp = anon.get("/").headers["content-security-policy"]
+    assert "default-src 'self'" in csp and "img-src 'self';" in csp and "higgs" not in csp
+    assert "font-src" not in csp and "connect-src" not in csp and "frame-ancestors 'none'" in csp
+    for font in ("Oswald-latin.woff2", "Inter-latin.woff2"):
+        r = anon.get(f"/static/fonts/{font}")
+        assert r.status_code == 200 and r.headers["content-type"] == "font/woff2" and r.content[:4] == b"wOF2", font
+    for path in ("/static/hollowmere.css", "/static/hollowmere.js"):
+        assert anon.get(path).status_code == 200, path
+
+
+def test_landing_is_dark_only_but_still_applies_a_stored_theme_before_paint():
+    """The painted night scene has no light variant, so there is no toggle here (the 3D simulator, app and docs keep theirs);
+    the shared pre-paint bootstrap still runs first so a stored choice carries over to those pages."""
+    html = _anon().get("/").text
+    head = html.split("</head>", 1)[0]
+    assert head.count(WA.THEME_HEAD) == 1 and head.index(WA.THEME_HEAD) < head.index('rel="stylesheet"')
+    assert '<meta name="color-scheme" content="dark">' in head and "<button" not in html and "ico-moon" not in html
+
+
+def test_landing_honours_reduced_motion_and_has_landmarks():
+    html = _anon().get("/").text
+    css = (WA.WEB / "static" / "hollowmere.css").read_text()
+    js = (WA.WEB / "static" / "hollowmere.js").read_text()
+    assert "prefers-reduced-motion" in css and "prefers-reduced-motion" in js
+    assert html.count("aria-label") >= 8 and "<main" in html and "<header" in html and "<footer" in html
+    assert html.count('aria-hidden="true"') >= 10                        # decorative layers are hidden from assistive tech
+
+
+def test_simulator_page_serves_and_links_back():
+    r = _anon().get("/simulator")
+    assert r.status_code == 200 and "/static/arachne3d.js" in r.text and 'href="/auth/login"' in r.text
+    assert r.headers["cache-control"].startswith("no-cache")
