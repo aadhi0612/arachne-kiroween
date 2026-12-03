@@ -53,8 +53,8 @@ variable "arachne_env" {
 
 variable "lambda_memory_mb" {
   type        = number
-  description = "API Lambda memory (CPU scales with it). 1024 keeps cold starts reasonable for the FastAPI + boto3 bootstrap."
-  default     = 1024
+  description = "API Lambda memory (CPU scales with it). 2048: repository scans in the API (MCP repos_affected) are CPU-bound and peak near 850 MB."
+  default     = 2048
 }
 
 variable "worker_memory_mb" {

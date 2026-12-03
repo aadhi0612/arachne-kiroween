@@ -42,6 +42,7 @@ docs/mcp-client-setup.md. Every request is authenticated, there is no anonymous 
   call and never cached.
 """
 from __future__ import annotations
+import time
 import base64, hashlib, json, logging, os, uuid
 from dataclasses import replace
 from typing import Callable
@@ -439,22 +440,31 @@ def _explain(svc, p, a):
     return out
 
 
+REPOS_BUDGET_SECONDS = 20
+
+
 def _repos_affected(svc, p, a):
     if a.get("project_id"):
         projects = [svc._project(p.tenant, _uuid(a["project_id"]))]
         off, limit = 0, 1
     else:
         projects, off, limit = svc.projects(p.tenant), _offset(a.get("cursor")), a.get("limit", 5)
-    items, errors = [], []
+    items, errors, done, slowest, started = [], [], 0, 0.0, time.monotonic()
     for proj in projects[off:off + limit]:
+        # Each repository is cloned and scanned in this request, and the gateway gives up at 30s: do not start one that
+        # is unlikely to finish in time. The cursor resumes there.
+        if done and time.monotonic() - started + slowest > REPOS_BUDGET_SECONDS: break
+        began = time.monotonic(); done += 1
         pid = str(proj["id"])
         try: found = svc.find_affected(p.tenant, pid)
         except Exception as e:                                   # one bad repo must not hide the others
+            slowest = max(slowest, time.monotonic() - began)
             log.warning("repos_affected scan failed project=%s: %s", pid, type(e).__name__)
             errors.append({"project_id": pid, "repo": proj["repo"], "error": "scan_failed"}); continue
+        slowest = max(slowest, time.monotonic() - began)
         items += [{"project_id": pid, "repo": proj["repo"], **f} for f in found if f.get("kev") or not a.get("kev_only")]
-    return {"items": items, "errors": errors, "projects_scanned": len(projects[off:off + limit]),
-            "next_cursor": _enc(off + limit) if off + limit < len(projects) else None}
+    return {"items": items, "errors": errors, "projects_scanned": done,
+            "next_cursor": _enc(off + done) if off + done < len(projects) else None}
 
 
 def _job_status(svc, p, a):
