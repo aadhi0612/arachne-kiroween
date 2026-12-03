@@ -10,6 +10,9 @@ Everything listed here is a file in this repository.
 | `api-and-workbench.md` | Web API and app |
 | `data-sync-and-vulndb.md` | Advisory data sync |
 | `halloween-landing.md` | The landing page, scene by scene |
+| `landing-and-docs-ux.md` | Landing flow showcase and docs diagrams. Written after the feature was built |
+| `scm-oauth-integrations.md` | GitLab, Bitbucket and private repository cloning. Written after the feature was built |
+| `threat-news-and-advisory-feed.md` | Public threat news and the advisory feed. Written after the feature was built |
 
 ## Steering (`.kiro/steering/`)
 `project-overview` is always included. `security-constraints`, `testing-standards`, `api-and-data-model` and
