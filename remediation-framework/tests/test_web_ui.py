@@ -365,7 +365,8 @@ def test_landing_is_dark_only_but_still_applies_a_stored_theme_before_paint():
     html = _anon().get("/").text
     head = html.split("</head>", 1)[0]
     assert head.count(WA.THEME_HEAD) == 1 and head.index(WA.THEME_HEAD) < head.index('rel="stylesheet"')
-    assert '<meta name="color-scheme" content="dark">' in head and "<button" not in html and "ico-moon" not in html
+    assert '<meta name="color-scheme" content="dark">' in head and "ico-moon" not in html
+    assert html.count("<button") == 1 and '<button class="btn" type="submit">Send</button>' in html    # the feedback form only
 
 
 def test_landing_honours_reduced_motion_and_has_landmarks():

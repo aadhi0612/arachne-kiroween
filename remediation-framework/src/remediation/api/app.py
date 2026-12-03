@@ -14,6 +14,8 @@ from .billing_routes import billing_router
 from .scaffold_routes import scaffold_router
 from .scm_routes import scm_router
 from .bitbucket_routes import bitbucket_router
+from ..store.item.feedback import ItemFeedback
+from .feedback_routes import feedback_router
 from .threats_routes import threats_router
 from .github_routes import github_router
 from .gitlab_routes import gitlab_router
@@ -139,6 +141,8 @@ def create_app(svc: Service, validator: TokenValidator, resource: str, secrets, 
         app.include_router(gitlab_router(svc, browser_auth, resource, publishers=publishers))
         app.include_router(bitbucket_router(svc, browser_auth, resource, publishers=publishers))
     app.include_router(threats_router(lambda: getattr(svc, "vulns", None)))   # public, no auth: landing "Threat news"
+    items = getattr(store, "items", None)                    # public, no auth: landing questions / feedback / ideas
+    app.include_router(feedback_router(lambda: ItemFeedback(items) if items is not None else None))
     app.include_router(usage_router(authenticate))
     app.include_router(scaffold_router(authenticate, svc))
     from ..billing import NullProvider

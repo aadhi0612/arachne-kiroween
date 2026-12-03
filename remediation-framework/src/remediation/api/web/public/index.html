@@ -18,7 +18,7 @@
 <meta name="color-scheme" content="dark">
 <script id="theme-init">(function(){var d=document.documentElement,K='arachne-theme',E='arachne-themechange',m=window.matchMedia?window.matchMedia('(prefers-color-scheme: dark)'):null;function g(k){try{return localStorage.getItem(k)}catch(e){return null}}function s(k,v){try{localStorage.setItem(k,v)}catch(e){}}function ok(v){return v==='light'||v==='dark'}var t=g(K);if(!ok(t)){t=g('arachne-docs-theme');if(ok(t))s(K,t);else t=null}if(t)d.setAttribute('data-theme',t);function dark(){var a=d.getAttribute('data-theme');return a?a==='dark':!!(m&&m.matches)}function paint(){var on=dark(),i,b=document.querySelectorAll('[data-theme-toggle]'),c=document.querySelector('meta[name=theme-color]');d.setAttribute('data-scheme',on?'dark':'light');for(i=0;i<b.length;i++)b[i].setAttribute('aria-pressed',on?'true':'false');if(c)c.setAttribute('content',on?'#0a1819':'#eef7f6')}function apply(v,save){if(ok(v))d.setAttribute('data-theme',v);else d.removeAttribute('data-theme');if(save&&ok(v))s(K,v);paint();try{window.dispatchEvent(new CustomEvent(E,{detail:{theme:dark()?'dark':'light'}}))}catch(e){}}window.arachneTheme={isDark:dark,set:function(v){apply(v,true)},toggle:function(){apply(dark()?'light':'dark',true)}};if(m){var f=function(){if(!d.getAttribute('data-theme'))apply(null)};if(m.addEventListener)m.addEventListener('change',f);else if(m.addListener)m.addListener(f)}window.addEventListener('storage',function(e){if(e.key===K&&ok(e.newValue))apply(e.newValue)});document.addEventListener('click',function(e){var x=e.target&&e.target.closest?e.target.closest('[data-theme-toggle]'):null;if(x){e.preventDefault();window.arachneTheme.toggle()}});document.addEventListener('DOMContentLoaded',paint);paint()})();</script>
 <link rel="preload" href="/static/fonts/Oswald-latin.woff2" as="font" type="font/woff2" crossorigin>
-<link rel="stylesheet" href="/static/hollowmere.css?v=5de62147b2">
+<link rel="stylesheet" href="/static/hollowmere.css?v=05113c0b28">
 <link rel="stylesheet" href="/static/spooky-ui.css?v=70f6171648">
 </head>
 <body class="hollow">
@@ -305,9 +305,26 @@
     <p class="fine">3 free fixes every month. No card required.</p>
   </section>
 
+  <section class="ledger" id="feedback" aria-labelledby="feedback-h">
+    <div class="sec-k">TALK TO US</div>
+    <h2 id="feedback-h">Questions, feedback and ideas</h2>
+    <p class="mut">Tell us what is missing, what broke or what you want next. No account needed.</p>
+    <form class="fb" id="fb-form" novalidate>
+      <label>This is a
+        <select name="kind"><option value="feedback">Feedback</option><option value="question">Question</option><option value="idea">Idea</option></select></label>
+      <label>Message<textarea name="message" rows="5" maxlength="2000" required></textarea></label>
+      <label>Email (optional, if you want a reply)<input type="email" name="email" maxlength="254" autocomplete="email"></label>
+      <label class="fb-check"><input type="checkbox" name="updates"> Sign me up for product updates</label>
+      <label class="fb-hp" aria-hidden="true">Website<input type="text" name="website" tabindex="-1" autocomplete="off"></label>
+      <button class="btn" type="submit">Send</button>
+      <p class="fb-status" id="fb-status" role="status" aria-live="polite"></p>
+    </form>
+    <p class="fine">We keep what you send here, including your email if you give it, to reply and to improve Arachne. Do not include passwords or tokens. To have it deleted, send us a message from this form.</p>
+  </section>
+
   <footer class="foot">
     <span>&copy; Arachne. Built on proof, not alerts.</span>
-    <span><a href="/docs/">Docs</a> &middot; <a href="/simulator">AR-8 simulator</a> &middot; <a href="/auth/login">Sign in</a></span>
+    <span><a href="/docs/">Docs</a> &middot; <a href="/simulator">AR-8 simulator</a> &middot; <a href="#feedback">Feedback</a> &middot; <a href="/auth/login">Sign in</a></span>
   </footer>
 </main>
 
@@ -406,6 +423,7 @@
 })();
 </script>
 <script src="/static/hollowmere.js?v=1e103cb202" defer></script>
+<script src="/static/feedback.js?v=e8a41ff808" defer></script>
 <script src="/static/spooky.js?v=4054e0ed76" defer></script>
 </body>
 </html>

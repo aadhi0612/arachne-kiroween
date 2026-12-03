@@ -37,6 +37,18 @@ SK_PAT = "PAT#"
 PAT_COUNTER_SK = "PATCOUNT"  # not under SK_PAT: a `PAT#` query lists tokens only
 
 
+FEEDBACK_PK = "FEEDBACK"              # public landing-page feedback: no tenant, no account
+SK_FEEDBACK = "MSG#"
+
+
+def feedback_key(ts: str, feedback_id: str) -> ItemKey:
+    return _main(FEEDBACK_PK, f"{SK_FEEDBACK}{ts}#{feedback_id}")
+
+
+def feedback_day_key(day: str) -> ItemKey:
+    return _main(FEEDBACK_PK, f"DAY#{day}")
+
+
 def account_partition(a: str) -> str:
     """The person partition `A#a` (profile, identities, memberships, sessions, limits, rate-limit buckets)."""
     return f"A#{a}"

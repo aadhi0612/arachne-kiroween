@@ -203,3 +203,11 @@ i.sk{display:block;height:12px}.sk-card i.sk:nth-child(2){width:80%}.sk-card i.s
   .ln>.up,.rule.up{transform:none!important;transition:none}
   #grain,#flash,.dangler,.lamp{display:none}
 }
+.fb{display:grid;gap:14px;max-width:560px;margin:26px 0 16px}
+.fb label{display:grid;gap:6px;font-size:13px;color:var(--soft)}
+.fb input,.fb select,.fb textarea{font:inherit;color:var(--ink);background:rgba(10,6,24,.66);border:1px solid rgba(244,240,255,.25);padding:10px 12px;width:100%}
+.fb textarea{resize:vertical}.fb option{background:#110A2A}
+.fb input:focus-visible,.fb select:focus-visible,.fb textarea:focus-visible{outline:2px solid var(--blood-hot);outline-offset:1px}
+.fb .fb-check{display:flex;align-items:center;gap:10px}.fb .fb-check input{width:auto}
+.fb .btn{justify-self:start;cursor:pointer}.fb .fb-hp{position:absolute;left:-9999px}
+.fb-status{font-size:13px;color:var(--ink);min-height:1.5em}.fb-status.bad{color:var(--blood-hot)}
