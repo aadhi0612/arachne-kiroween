@@ -6,7 +6,7 @@
       "trigger": "PostTaskExec",
       "action": {
         "type": "command",
-        "command": "cd /home/aadhityaa/code/spooy-vulnerability/arachne-build && PYTHONPATH=remediation-framework/src .venv/bin/python -m pytest remediation-framework/tests -q --tb=short -x 2>&1 | tail -30"
+        "command": "PYTHONPATH=remediation-framework/src .venv/bin/python -m pytest remediation-framework/tests -q --tb=short -x 2>&1 | tail -30"
       }
     }
   ]

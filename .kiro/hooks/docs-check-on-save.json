@@ -7,7 +7,7 @@
       "matcher": "scripts/docs_site/pages/.*\\.html$",
       "action": {
         "type": "command",
-        "command": "cd /home/aadhityaa/code/spooy-vulnerability/arachne-build && PYTHONPATH=remediation-framework/src .venv/bin/python scripts/docs_site/build.py 2>&1 | tail -10"
+        "command": "PYTHONPATH=remediation-framework/src .venv/bin/python scripts/docs_site/build.py 2>&1 | tail -10"
       }
     }
   ]
