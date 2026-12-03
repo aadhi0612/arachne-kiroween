@@ -45,6 +45,36 @@ resource "aws_cloudfront_function" "viewer_ip" {
   JS
 }
 
+# JS/CSS are referenced as ?v=<content hash> (scripts/web_build.py), so they can be compressed, cached at the edge and
+# kept by the browser for a year. HTML and unstamped files stay on the default (uncached) behaviour.
+resource "aws_cloudfront_cache_policy" "stamped" {
+  name        = "${local.p}-stamped-assets"
+  min_ttl     = 0
+  default_ttl = 86400
+  max_ttl     = 31536000
+  parameters_in_cache_key_and_forwarded_to_origin {
+    enable_accept_encoding_brotli = true
+    enable_accept_encoding_gzip   = true
+    cookies_config { cookie_behavior = "none" }
+    headers_config { header_behavior = "none" }
+    query_strings_config {
+      query_string_behavior = "whitelist"
+      query_strings { items = ["v"] }
+    }
+  }
+}
+
+resource "aws_cloudfront_response_headers_policy" "stamped" {
+  name = "${local.p}-stamped-assets"
+  custom_headers_config {
+    items {
+      header   = "Cache-Control"
+      value    = "public, max-age=31536000, immutable"
+      override = true
+    }
+  }
+}
+
 resource "aws_cloudfront_distribution" "site" {
   enabled         = true
   is_ipv6_enabled = true
@@ -105,6 +135,20 @@ resource "aws_cloudfront_distribution" "site" {
         event_type   = "viewer-request"
         function_arn = aws_cloudfront_function.viewer_ip.arn
       }
+    }
+  }
+
+  dynamic "ordered_cache_behavior" {
+    for_each = ["/static/*.js", "/static/*.css", "/docs/assets/*.js", "/docs/assets/*.css"]
+    content {
+      path_pattern               = ordered_cache_behavior.value
+      target_origin_id           = local.amplify_origin_id
+      viewer_protocol_policy     = "redirect-to-https"
+      allowed_methods            = ["GET", "HEAD", "OPTIONS"]
+      cached_methods             = ["GET", "HEAD"]
+      cache_policy_id            = aws_cloudfront_cache_policy.stamped.id
+      response_headers_policy_id = aws_cloudfront_response_headers_policy.stamped.id
+      compress                   = true
     }
   }
 

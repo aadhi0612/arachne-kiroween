@@ -9,11 +9,11 @@
 <meta name="theme-color" content="#f4fbfb">
 <script id="theme-init">(function(){var d=document.documentElement,K='arachne-theme',E='arachne-themechange',m=window.matchMedia?window.matchMedia('(prefers-color-scheme: dark)'):null;function g(k){try{return localStorage.getItem(k)}catch(e){return null}}function s(k,v){try{localStorage.setItem(k,v)}catch(e){}}function ok(v){return v==='light'||v==='dark'}var t=g(K);if(!ok(t)){t=g('arachne-docs-theme');if(ok(t))s(K,t);else t=null}if(t)d.setAttribute('data-theme',t);function dark(){var a=d.getAttribute('data-theme');return a?a==='dark':!!(m&&m.matches)}function paint(){var on=dark(),i,b=document.querySelectorAll('[data-theme-toggle]'),c=document.querySelector('meta[name=theme-color]');d.setAttribute('data-scheme',on?'dark':'light');for(i=0;i<b.length;i++)b[i].setAttribute('aria-pressed',on?'true':'false');if(c)c.setAttribute('content',on?'#0a1819':'#eef7f6')}function apply(v,save){if(ok(v))d.setAttribute('data-theme',v);else d.removeAttribute('data-theme');if(save&&ok(v))s(K,v);paint();try{window.dispatchEvent(new CustomEvent(E,{detail:{theme:dark()?'dark':'light'}}))}catch(e){}}window.arachneTheme={isDark:dark,set:function(v){apply(v,true)},toggle:function(){apply(dark()?'light':'dark',true)}};if(m){var f=function(){if(!d.getAttribute('data-theme'))apply(null)};if(m.addEventListener)m.addEventListener('change',f);else if(m.addListener)m.addListener(f)}window.addEventListener('storage',function(e){if(e.key===K&&ok(e.newValue))apply(e.newValue)});document.addEventListener('click',function(e){var x=e.target&&e.target.closest?e.target.closest('[data-theme-toggle]'):null;if(x){e.preventDefault();window.arachneTheme.toggle()}});document.addEventListener('DOMContentLoaded',paint);paint()})();</script>
 <link rel="icon" href="/docs/assets/favicon.svg?v=501c0d561f" type="image/svg+xml">
-<link rel="stylesheet" href="/docs/assets/docs.css?v=2d656b2d73">
+<link rel="stylesheet" href="/docs/assets/docs.css?v=cc6ec3fc94">
 <link rel="stylesheet" href="/static/spooky.css?v=17fc522dd3">
 <link rel="stylesheet" href="/static/spooky-ui.css?v=70f6171648">
 <script src="/static/vendor/mermaid/mermaid.min.js?v=581ed7d74b" defer></script>
-<script src="/docs/assets/docs.js?v=4b71051b66" defer></script>
+<script src="/docs/assets/docs.js?v=f980a3b37d" defer></script>
 <script src="/static/spooky.js?v=4054e0ed76" defer></script>
 </head>
 <body>
@@ -61,7 +61,7 @@
 <h2 id="what-it-is">What the Arachne MCP server is<a class="anchor" href="#what-it-is" aria-label="Link to this section">#</a></h2>
 <p>The <a href="https://modelcontextprotocol.io/docs/getting-started/intro">Model Context Protocol</a> (MCP) is an open
 standard that lets an AI application call tools on external servers. Arachne runs an MCP server, so the assistant you
-already use (Claude Code, Claude Desktop, Cursor, VS Code, or anything that speaks MCP) can ask Arachne questions and take
+already use (Kiro, Kiro CLI, Claude Code, Cursor, VS Code, or anything that speaks MCP) can ask Arachne questions and take
 a small number of well-guarded actions on your behalf.</p>
 <table>
   <thead><tr><th>Endpoint</th><th>Transport</th><th>Protocol</th></tr></thead>
@@ -84,7 +84,7 @@ deterministic version proposals, and the metered fix and PR actions with all the
 <div class="diagram wide"><pre class="mermaid">flowchart TB
   subgraph YOURS["Your machine or AI app"]
     ME["You"] &lt;--&gt; LLM["Your model"]
-    LLM &lt;--&gt; CL["MCP client: Claude Code, Cursor, VS Code ..."]
+    LLM &lt;--&gt; CL["MCP client: Kiro, Kiro CLI, Claude Code ..."]
   end
   CL -- "JSON-RPC over HTTPS, Bearer arpat_..." --&gt; S
   S -- "JSON results" --&gt; CL

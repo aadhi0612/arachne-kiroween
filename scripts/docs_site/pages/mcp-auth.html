@@ -90,6 +90,7 @@ exists for clients that support pre-registered OAuth clients; it is <strong>not<
 a Cognito access token has no audience, so it must carry the <code>…/mcp/invoke</code> scope. Arachne then fetches your email from
 the pool's UserInfo endpoint with the same token (nothing is stored), signs you in exactly like a web login (same identity,
 first use creates the account), and acts in your personal organisation with your role's tool scopes.</p>
+<p>With Kiro CLI or the Kiro IDE, use a personal access token in <code>mcp.json</code> as shown in <a href="/docs/mcp/install/#add-to-your-client">Install &amp; connect</a>.</p>
 <p>For Claude Code, which supports pre-registered clients, the configuration would look like this (replace the client id):</p>
 <pre><code class="lang-bash">claude mcp add-json arachne '{"type":"http","url":"https://kiroween.withaadhi.com/mcp",
   "oauth":{"clientId":"YOUR_MCP_CLIENT_ID","callbackPort":8976,

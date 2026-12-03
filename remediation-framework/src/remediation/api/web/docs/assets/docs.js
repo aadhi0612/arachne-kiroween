@@ -287,3 +287,17 @@
 
   ready(main);
 })();
+
+// fetch a docs page as soon as the pointer or focus reaches its link, so the click feels instant
+(function () {
+  var seen = {};
+  function warm(e) {
+    var a = e.target && e.target.closest ? e.target.closest('a[href^="/docs/"]') : null;
+    if (!a) return;
+    var url = a.href.split('#')[0];
+    if (seen[url] || url === location.href.split('#')[0]) return;
+    seen[url] = 1;
+    var l = document.createElement('link'); l.rel = 'prefetch'; l.href = url; document.head.appendChild(l);
+  }
+  ['pointerover', 'focusin', 'touchstart'].forEach(function (t) { document.addEventListener(t, warm, { passive: true }); });
+})();

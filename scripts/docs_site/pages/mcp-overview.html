@@ -2,7 +2,7 @@
 <h2 id="what-it-is">What the Arachne MCP server is</h2>
 <p>The <a href="https://modelcontextprotocol.io/docs/getting-started/intro">Model Context Protocol</a> (MCP) is an open
 standard that lets an AI application call tools on external servers. Arachne runs an MCP server, so the assistant you
-already use (Claude Code, Claude Desktop, Cursor, VS Code, or anything that speaks MCP) can ask Arachne questions and take
+already use (Kiro, Kiro CLI, Claude Code, Cursor, VS Code, or anything that speaks MCP) can ask Arachne questions and take
 a small number of well-guarded actions on your behalf.</p>
 <table>
   <thead><tr><th>Endpoint</th><th>Transport</th><th>Protocol</th></tr></thead>
@@ -26,7 +26,7 @@ deterministic version proposals, and the metered fix and PR actions with all the
 flowchart TB
   subgraph YOURS["Your machine or AI app"]
     ME["You"] <--> LLM["Your model"]
-    LLM <--> CL["MCP client: Claude Code, Cursor, VS Code ..."]
+    LLM <--> CL["MCP client: Kiro, Kiro CLI, Claude Code ..."]
   end
   CL -- "JSON-RPC over HTTPS, Bearer arpat_..." --> S
   S -- "JSON results" --> CL

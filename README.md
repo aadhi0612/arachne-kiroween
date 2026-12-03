@@ -29,6 +29,25 @@ python3 -m http.server 8099
 
 ---
 
+## Connect from Kiro (MCP)
+
+Create a token in the app (Dashboard > MCP access tokens), export it as `ARACHNE_TOKEN`, then add this to
+`~/.kiro/settings/mcp.json` (or `.kiro/settings/mcp.json` for one project):
+
+```json
+{
+  "mcpServers": {
+    "arachne": {
+      "url": "https://kiroween.withaadhi.com/mcp",
+      "headers": { "Authorization": "Bearer ${ARACHNE_TOKEN}" }
+    }
+  }
+}
+```
+
+`kiro-cli mcp add` has no header option, so edit the file. Check with `kiro-cli mcp list`, then `/mcp` inside
+`kiro-cli chat`. In the IDE, approve `ARACHNE_TOKEN` when asked.
+
 ## Deployments
 
 | Stack | Terraform | URL |

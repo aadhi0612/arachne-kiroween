@@ -16,6 +16,25 @@ On the AWS deployment (infra/mvp: one Lambda behind CloudFront, `MCP_PUBLIC_URL=
 the site's hostname and its endpoint is simply `<site>/mcp` (e.g. `https://kiroween.withaadhi.com/mcp`), which is also
 its OAuth resource identifier; `<site>/mcp/mcp` is routed there too.
 
+## Kiro CLI and Kiro IDE
+
+Create a token in the app (Dashboard > MCP access tokens), export it as `ARACHNE_TOKEN`, then add this to
+`~/.kiro/settings/mcp.json` (or `.kiro/settings/mcp.json` for one project):
+
+```json
+{
+  "mcpServers": {
+    "arachne": {
+      "url": "https://kiroween.withaadhi.com/mcp",
+      "headers": { "Authorization": "Bearer ${ARACHNE_TOKEN}" }
+    }
+  }
+}
+```
+
+`kiro-cli mcp add` has no header option, so edit the file. Check with `kiro-cli mcp list`, then `/mcp` inside
+`kiro-cli chat`. In the IDE, approve `ARACHNE_TOKEN` when asked.
+
 ## Personal access token (recommended)
 
 Most MCP clients take a static bearer token in a JSON config, so this is the usual way to connect.
