@@ -2,11 +2,11 @@
   "version": "v1",
   "hooks": [
     {
-      "name": "Run tests after each completed spec task",
+      "name": "Run pytest suite after each completed spec task",
       "trigger": "PostTaskExec",
       "action": {
         "type": "command",
-        "command": "cd /home/aadhityaa/code/spooy-vulnerability/arachne-build && .venv/bin/python -m pytest remediation-framework/tests -q --tb=short 2>&1 | tail -20"
+        "command": "cd /home/aadhityaa/code/spooy-vulnerability/arachne-build && PYTHONPATH=remediation-framework/src .venv/bin/python -m pytest remediation-framework/tests -q --tb=short -x 2>&1 | tail -30"
       }
     }
   ]

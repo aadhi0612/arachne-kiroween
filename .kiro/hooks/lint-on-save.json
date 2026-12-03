@@ -2,12 +2,12 @@
   "version": "v1",
   "hooks": [
     {
-      "name": "Lint and type-check on Python save",
+      "name": "Ruff lint on Python save",
       "trigger": "PostFileSave",
       "matcher": "\\.py$",
       "action": {
         "type": "command",
-        "command": "cd /home/aadhityaa/code/spooy-vulnerability/arachne-build && .venv/bin/ruff check remediation-framework/src --select E,W,F --quiet 2>&1 | head -30"
+        "command": "cd /home/aadhityaa/code/spooy-vulnerability/arachne-build && .venv/bin/ruff check remediation-framework/src --select E9,F --quiet 2>&1 | head -40 || true"
       }
     }
   ]

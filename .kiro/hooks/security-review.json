@@ -2,12 +2,12 @@
   "version": "v1",
   "hooks": [
     {
-      "name": "Security review before writing pipeline or sandbox code",
+      "name": "Security review before writing sensitive files",
       "trigger": "PreToolUse",
       "matcher": "fs_write|str_replace|fs_append",
       "action": {
         "type": "agent",
-        "prompt": "Before applying this file edit, check it against the security constraints in .kiro/steering/security-constraints.md. Specifically verify: (1) no credentials or tokens appear in the written content, (2) no code bypasses the EditGate or sandbox network restrictions, (3) no LLM tool-use is added to the fixer agent, (4) no audit table modifications are introduced, (5) no SSRF vectors are opened in SCM/HTTP code. If any constraint is violated, explain clearly and do not proceed."
+        "prompt": "Before applying this file edit, check it against the security constraints in .kiro/steering/security-constraints.md. Verify ALL of the following:\n\n1. CREDENTIALS: No tokens, secrets, API keys, database URLs, or connection strings appear as literal values in the written content.\n2. SANDBOX: No code gives the sandbox task (Fargate/LocalProcess) access to cloud credentials, git tokens, or SCM secrets.\n3. EDITGATE: No code weakens, bypasses, or removes blocks from edit_gate() in agents/fixer.py.\n4. SANDBOX NETWORK: No code adds outbound network access to the sandbox beyond the registry mirror.\n5. LLM TOOLS: No code adds tool-use capability to the fixer LLM agent.\n6. AUDIT: No migration or query modifies the audit log table, its triggers, or the hash chain.\n7. RLS: No query sets row_security=off or uses BYPASSRLS on tenant tables.\n8. SCM GUARD: No code removes checks from ConnectionGuard or GitHubGuard (endpoint allowlist, branch format, write cap, SSRF check).\n9. SSRF: No new HTTP client code that skips the SSRF validation in connections.py.\n10. INFRA: No Terraform change gives the sandbox task IAM permissions, or merges the orchestrator and sandbox roles.\n\nIf ANY of these is violated, say so explicitly and do NOT proceed with the write."
       }
     }
   ]

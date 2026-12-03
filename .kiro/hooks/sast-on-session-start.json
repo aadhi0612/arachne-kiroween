@@ -2,11 +2,11 @@
   "version": "v1",
   "hooks": [
     {
-      "name": "SAST summary on session start",
+      "name": "SAST + dependency audit summary on session start",
       "trigger": "SessionStart",
       "action": {
         "type": "command",
-        "command": "cd /home/aadhityaa/code/spooy-vulnerability/arachne-build && .venv/bin/bandit -q -r remediation-framework/src -ll --format txt 2>&1 | tail -10 || true"
+        "command": "cd /home/aadhityaa/code/spooy-vulnerability/arachne-build && echo '=== SAST (bandit) ===' && .venv/bin/bandit -q -r remediation-framework/src -ll --format txt 2>&1 | tail -5 || echo 'bandit not available'; echo '=== Dep audit (pip-audit) ===' && .venv/bin/pip-audit -r requirements.lock --format columns 2>&1 | tail -8 || echo 'pip-audit not available'"
       }
     }
   ]

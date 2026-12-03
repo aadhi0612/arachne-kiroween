@@ -1,0 +1,14 @@
+{
+  "version": "v1",
+  "hooks": [
+    {
+      "name": "Warn before writing a database migration",
+      "trigger": "PreToolUse",
+      "matcher": "fs_write|str_replace",
+      "action": {
+        "type": "agent",
+        "prompt": "If the file being written is under remediation-framework/migrations/ (an Alembic migration), check the following before proceeding:\n\n1. DOWNGRADE: Does the migration have a `downgrade()` function that reverses the upgrade? If not, add one.\n2. AUDIT TABLE: Does the migration touch the audit log table, its triggers, or the hash-chain columns? If yes, STOP — do not modify audit infrastructure without explicit approval.\n3. RLS: Does the migration add a new tenant table without enabling Row Level Security (FORCE)? If yes, add `ALTER TABLE <name> ENABLE ROW LEVEL SECURITY; ALTER TABLE <name> FORCE ROW LEVEL SECURITY;`.\n4. COMPOSITE FK: Does the migration add a foreign key on a tenant table? Ensure it is a COMPOSITE key (tenant_id + id), not a plain single-column FK (which bypasses RLS).\n5. DESTRUCTIVE: Does the migration DROP a column, DROP a table, or truncate data? If yes, confirm this is intentional before writing.\n\nOnly proceed if all checks pass."
+      }
+    }
+  ]
+}
