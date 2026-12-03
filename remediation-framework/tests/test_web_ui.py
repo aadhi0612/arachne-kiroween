@@ -287,7 +287,7 @@ def test_connect_page_has_the_provider_picker_and_access_step():
     assert "createElementNS(SVGNS, 'svg')" in html and "/v1/scm/connections" in html
     assert "Public repository — scan and fix, no token" in html
     assert "Add a token so Arachne can open pull/merge requests" in html
-    assert ("Connect with a token: Arachne uses it to clone the repository for scans and fixes and to open PRs.") in html
+    assert "Connect with a token: Arachne uses it" not in html
     assert "verified against the documented API shapes, not yet against a live account" in html
     for scope in ("Contents — Read and write", "Pull requests — Read and write", "Scope: api", "repository:write",
                   "pullrequest:write", "Code — Read & write"):
