@@ -5,7 +5,7 @@
 **Category:** Costume Contest  
 **GitHub repo:** https://github.com/aadhi0612/arachne-kiroween  
 **Live URL:** https://kiroween.withaadhi.com (landing, `/simulator`, `/docs`, and the working app at `/app`)  
-**Demo video:** [YouTube link — to be added before submission]
+**Demo video:** https://youtu.be/Ncn8DuK4RHo  
 
 ---
 
@@ -139,7 +139,7 @@ python3 -m http.server 8099
 - [x] Project built using Kiro
 - [x] Functional application (local demo via `make demo`)
 - [x] Text description (above)
-- [ ] Demo video (< 3 minutes, YouTube, public)
+- [x] Demo video (< 3 minutes, YouTube, public)
 - [x] Public GitHub repository with all source code
 - [x] Open source license (Apache-2.0) — [`LICENSE`](LICENSE)
 - [x] `/.kiro` directory at repo root with specs, hooks, and steering
