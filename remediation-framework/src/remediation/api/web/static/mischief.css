@@ -1,0 +1,80 @@
+/* Arachne landing: the mischief layer — Kiro badge, the guide ghost, the creed, and the boo-toast.
+   Loads after hollowmere.css / spooky-ui.css. Everything respects prefers-reduced-motion. */
+
+/* ---------- Kiro badge (nav, right side) ---------- */
+.kiro-badge{display:inline-flex;align-items:center;gap:7px;padding:7px 11px;border-radius:3px;
+  border:1px solid rgba(244,240,255,.28);background:rgba(10,6,24,.55);transition:border-color .3s,box-shadow .3s,transform .3s}
+.kiro-badge:hover{border-color:#7bd2ff;box-shadow:0 0 18px -4px rgba(123,210,255,.55);transform:translateY(-1px)}
+.kiro-badge svg{width:16px;height:16px;display:block}
+.kiro-badge .kb-t{font:600 11px Inter,sans-serif;letter-spacing:.08em;color:#cfe3ff;white-space:nowrap}
+.kiro-badge .kb-b{font:700 11px Inter,sans-serif;color:#fff}
+.kiro-badge .kb-spark{animation:kb-glow 3.2s ease-in-out infinite}
+@keyframes kb-glow{0%,100%{filter:drop-shadow(0 0 2px rgba(123,210,255,.5))}50%{filter:drop-shadow(0 0 7px rgba(123,210,255,.95))}}
+@media (max-width:767px){.nav .r a.kiro-badge{display:inline-flex!important;padding:6px 8px}.kiro-badge .kb-t{display:none}}
+
+/* ---------- the guide ghost (hero, CSS-drawn) ---------- */
+.guide{position:absolute;left:11%;bottom:15%;z-index:7;width:58px;pointer-events:none;opacity:0;transition:opacity 1.4s .8s}
+.guide.on{opacity:1}
+.guide .g-body{position:relative;width:58px;height:66px;border-radius:29px 29px 8px 8px;
+  background:linear-gradient(180deg,rgba(236,248,255,.96),rgba(168,214,255,.88));
+  box-shadow:0 0 22px rgba(170,235,255,.55),0 0 46px rgba(140,200,255,.3);
+  animation:g-float 3.6s ease-in-out infinite}
+.guide .g-body::before,.guide .g-body::after{content:"";position:absolute;top:16px;width:9px;height:13px;border-radius:50%;
+  background:#141031;box-shadow:inset 0 -2px 2px rgba(123,210,255,.35)}
+.guide .g-body::before{left:15px}
+.guide .g-body::after{right:15px}
+.guide .g-tail{position:absolute;left:0;bottom:-8px;width:100%;height:14px;
+  background:radial-gradient(circle at 15% 0,rgba(168,214,255,.88) 0 8px,transparent 9px),
+             radial-gradient(circle at 50% 0,rgba(180,222,255,.88) 0 10px,transparent 11px),
+             radial-gradient(circle at 85% 0,rgba(168,214,255,.88) 0 8px,transparent 9px);
+  animation:g-sway 3.6s ease-in-out infinite}
+@keyframes g-float{0%,100%{transform:translateY(0)}50%{transform:translateY(-10px)}}
+@keyframes g-sway{0%,100%{transform:translateX(0)}50%{transform:translateX(5px)}}
+
+/* its speech bubble */
+.g-bub{position:absolute;left:76px;bottom:56px;width:230px;padding:10px 13px;border-radius:8px;
+  border:1px solid rgba(244,240,255,.3);background:rgba(12,7,30,.9);-webkit-backdrop-filter:blur(6px);backdrop-filter:blur(6px);
+  font:500 12px/1.45 Inter,sans-serif;color:#ece7ff;text-shadow:none;box-shadow:0 6px 26px rgba(4,1,14,.7);
+  opacity:0;transform:translateY(6px);transition:opacity .5s,transform .5s}
+.g-bub::before{content:"";position:absolute;left:-6px;bottom:14px;width:10px;height:10px;transform:rotate(45deg);
+  background:rgba(12,7,30,.9);border-left:1px solid rgba(244,240,255,.3);border-bottom:1px solid rgba(244,240,255,.3)}
+.g-bub.on{opacity:1;transform:none}
+.g-bub .g-say{display:block}
+.g-bub .g-who{display:block;margin-top:4px;font:600 9.5px Inter,sans-serif;letter-spacing:.14em;text-transform:uppercase;color:#8fd9ff}
+@media (max-width:767px){.guide{left:6%;bottom:10%;width:44px}.guide .g-body{width:44px;height:52px;border-radius:22px 22px 6px 6px}
+  .guide .g-body::before,.guide .g-body::after{top:12px;width:7px;height:10px}.guide .g-body::before{left:11px}.guide .g-body::after{right:11px}
+  .g-bub{left:58px;bottom:40px;width:190px;font-size:11px}}
+
+/* ---------- the creed (finale) ---------- */
+.creed{margin:6px 0 8px;padding:14px 18px 14px 22px;border-left:2px solid var(--ember);
+  background:linear-gradient(90deg,rgba(255,154,60,.09),transparent 70%);text-align:left;max-width:60ch;margin-inline:auto}
+.copy.center .creed{text-align:left}
+.creed p{font:400 13.5px/1.6 Inter,sans-serif;font-style:italic;color:#d9f4ff;margin:0}
+.creed cite{display:block;margin-top:8px;font:600 10.5px Inter,sans-serif;font-style:normal;letter-spacing:.18em;
+  text-transform:uppercase;color:var(--ember)}
+
+/* ---------- the boo-toast (bottom-right) ---------- */
+.boo{position:fixed;right:16px;bottom:16px;z-index:10001;display:flex;gap:12px;align-items:flex-start;max-width:340px;
+  padding:13px 15px;border-radius:10px;border:1px solid rgba(143,217,255,.4);background:rgba(10,6,26,.94);
+  -webkit-backdrop-filter:blur(10px);backdrop-filter:blur(10px);box-shadow:0 10px 40px rgba(2,0,10,.8);
+  cursor:pointer;opacity:0;transform:translateY(14px) scale(.97);transition:opacity .5s,transform .5s;pointer-events:none}
+.boo.on{opacity:1;transform:none;pointer-events:auto}
+.boo .b-g{flex:0 0 auto;width:30px;height:34px;position:relative;border-radius:15px 15px 4px 4px;
+  background:linear-gradient(180deg,rgba(236,248,255,.95),rgba(168,214,255,.85));box-shadow:0 0 14px rgba(170,235,255,.5);
+  animation:g-float 3.2s ease-in-out infinite}
+.boo .b-g::before,.boo .b-g::after{content:"";position:absolute;top:8px;width:5px;height:7px;border-radius:50%;background:#141031}
+.boo .b-g::before{left:8px}.boo .b-g::after{right:8px}
+.boo .b-tx{min-width:0}
+.boo .b-h{font:600 10px Inter,sans-serif;letter-spacing:.16em;text-transform:uppercase;color:#8fd9ff;margin-bottom:3px}
+.boo .b-m{font:500 12.5px/1.45 Inter,sans-serif;color:#ece7ff}
+.boo .b-m em{color:#ffb26b;font-style:normal}
+.boo .b-k{margin-top:6px;font:500 9.5px Inter,sans-serif;letter-spacing:.1em;text-transform:uppercase;color:rgba(232,226,255,.45)}
+.boo:hover .b-g{animation-duration:1.6s}
+@media (max-width:767px){.boo{right:10px;left:10px;max-width:none;bottom:64px}}
+
+/* ---------- reduced motion: hold everything still ---------- */
+@media (prefers-reduced-motion:reduce){
+  .guide .g-body,.guide .g-tail,.boo .b-g,.kiro-badge .kb-spark{animation:none}
+  .guide{opacity:1;transition:none}
+  .g-bub,.boo{transition:none}
+}
